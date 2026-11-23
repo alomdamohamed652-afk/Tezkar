@@ -47,6 +47,7 @@ import { selfServiceRoutes } from "./modules/self-service/self-service.routes.js
 import { runMaturedWorkerPaymentDifferenceJob } from "./modules/payments/worker-payment-differences.service.js";
 import { accountHealthRoutes } from "./modules/account-health/account-health.routes.js";
 import { administrativeSettlementRoutes } from "./modules/account-health/administrative-settlement.routes.js";
+import { productionBonusRuleRoutes } from "./modules/production/bonus-rules.routes.js";
 import { backupRoutes } from "./modules/backup/backup.routes.js";
 import { dataTransferRoutes } from "./modules/data-transfer/data-transfer.routes.js";
 
@@ -132,6 +133,7 @@ app.setErrorHandler((error, request, reply) => {
 await app.register(backupRoutes);
 await app.register(accountHealthRoutes);
 await app.register(administrativeSettlementRoutes);
+await app.register(productionBonusRuleRoutes);
 await app.register(dataTransferRoutes);
 await app.register(healthRoutes);
 await app.register(authRoutes);
