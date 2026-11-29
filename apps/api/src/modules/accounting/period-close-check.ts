@@ -1,6 +1,6 @@
 // Pre-close checklist for an accounting period. Read-only: it never writes.
-// "Primary warehouse" is not a flag in the schema, so it is detected as the warehouse
-// holding the largest stock value; the closer can pick another one explicitly.
+// "Primary warehouse" (المخزن الأساسي) = the RAW_MATERIAL-type warehouse (all raw materials live there).
+// If none exists it falls back to the largest stock value; the closer can pick another explicitly.
 type Q = { query: (sql: string, params?: unknown[]) => Promise<{ rows: Record<string, unknown>[]; rowCount: number | null }> };
 
 export type CloseCheck = { key: string; label: string; ok: boolean; blocking: boolean; detail: string };
@@ -11,11 +11,11 @@ const SMALL_DUE = 10;
 export async function runCloseChecks(db: Q, period: { id: string; period_start: string; period_end: string }, primaryWarehouseId?: string | null): Promise<CloseCheckResult> {
   const checks: CloseCheck[] = [];
   const wh = await db.query(
-    `SELECT w.id,w.name,COALESCE(SUM(sb.inventory_value),0) AS value,COALESCE(SUM(sb.quantity),0) AS qty
+    `SELECT w.id,w.name,w.warehouse_type,COALESCE(SUM(sb.inventory_value),0) AS value,COALESCE(SUM(sb.quantity),0) AS qty
        FROM warehouses w LEFT JOIN stock_balances sb ON sb.warehouse_id=w.id
-      WHERE w.is_active=TRUE GROUP BY w.id,w.name ORDER BY value DESC,w.name`);
+      WHERE w.is_active=TRUE GROUP BY w.id,w.name,w.warehouse_type ORDER BY value DESC,w.name`);
   const withStock = wh.rows.filter(r => Number(r.qty) > 0);
-  const chosen = (primaryWarehouseId ? wh.rows.find(r => r.id === primaryWarehouseId) : null) ?? withStock[0] ?? wh.rows[0] ?? null;
+  const chosen = (primaryWarehouseId ? wh.rows.find(r => r.id === primaryWarehouseId) : null) ?? wh.rows.find(r => r.warehouse_type === "RAW_MATERIAL") ?? withStock[0] ?? wh.rows[0] ?? null;
   const primary = chosen ? { id: String(chosen.id), name: String(chosen.name) } : null;
 
   const counts = await db.query(
