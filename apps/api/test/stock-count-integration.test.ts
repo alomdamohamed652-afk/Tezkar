@@ -129,6 +129,8 @@ test("Stock count: valuation, order cost reversal, shortage charge, and unchange
     assert.equal(wd[0].withdrawn_qty, 100);
     assert.equal(wd[0].reversible_qty, 100);
     assert.equal(wd[0].original_price, 12);
+    const wdAll = await get(`/api/warehouse/stock-counts/order-withdrawals?productId=${P}&includeAll=1`);
+    assert.ok(wdAll.some((o: { order_id: string }) => o.order_id === B), "includeAll lists orders that never withdrew the product");
 
     const post = (url: string, payload: object, c = cookie1) => app!.inject({ method: "POST", url, headers: { cookie: c }, payload });
 

@@ -44,7 +44,7 @@ type PlanLine = {
   stockAvgCost: number; allocations: PlanAllocation[]; allocatedQty: number; problems: string[];
 };
 
-async function orderWithdrawalRows(db: Queryable, productId: string) {
+async function orderWithdrawalRows(db: Queryable, productId: string, includeAll = false) {
   const r = await db.query(
     `SELECT o.id AS order_id,o.code AS order_code,o.order_name,o.status,
             COALESCE(w.qty,0) AS withdrawn_qty,COALESCE(w.cost,0) AS withdrawn_cost,
@@ -56,8 +56,8 @@ async function orderWithdrawalRows(db: Queryable, productId: string) {
        LEFT JOIN (SELECT a.order_id,SUM(a.quantity) AS qty FROM stock_count_allocations a
                     JOIN stock_count_lines l ON l.id=a.line_id
                    WHERE l.product_id=$1 AND a.kind='SURPLUS_REVERSAL' GROUP BY a.order_id) rv ON rv.order_id=o.id
-      WHERE COALESCE(w.qty,0)>0
-      ORDER BY o.code DESC`,
+      WHERE ${includeAll ? "o.status<>'CANCELLED'" : "COALESCE(w.qty,0)>0"}
+      ORDER BY o.code DESC LIMIT 300`,
     [productId]
   );
   return r.rows.map(x => {
@@ -195,9 +195,9 @@ export async function stockCountRoutes(app: FastifyInstance) {
 
   app.get("/api/warehouse/stock-counts/order-withdrawals", { preHandler: guard }, async (request) => {
     await requireCostAccess(request.user!.userId, request.user!.roleCodes);
-    const q = z.object({ productId: z.string().uuid() }).safeParse(request.query);
+    const q = z.object({ productId: z.string().uuid(), includeAll: z.string().optional() }).safeParse(request.query);
     if (!q.success) throw new AppError("VALIDATION_ERROR", "المنتج مطلوب", 422);
-    return { data: await orderWithdrawalRows(pool, q.data.productId) };
+    return { data: await orderWithdrawalRows(pool, q.data.productId, q.data.includeAll === "1") };
   });
 
   app.post("/api/warehouse/stock-counts/preview", { preHandler: guard }, async (request) => {
