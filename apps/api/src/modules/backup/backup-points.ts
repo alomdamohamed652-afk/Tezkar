@@ -1,5 +1,4 @@
-// Restore points: TWO full snapshots kept in the backup database. A third is built and verified
-// first (temporary peak ~3x data); only then is the oldest one dropped. Manual replacement needs PIN + typed confirmation.
+// Restore points: at most TWO full snapshots coexist in the backup database (only for the 24h between a new one and the drop of the older). The older one is dropped only after the newer is verified. Manual replacement needs PIN + typed confirmation.
 export const MAX_RESTORE_POINTS = 2;
 
 export type RestorePoint = { id: string; schemaName: string; createdAt: Date };

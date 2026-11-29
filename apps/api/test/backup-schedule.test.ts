@@ -4,25 +4,25 @@ import { nextStep } from "../src/modules/backup/backup-schedule.js";
 
 const h = (n: number) => new Date(Date.UTC(2026, 10, 1) + n * 3600 * 1000);
 const s = (id: string, at: number, verified = true) => ({ id, createdAt: h(at), verified });
-test("A@0, B@36, C@72 then A dropped, D@108 then B dropped", () => {
-  const A = s("A", 0), B = s("B", 36), C = s("C", 72), D = s("D", 108);
+test("A@0, B@48, drop A@72, C@96, drop B@120", () => {
+  const A = s("A", 0), B = s("B", 48), C = s("C", 96);
   assert.equal(nextStep(false, [], h(0)).action, "none", "off by default");
   assert.equal(nextStep(true, [], h(0)).action, "create");
-  assert.equal(nextStep(true, [A], h(35)).action, "none");
-  assert.equal(nextStep(true, [A], h(36)).action, "create");
+  assert.equal(nextStep(true, [A], h(47)).action, "none");
+  assert.equal(nextStep(true, [A], h(48)).action, "create");
   assert.equal(nextStep(true, [A, B], h(71)).action, "none");
-  assert.equal(nextStep(true, [A, B], h(72)).action, "create", "third is built before the oldest is dropped");
-  const drop = nextStep(true, [A, B, C], h(72));
+  const drop = nextStep(true, [A, B], h(72));
   assert.equal(drop.action === "drop_old" && drop.oldId, "A");
-  assert.equal(nextStep(true, [B, C], h(107)).action, "none");
-  assert.equal(nextStep(true, [B, C], h(108)).action, "create");
-  const drop2 = nextStep(true, [B, C, D], h(108));
+  assert.equal(nextStep(true, [B], h(95)).action, "none");
+  assert.equal(nextStep(true, [B], h(96)).action, "create");
+  assert.equal(nextStep(true, [B, C], h(119)).action, "none");
+  const drop2 = nextStep(true, [B, C], h(120));
   assert.equal(drop2.action === "drop_old" && drop2.oldId, "B");
 });
 test("unverified newest: nothing dropped, notification; no room: blocked", () => {
-  const r = nextStep(true, [s("A", 0), s("B", 36), s("C", 72, false)], h(72));
+  const r = nextStep(true, [s("A", 0), s("B", 48, false)], h(72));
   assert.equal(r.action, "blocked");
   assert.equal(r.action === "blocked" && r.notify, true);
-  assert.equal(nextStep(true, [s("A", 0), s("B", 36)], h(72), 100, 100).action, "blocked");
-  assert.equal(nextStep(true, [s("A", 0), s("B", 36)], h(72), 300, 100).action, "create");
+  assert.equal(nextStep(true, [s("A", 0)], h(48), 100, 100).action, "blocked");
+  assert.equal(nextStep(true, [s("A", 0)], h(48), 300, 100).action, "create");
 });
