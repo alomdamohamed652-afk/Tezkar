@@ -1,13 +1,13 @@
 import { randomBytes, scrypt as scryptCallback, timingSafeEqual } from "node:crypto";
 
 // Per-manager 6-digit PIN for every backup-page operation. A 6-digit PIN is weak by nature
-// (1,000,000 values), so safety comes from escalating lockouts and logging, not from the PIN.
+// (1,000,000 values), so safety comes from the 2-attempt lock, notifications and logging, not from the PIN.
 type Q = { query: (sql: string, params?: unknown[]) => Promise<{ rows: Record<string, unknown>[]; rowCount: number | null }> };
 
 export const PIN_PATTERN = /^\d{6}$/;
-const MAX_FAILS = 5;
-const BASE_LOCK_MS = 15 * 60 * 1000;
-const MAX_LOCK_MS = 24 * 60 * 60 * 1000;
+const MAX_FAILS = 2;
+// Two wrong PINs lock the account until the hard reset procedure (no ordinary reset).
+export const PERMANENT_LOCK = new Date('9999-12-31T00:00:00Z');
 
 export type PinResult = { ok: true } | { ok: false; code: "NO_PIN" | "BAD_PIN" | "LOCKED" | "WEAK_PIN"; message: string; lockedUntil?: Date };
 
@@ -18,10 +18,6 @@ function derive(pin: string, salt: Buffer): Promise<Buffer> {
 export function isWeakPin(pin: string): boolean {
   if (/^(\d)\1{5}$/.test(pin)) return true;
   return ["123456", "654321", "012345", "123123", "121212", "000123"].includes(pin);
-}
-
-export function lockDurationMs(level: number): number {
-  return Math.min(MAX_LOCK_MS, BASE_LOCK_MS * 2 ** Math.max(0, level));
 }
 
 export async function setPin(db: Q, userId: string, pin: string): Promise<PinResult> {
@@ -50,11 +46,28 @@ export async function verifyPin(db: Q, userId: string, pin: string): Promise<Pin
   }
   const fails = Number(row.failed_count) + 1;
   if (fails >= MAX_FAILS) {
-    const level = Number(row.lock_level);
-    const until = new Date(Date.now() + lockDurationMs(level));
-    await db.query("UPDATE backup_pins SET failed_count=0,lock_level=$2,locked_until=$3,updated_at=now() WHERE user_id=$1", [userId, level + 1, until]);
-    return { ok: false, code: "LOCKED", message: "تم قفل الحساب مؤقتًا بعد محاولات خاطئة", lockedUntil: until };
+    await db.query("UPDATE backup_pins SET failed_count=$2,lock_level=lock_level+1,locked_until=$3,updated_at=now() WHERE user_id=$1", [userId, fails, PERMANENT_LOCK]);
+    await notifyManagersOfLock(db, userId);
+    return { ok: false, code: "LOCKED", message: "تم قفل الحساب بعد محاولتين خاطئتين. لا توجد إعادة تعيين عادية.", lockedUntil: PERMANENT_LOCK };
   }
   await db.query("UPDATE backup_pins SET failed_count=$2,updated_at=now() WHERE user_id=$1", [userId, fails]);
-  return { ok: false, code: "BAD_PIN", message: "الرمز غير صحيح (متبقي " + (MAX_FAILS - fails) + " محاولات)" };
+  return { ok: false, code: "BAD_PIN", message: "الرمز غير صحيح (متبقي محاولة واحدة قبل القفل)" };
+}
+
+// Important notification to every system manager (holders of system.backup.restore) plus a log row.
+export async function notifyManagersOfLock(db: Q, lockedUserId: string): Promise<void> {
+  const who = await db.query("SELECT username FROM users WHERE id=$1", [lockedUserId]);
+  const name = String(who.rows[0]?.username ?? "غير معروف");
+  const mgrs = await db.query(
+    `SELECT DISTINCT u.id FROM users u JOIN user_roles ur ON ur.user_id=u.id
+       JOIN role_permissions rp ON rp.role_id=ur.role_id JOIN permissions p ON p.id=rp.permission_id
+      WHERE p.code='system.backup.restore' AND u.is_active=TRUE`);
+  for (const m of mgrs.rows) {
+    await db.query(
+      "INSERT INTO user_notifications(user_id,type,title,message,entity_type) VALUES($1,'BACKUP_ACCESS_ATTEMPT',$2,$3,'system_backup')",
+      [m.id, "تنبيه مهم: محاولة دخول على نظام بيانات الشركة", "تم قفل حساب «" + name + "» في نظام النسخ الاحتياطي بعد محاولتين خاطئتين. راجع سجل النسخ الاحتياطي فورًا."]);
+  }
+  await db.query(
+    "INSERT INTO backup_runs(operation,status,actor_user_id,summary) VALUES('PIN_LOCKED','DENIED',$1,$2::jsonb)",
+    [lockedUserId, JSON.stringify({ reason: "two_wrong_pins", notified: mgrs.rows.length })]);
 }
