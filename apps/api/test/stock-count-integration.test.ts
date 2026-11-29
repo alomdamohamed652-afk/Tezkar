@@ -254,6 +254,7 @@ test("Stock count: valuation, order cost reversal, shortage charge, and unchange
     assert.equal(shares.reduce((t: number, x: { amount: number }) => t + x.amount, 0).toFixed(2), "1000.00");
 
     // Period close checklist: this period has counts; an old period without one is blocked.
+    await db.query("UPDATE warehouses SET warehouse_type='RAW_MATERIAL' WHERE id=$1", [wh]);
     const ck = await get(`/api/accounting/periods/${per.json().data.id}/close-check`);
     assert.equal(ck.checks.find((c: { key: string }) => c.key === "stock_count").ok, true);
     const old = await post("/api/accounting/periods", { name: "Old period", periodStart: "2020-01-01", periodEnd: "2020-01-31" });
