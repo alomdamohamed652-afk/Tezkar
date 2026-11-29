@@ -9,7 +9,8 @@ export type RestoreMode = "ADD" | "UPDATE" | "FULL";
 export type TableRestoreReport = { table: string; snapshotRows: number; toInsert: number; toUpdate: number; toDelete: number; skipped?: string };
 export type RestoreReport = { mode: RestoreMode; dryRun: boolean; tables: TableRestoreReport[]; totals: { inserted: number; updated: number; deleted: number } };
 
-const EXCLUDED = new Set(["schema_migrations", "user_sessions", "password_reset_requests", "auth_login_attempts"]);
+// backup_* tables are never restored: rolling back PIN lock state, settings or the backup log would defeat their purpose.
+const EXCLUDED = new Set(["schema_migrations", "user_sessions", "password_reset_requests", "auth_login_attempts", "backup_pins", "backup_runs", "backup_points", "backup_settings"]);
 const BATCH = 500;
 const q = (s: string) => '"' + s.replace(/"/g, '""') + '"';
 

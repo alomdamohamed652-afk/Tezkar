@@ -5,6 +5,7 @@ import { snapshotSchemaName } from "./backup-points.js";
 // The source is read in ONE REPEATABLE READ READ ONLY transaction (a consistent snapshot, no locks that
 // block writers). Nothing is ever written to the source. The target is the backup DB only.
 const EXCLUDED = new Set(["schema_migrations", "user_sessions", "password_reset_requests", "auth_login_attempts"]);
+const COMPARE_SKIP = new Set(["backup_pins", "backup_runs", "backup_points", "backup_settings"]);
 const BATCH = 1000;
 const q = (s: string) => '"' + s.replace(/"/g, '""') + '"';
 
@@ -62,7 +63,7 @@ export async function createSnapshot(source: pg.Pool, target: pg.Pool, now = new
 export async function tableChecksums(client: pg.Pool, schema: string): Promise<Record<string, { rows: number; checksum: string }>> {
   const tables = (await client.query<{ t: string }>(
     "SELECT c.relname AS t FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname=$1 AND c.relkind='r' ORDER BY 1", [schema]
-  )).rows.map(r => r.t).filter(t => !EXCLUDED.has(t));
+  )).rows.map(r => r.t).filter(t => !EXCLUDED.has(t) && !COMPARE_SKIP.has(t));
   const res: Record<string, { rows: number; checksum: string }> = {};
   for (const t of tables) {
     const r = await client.query<{ n: string; h: string }>(
