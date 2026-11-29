@@ -11,8 +11,8 @@ type SheetRow={product_id:string;product_code:string;product_name:string;unit_na
 type Withdrawal={order_id:string;order_code:string;order_name:string|null;status:string;withdrawn_qty:number;reversed_qty:number;reversible_qty:number;original_price:number};
 type Alloc={qty:string;price:string};
 type PlanAllocation={orderId:string;orderCode:string;quantity:number;unitPrice:number;originalPrice:number|null;reversibleQty:number|null;lotCost:number;priceDifference:number};
-type PlanLine={productId:string;productName:string;locationCode:string;systemQty:number;countedQty:number;diffQty:number;kind:"SHORTAGE"|"SURPLUS"|"NONE";stockAvgCost:number;allocations:PlanAllocation[];allocatedQty:number;problems:string[]};
-type Plan={warehouse:{id:string;name:string};lines:PlanLine[];summary:{shortageCost:number;reversalValue:number;priceDifference:number;problems:number}};
+type PlanLine={productId:string;productName:string;locationCode:string;systemQty:number;countedQty:number;diffQty:number;kind:"SHORTAGE"|"SURPLUS"|"NONE";stockAvgCost:number;allocations:PlanAllocation[];allocatedQty:number;problems:string[];warnings:string[]};
+type Plan={warehouse:{id:string;name:string};lines:PlanLine[];summary:{shortageCost:number;reversalValue:number;priceDifference:number;problems:number;warnings:number}};
 type HistoryRow={id:string;code:string;count_date:string;created_at:string;notes:string|null;warehouse_name:string;line_count:number|string};
 
 const rowKey=(r:SheetRow)=>r.product_id+":"+(r.location_id??"default");
@@ -69,7 +69,7 @@ export default function StockCountPage(){
  async function openPicker(r:SheetRow,all=false){
   setPicker({row:r,list:[],loading:true,all});
   try{
-   const res=await api<{data:Withdrawal[]}>("/api/warehouse/stock-counts/order-withdrawals?productId="+r.product_id+(all?"&includeAll=1":""));
+   const res=await api<{data:Withdrawal[]}>("/api/warehouse/stock-counts/order-withdrawals?productId="+r.product_id+"&includeAll=1");
    setPicker({row:r,list:res.data,loading:false,all});
   }catch(e){setPicker(null);setError(e instanceof Error?e.message:"تعذر تحميل مسحوبات الطلبيات")}
  }
@@ -169,7 +169,7 @@ export default function StockCountPage(){
      <div className="form-actions"><button type="button" className="primary-btn" disabled={busy||!countedRows.length} onClick={()=>void preview()}>{busy?"جارٍ المعاينة…":"معاينة قبل الحفظ"}</button><span className="form-hint">{countedRows.length} صنف تم جرده، {changedRows.length} بفرق</span></div>
     </section>
 
-    {plan&&<section className="card"><div className="card-header"><div><h2 className="card-title">معاينة الجرد: {plan.warehouse.name}</h2><div className="form-hint">لن يحدث أي تغيير قبل الضغط على «حفظ الجرد».</div></div></div>
+    {plan&&<section className="card"><div className="card-header"><div><h2 className="card-title">معاينة الجرد: {plan.warehouse.name}</h2><div className="form-hint">لن يحدث أي تغيير قبل الضغط على «حفظ الجرد».</div></div></div>{plan.summary.warnings>0&&<div className="alert error" style={{background:"#fef2f2",color:"#b42318",border:"1px solid #dc2626",fontWeight:700,margin:"8px 0"}}>⚠ تحذير: {plan.summary.warnings} حالة هتخلّي تكلفة طلبية بالسالب. راجعها قبل الحفظ.</div>}
      <div className="stats finance-stats">
       <article className="card stat"><div className="stat-label">تكلفة النقص المحمّلة على الطلبيات (FIFO)</div><div className="stat-value">{formatMoney(plan.summary.shortageCost)}</div></article>
       <article className="card stat"><div className="stat-label">قيمة الزيادة المخصومة من الطلبيات</div><div className="stat-value">{formatMoney(plan.summary.reversalValue)}</div></article>
@@ -178,7 +178,7 @@ export default function StockCountPage(){
      <div className="table-wrap"><table><thead><tr><th>الصنف</th><th>النظام</th><th>الفعلي</th><th>الفرق</th><th>الطلبية</th><th>الكمية</th><th>السعر</th><th>القيمة</th><th>فرق السعر</th></tr></thead><tbody>
       {plan.lines.map(l=>l.kind==="NONE"?<tr key={l.productId+l.locationCode}><td>{l.productName}</td><td>{formatQuantity(l.systemQty,3)}</td><td>{formatQuantity(l.countedQty,3)}</td><td colSpan={6}>مطابق، لا حركة</td></tr>:
        l.allocations.map((a,i)=><tr key={l.productId+l.locationCode+a.orderId+i}>
-        {i===0&&<><td rowSpan={l.allocations.length}>{l.productName}{l.problems.length>0&&<div className="alert error">{l.problems.map(p=>p.split(":").slice(1).join(":")).join(" | ")}</div>}</td><td rowSpan={l.allocations.length}>{formatQuantity(l.systemQty,3)}</td><td rowSpan={l.allocations.length}>{formatQuantity(l.countedQty,3)}</td><td rowSpan={l.allocations.length}>{l.diffQty>0?"+":""}{formatQuantity(l.diffQty,3)}</td></>}
+        {i===0&&<><td rowSpan={l.allocations.length}>{l.productName}{l.problems.length>0&&<div className="alert error">{l.problems.map(p=>p.split(":").slice(1).join(":")).join(" | ")}</div>}{l.warnings.length>0&&<div className="alert error" style={{background:"#fef2f2",color:"#b42318",border:"1px solid #dc2626",fontWeight:700}}>⚠ {l.warnings.map(p=>p.split(":").slice(1).join(":")).join(" | ")}</div>}</td><td rowSpan={l.allocations.length}>{formatQuantity(l.systemQty,3)}</td><td rowSpan={l.allocations.length}>{formatQuantity(l.countedQty,3)}</td><td rowSpan={l.allocations.length}>{l.diffQty>0?"+":""}{formatQuantity(l.diffQty,3)}</td></>}
         <td>{a.orderCode}<div className="form-hint">{l.kind==="SHORTAGE"?"يتحمّل نقص":"يُخصم منه"}</div></td><td>{formatQuantity(a.quantity,3)}</td><td>{formatMoney(a.unitPrice,4)}</td><td>{formatMoney(a.lotCost)}</td><td>{l.kind==="SURPLUS"?formatMoney(a.priceDifference):"—"}</td>
        </tr>))}
      </tbody></table></div>
@@ -190,10 +190,10 @@ export default function StockCountPage(){
   {pr&&prRow&&<div className="modal-backdrop" role="dialog" aria-modal="true"><div className="modal-card">
    <div className="card-header"><div><h2 className="card-title">مسحوبات الطلبيات: {prRow.product_name}</h2><div className="form-hint">{prKind==="SHORTAGE"?"نقص "+formatQuantity(Math.abs(prDiff as number),3)+": اختر الطلبية التي يُحمَّل عليها (بتكلفة FIFO الفعلية).":prKind==="SURPLUS"?"زيادة "+formatQuantity(prDiff as number,3)+": اختر الطلبية التي تُعكس عليها، وعدّل السعر لو احتجت (الافتراضي سعر سحبها الأصلي).":"اكتب الكمية الفعلية أولًا."}</div></div></div>
    {pr.loading?<div className="empty-state">جارٍ التحميل…</div>:<div className="table-wrap"><table><thead><tr><th>الطلبية</th><th>سحبت</th><th>اتعكس قبل كده</th><th>سعر السحب</th><th>الكمية</th>{prKind==="SURPLUS"&&<th>سعر العكس</th>}</tr></thead><tbody>
-    {pr.list.length===0&&<tr><td colSpan={6}><div className="form-hint">لا توجد طلبيات سحبت هذا الصنف.</div></td></tr>}
+    {pr.list.length===0&&<tr><td colSpan={6}><div className="form-hint">لا توجد طلبيات.</div></td></tr>}
     {pr.list.map(w=>{const cur=allocs[rowKey(prRow)]?.[w.order_id]??{qty:"",price:""};return <React.Fragment key={w.order_id}><tr>
      <td><strong>{w.order_code}</strong><div className="form-hint">{w.order_name??""}</div><button type="button" className="secondary-btn" style={{marginTop:6,padding:"4px 10px",minHeight:30}} onClick={()=>setOpenDetail(openDetail===w.order_id?null:w.order_id)}>{openDetail===w.order_id?"إخفاء التفاصيل":"تفاصيل"}</button></td><td>{formatQuantity(w.withdrawn_qty,3)}</td><td>{formatQuantity(w.reversed_qty,3)}</td><td>{formatMoney(w.original_price,4)}</td>
-     <td><input aria-label={"كمية الطلبية "+w.order_code} className="sc-in" inputMode="decimal" style={{width:90}} value={cur.qty} disabled={!prKind} onChange={e=>setAlloc(prRow,w.order_id,{qty:e.target.value})}/>{prKind==="SURPLUS"&&<div className="form-hint">الحد الأقصى {formatQuantity(w.reversible_qty,3)}</div>}{prKind==="SHORTAGE"&&<div className="form-hint">الحد الأقصى {formatQuantity(w.withdrawn_qty,3)} (اللي سحبته الطلبية)</div>}{prKind==="SHORTAGE"&&Number(cur.qty)>w.withdrawn_qty+1e-9&&<div className="form-hint" style={{color:"#dc2626"}}>أكبر من اللي سحبته الطلبية</div>}{prKind==="SURPLUS"&&Number(cur.qty)>w.reversible_qty+1e-9&&<div className="form-hint" style={{color:"#dc2626"}}>أكبر من المتاح للعكس</div>}</td>
+     <td><input aria-label={"كمية الطلبية "+w.order_code} className="sc-in" inputMode="decimal" style={{width:90}} value={cur.qty} disabled={!prKind} onChange={e=>setAlloc(prRow,w.order_id,{qty:e.target.value})}/>{prKind==="SHORTAGE"&&<div className="form-hint">الحد الأقصى: كمية الجرد الناقصة (رصيد المخزن)</div>}{prKind==="SURPLUS"&&Number(cur.qty)>w.reversible_qty+1e-9&&<div className="form-hint" style={{color:"#dc2626",fontWeight:700}}>تحذير: أكبر من اللي سحبته الطلبية، تكلفتها هتبقى بالسالب</div>}</td>
      {prKind==="SURPLUS"&&<td><input aria-label={"سعر العكس "+w.order_code} className="sc-in" inputMode="decimal" style={{width:90}} placeholder={String(w.original_price)} value={cur.price} onChange={e=>setAlloc(prRow,w.order_id,{price:e.target.value})}/></td>}
     </tr>{openDetail===w.order_id&&<tr key={w.order_id+"-d"}><td colSpan={prKind==="SURPLUS"?6:5} style={{background:"#f8fafc"}}><div className="form-hint" style={{display:"flex",gap:18,flexWrap:"wrap",alignItems:"center"}}><span>حالة الطلبية: <strong>{w.status}</strong></span><span>إجمالي المسحوب: <strong>{formatQuantity(w.withdrawn_qty,3)}</strong></span><span>اتعكس سابقًا: <strong>{formatQuantity(w.reversed_qty,3)}</strong></span><span>المتاح للعكس: <strong>{formatQuantity(w.reversible_qty,3)}</strong></span><span>قيمة المسحوب بسعر السحب: <strong>{formatMoney(w.withdrawn_qty*w.original_price,2)}</strong></span><a href={"/orders/"+w.order_id} target="_blank" rel="noreferrer" style={{color:"#2563eb",fontWeight:700}}>فتح الطلبية كاملة</a></div></td></tr>}</React.Fragment>})}
    </tbody></table></div>}
