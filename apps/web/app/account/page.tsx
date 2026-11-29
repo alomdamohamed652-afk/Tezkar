@@ -93,7 +93,7 @@ function ContactCard({profile,onChanged}:{profile:Profile|null;onChanged:()=>Pro
   catch(e){setErr(e instanceof Error?e.message:"تعذر الحفظ")}finally{setBusy(false)}
  }
  return <section className="card" id="contact"><div className="card-header"><h2 className="card-title">بيانات التواصل</h2></div>
-  <p className="form-hint">تُستخدم في كشف التسوية المالية. الحفظ هنا يدوي بدون تأكيد حاليًا (بريد الاستعادة بكود يفضل منفصلًا أدناه).</p>
+  <p className="form-hint">تُستخدم في كشف التسوية المالية. الحفظ هنا يدوي بدون تأكيد حاليًا. بريد استعادة كلمة المرور له تأكيد بكود منفصل بالأسفل.</p>
   <div className="form-grid">
    <div><label>البريد الإلكتروني<input readOnly dir="ltr" value={profile?.email??"غير مسجل"}/></label>
     {!editEmail?<div className="form-actions"><button type="button" className="secondary-btn" onClick={()=>{setEmail(profile?.email??"");setEditEmail(true)}}>تغيير البريد</button></div>
