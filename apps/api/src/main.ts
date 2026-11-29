@@ -49,6 +49,7 @@ import { runMaturedWorkerPaymentDifferenceJob } from "./modules/payments/worker-
 import { accountHealthRoutes } from "./modules/account-health/account-health.routes.js";
 import { administrativeSettlementRoutes } from "./modules/account-health/administrative-settlement.routes.js";
 import { backupRoutes } from "./modules/backup/backup.routes.js";
+import { backupSystemRoutes } from "./modules/backup/backup-system.routes.js";
 import { dataTransferRoutes } from "./modules/data-transfer/data-transfer.routes.js";
 
 const app = Fastify({
@@ -131,6 +132,7 @@ app.setErrorHandler((error, request, reply) => {
 });
 
 await app.register(backupRoutes);
+await app.register(backupSystemRoutes);
 await app.register(accountHealthRoutes);
 await app.register(administrativeSettlementRoutes);
 await app.register(dataTransferRoutes);
