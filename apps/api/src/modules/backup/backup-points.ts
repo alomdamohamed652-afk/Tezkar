@@ -1,14 +1,14 @@
-// Restore points: at most 2 full snapshots in the backup database. A third snapshot replaces the
-// oldest one only after the operator confirms (PIN + typed confirmation). Nothing is deleted automatically.
-export const MAX_RESTORE_POINTS = 2;
+// Restore points: ONE full snapshot kept in the backup database. A new snapshot is built and verified
+// first (temporary peak ~2x data); only then is the old one dropped. Manual replacement needs PIN + typed confirmation.
+export const MAX_RESTORE_POINTS = 1;
 
 export type RestorePoint = { id: string; schemaName: string; createdAt: Date };
-export type NewPointPlan = { action: "create" } | { action: "replace_oldest"; oldest: RestorePoint; requiresConfirmation: true };
+export type NewPointPlan = { action: "create" } | { action: "replace_oldest"; oldest: RestorePoint; requiresConfirmation: true; dropOnlyAfterNewVerified: true };
 
 export function planNewRestorePoint(existing: RestorePoint[]): NewPointPlan {
   if (existing.length < MAX_RESTORE_POINTS) return { action: "create" };
   const oldest = [...existing].sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime())[0]!;
-  return { action: "replace_oldest", oldest, requiresConfirmation: true };
+  return { action: "replace_oldest", oldest, requiresConfirmation: true, dropOnlyAfterNewVerified: true };
 }
 
 export function snapshotSchemaName(now = new Date()): string {
