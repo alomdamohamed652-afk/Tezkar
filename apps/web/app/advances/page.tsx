@@ -4,6 +4,7 @@ import {api} from "../../lib/api";
 import {Sidebar,usePermissions} from "../../components/sidebar";
 import {formatMoney,formatQuantity} from "../../lib/format";
 import {SearchableSelect} from "../../components/searchable-select";
+import {DuesRepaymentApprovals,DuesRepaymentWorkerCard} from "../../components/advance-dues-repayment";
 
 type Advance={id:string;code:string;employee_id:string;employee_name:string;amount:number;reason:string;status:string;created_at:string;rejection_reason:string|null;repayment_method:string;installment_amount:number|null;salary_percentage:number|null;production_percentage:number|null;production_period_days?:number;production_minimum_earning?:number|null;production_installment_amount?:number|null;repaid_amount:number;remaining_amount:number;account_balance?:number;repayment_status:string};
 type SettlementResult={employee:{full_name:string};grossAmount:number;cashPaid:number;advanceRepaymentAmount:number;availableBefore:number;repayments:Array<{advanceCode:string;amount:number;remaining:number}>};
@@ -101,6 +102,8 @@ export default function AdvancesPage(){
  }
  return <div className="app-shell"><Sidebar active="/advances"/><main className="main"><header className="topbar"><div><h1 className="page-title">السلف</h1><p className="page-subtitle">سلف الموظفين تُسجّل إداريًا فقط، مع صرف واعتماد وسجل سداد كامل.</p></div></header><section className="content">
  {error&&<div className="alert error">{error}</div>}
+ {permissions?.includes("advances.dues_repay.decide")&&<DuesRepaymentApprovals/>}
+ {permissions?.includes("advances.dues_repay.request_own")&&<DuesRepaymentWorkerCard/>}
  {myAccount&&<section className="card">
   <div className="card-header"><div><h2 className="card-title">حسابي ومستحقاتي</h2><div className="form-hint">{myAccount.employee.full_name} — رصيد الحساب يشمل المستحقات المعتمدة والسلف والتسويات.</div></div></div>
   <div className="stats-grid">
