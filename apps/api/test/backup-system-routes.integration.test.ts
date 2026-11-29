@@ -92,7 +92,7 @@ test("Backup system routes: PIN + typed confirmation, snapshot, compare, lock af
     r = await call("POST", "/api/backup-system/snapshots", other, { pin: "720358", confirm: "نسخ" });
     assert.equal(r.statusCode, 409);
   } catch (e) { console.log("ERR", e); throw e; } finally {
-    try { (await import("../src/modules/backup/backup-system.routes.js")).closeBackupPool && await (await import("../src/modules/backup/backup-system.routes.js")).closeBackupPool(); } catch { /* ignore */ }
+    try { await (await import("../src/modules/backup/backup-system.routes.js")).closeBackupPool(); } catch { /* ignore */ }
     if (app) await app.close().catch(() => {});
     if (apiPool) await apiPool.end().catch(() => {});
     const c = new pg.Client({ connectionString: adminUrl }); await c.connect();
