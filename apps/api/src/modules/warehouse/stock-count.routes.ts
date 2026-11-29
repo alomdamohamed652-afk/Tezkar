@@ -119,6 +119,10 @@ async function buildPlan(db: Queryable, input: z.infer<typeof countSchema>, lock
         const w = withdrawals.get(a.orderId);
         allocatedQty = r6(allocatedQty + qty);
         if (kind === "SHORTAGE") {
+          const cap = w ? w.withdrawn_qty : 0;
+          const used = r6((usedByOrder.get(a.orderId) ?? 0) + qty);
+          usedByOrder.set(a.orderId, used);
+          if (used > cap + 1e-9) problems.push("OVER_WITHDRAWN:الطلبية " + order.rows[0].code + " سحبت " + cap + " فقط من هذا الصنف، لا يمكن تحميل نقص أكبر منها");
           let need = qty, cost = 0;
           for (const lot of fifo) {
             if (need <= 1e-9) break;

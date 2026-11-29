@@ -103,6 +103,9 @@ test("Stock count: valuation, order cost reversal, shortage charge, and unchange
     // Q: 20@7 received, 5 withdrawn by control order C (C material = 35). Order B has no stock yet.
     await move({ movementType: "IN", productId: Q, quantity: 20, unitCost: 7 });
     await move({ movementType: "OUT", productId: Q, quantity: 5, orderId: C });
+    // Order B also withdrew 8 of Q (B material = 56), so a shortage of Q may be charged to B up to 8.
+    await move({ movementType: "IN", productId: Q, quantity: 8, unitCost: 7 });
+    await move({ movementType: "OUT", productId: Q, quantity: 8, orderId: B });
 
     const get = async (url: string) => {
       const r = await app!.inject({ method: "GET", url, headers: { cookie: cookie1 } });
@@ -120,7 +123,7 @@ test("Stock count: valuation, order cost reversal, shortage charge, and unchange
 
     // BEFORE: costs of every order.
     const before = { A: await materialOf(A), B: await materialOf(B), C: await materialOf(C) };
-    assert.deepEqual(before, { A: 1200, B: 0, C: 35 });
+    assert.deepEqual(before, { A: 1200, B: 56, C: 35 });
 
     // Order-withdrawals lookup used by the "مسحوبات الطلبيات" button.
     const wd = await get(`/api/warehouse/stock-counts/order-withdrawals?productId=${P}`);
@@ -190,14 +193,19 @@ test("Stock count: valuation, order cost reversal, shortage charge, and unchange
 
     // SHORTAGE on Q: system 15, counted 7 => 8 removed and charged to order B at FIFO cost 8x7 = 56.
     const shortBody = { warehouseId: wh, lines: [{ productId: Q, systemQty: 15, countedQty: 7, allocations: [{ orderId: B, quantity: 8 }] }] };
+    // Shortage cap: an order can only be charged up to what it withdrew (A never withdrew Q; B withdrew 8).
+    const overA = await post("/api/warehouse/stock-counts/preview", { warehouseId: wh, lines: [{ productId: Q, systemQty: 15, countedQty: 7, allocations: [{ orderId: A, quantity: 8 }] }] });
+    assert.ok(overA.statusCode >= 400 || JSON.stringify(overA.json()).includes("OVER_WITHDRAWN"), "shortage on an order that withdrew nothing is refused: " + overA.body);
+    const overB = await post("/api/warehouse/stock-counts", { warehouseId: wh, lines: [{ productId: Q, systemQty: 15, countedQty: 5, allocations: [{ orderId: B, quantity: 10 }] }] });
+    assert.ok(overB.statusCode >= 400, "shortage 10 on B (withdrew 8) is refused: " + overB.body);
     const sp = await post("/api/warehouse/stock-counts/preview", shortBody);
     assert.equal(sp.statusCode, 200, sp.body);
     assert.equal(sp.json().data.summary.shortageCost, 56);
-    assert.equal(await materialOf(B), 0, "preview does not charge");
+    assert.equal(await materialOf(B), 56, "preview does not charge");
     const sposted = await post("/api/warehouse/stock-counts", shortBody);
     assert.equal(sposted.statusCode, 201, sposted.body);
     assert.equal(Number((await db.query("SELECT quantity FROM stock_balances WHERE product_id=$1", [Q])).rows[0].quantity), 7);
-    assert.equal(await materialOf(B), 56);
+    assert.equal(await materialOf(B), 112);
     assert.equal(await materialOf(C), 35, "control order still unchanged");
 
     // Editable price on a surplus: +3 Q reversed on B at 9 instead of its withdrawal price 7 => cost -27, price difference +6.
@@ -207,7 +215,7 @@ test("Stock count: valuation, order cost reversal, shortage charge, and unchange
     assert.equal(ep.json().data.summary.priceDifference, 6);
     assert.equal(ep.json().data.lines[0].allocations[0].originalPrice, 7);
     assert.equal((await post("/api/warehouse/stock-counts", editBody)).statusCode, 201);
-    assert.equal(await materialOf(B), 56 - 27);
+    assert.equal(await materialOf(B), 112 - 27);
     assert.equal(await materialOf(A), 0);
     assert.equal(await materialOf(C), 35);
 
@@ -235,7 +243,7 @@ test("Stock count: valuation, order cost reversal, shortage charge, and unchange
     assert.equal(shares.length, 2);
     assert.ok(shares.every((x: { order_id: string }) => x.order_id !== A), "order A (net cost 0) takes no share");
     const bShare = shares.find((x: { order_id: string }) => x.order_id === B).amount;
-    assert.ok(Math.abs(bShare - 1000 * 29 / 64) < 0.011, "B share is 29/64 of 1000: " + bShare);
+    assert.ok(Math.abs(bShare - 1000 * 85 / 120) < 0.011, "B share is 85/120 of 1000: " + bShare);
     assert.equal(shares.reduce((t: number, x: { amount: number }) => t + x.amount, 0).toFixed(2), "1000.00");
   } finally {
     if (app) await app.close().catch(() => {});
