@@ -1644,6 +1644,25 @@ export async function accountingRoutes(app:FastifyInstance){
    return r.rows[0];
   })};
  });
+ // End the period today ("نهاية الفترة = يوم الإقفال"). Only while OPEN. Allocations depend on the date window, so they are cleared and must be re-run.
+ app.post("/api/accounting/periods/:id/end-today",{preHandler:[authenticateRequest,requirePermission("finance.period_close.create")]},async(request)=>{
+  const id=(request.params as {id:string}).id;
+  return {data:await withTransaction(async client=>{
+   await client.query("SELECT pg_advisory_xact_lock(hashtext('tezkar_accounting_period_overlap'))");
+   const period=await client.query("SELECT * FROM accounting_periods WHERE id=$1 FOR UPDATE",[id]);
+   if(!period.rowCount)throw new AppError("ACCOUNTING_PERIOD_NOT_FOUND","الفترة المالية غير موجودة",404);
+   if(period.rows[0].status!=="OPEN")throw new AppError("ACCOUNTING_PERIOD_NOT_OPEN","لا يمكن تغيير نهاية فترة غير مفتوحة",409);
+   const todayRow=(await client.query("SELECT current_date::text AS d,(current_date<$1::date) AS before_start",[period.rows[0].period_start])).rows[0];
+   const today=todayRow.d as string;
+   if(todayRow.before_start)throw new AppError("PERIOD_END_BEFORE_START","اليوم قبل بداية الفترة",422);
+   const overlap=await client.query("SELECT 1 FROM accounting_periods WHERE id<>$1 AND period_start<=$3::date AND period_end>=$2::date LIMIT 1",[id,period.rows[0].period_start,today]);
+   if(overlap.rowCount)throw new AppError("ACCOUNTING_PERIOD_OVERLAP","نهاية الفترة اليوم تتداخل مع فترة أخرى",409);
+   const cleared=await client.query("DELETE FROM accounting_expense_allocations WHERE period_id=$1",[id]);
+   const r=await client.query("UPDATE accounting_periods SET period_end=$2::date WHERE id=$1 RETURNING *",[id,today]);
+   await writeAudit(client,{actorUserId:request.user!.userId,actorEmployeeId:request.user!.employeeId,action:"end_today",module:"finance",entityType:"accounting_period",entityId:id,beforeData:{periodEnd:period.rows[0].period_end},afterData:{periodEnd:today,allocationsCleared:cleared.rowCount},ipAddress:request.ip,userAgent:request.headers["user-agent"]??null});
+   return {...r.rows[0],allocationsCleared:cleared.rowCount};
+  })};
+ });
  app.get("/api/accounting/periods/:id/close-check",{preHandler:[authenticateRequest,requirePermission("finance.period_close.view")]},async(request)=>{
   const id=(request.params as {id:string}).id;
   const q=z.object({primaryWarehouseId:z.string().uuid().optional()}).safeParse(request.query);
