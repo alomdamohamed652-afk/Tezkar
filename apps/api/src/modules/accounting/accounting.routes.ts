@@ -1521,24 +1521,26 @@ export async function accountingRoutes(app:FastifyInstance){
    if(period.rows[0].status!=="OPEN")throw new AppError("ACCOUNTING_PERIOD_CLOSED","لا يمكن تعديل فترة مقفلة",409);
    const expenses=await client.query("SELECT id,amount FROM accounting_expenses WHERE expense_type='ADMINISTRATIVE' AND expense_date BETWEEN $1 AND $2 ORDER BY id",[period.rows[0].period_start,period.rows[0].period_end]);
    if(!expenses.rowCount)throw new AppError("NO_ADMIN_EXPENSES","لا توجد مصروفات إدارية في هذه الفترة",409);
+   // Basis = cost EXECUTED inside the period (user rule): same date semantics as the profitability report.
    const orders=await client.query(`SELECT o.id,
     -- Worker-payment expenses are already represented by approved production labor.
     -- Keep them out of the allocation basis and add only matured difference transfers,
     -- which are reclassified as direct order costs by the profitability reports.
     COALESCE((SELECT SUM(e.amount-COALESCE((SELECT SUM(er.amount) FROM accounting_expense_reversals er WHERE er.expense_id=e.id),0))
       FROM accounting_expenses e
-     WHERE e.order_id=o.id AND e.expense_type='DIRECT' AND e.category IS DISTINCT FROM 'WORKER_PAYMENT'),0)
+     WHERE e.order_id=o.id AND e.expense_type='DIRECT' AND e.category IS DISTINCT FROM 'WORKER_PAYMENT' AND e.expense_date BETWEEN $1::date AND $2::date),0)
     +COALESCE((SELECT SUM(ev.amount) FROM worker_payment_settlement_difference_events ev
       WHERE ev.target_order_id=o.id AND ev.event_type='TRANSFERRED_TO_SOURCE_ORDER'
-        AND NOT EXISTS(SELECT 1 FROM worker_payment_settlement_difference_events rv WHERE rv.reverses_event_id=ev.id)),0)
-    +COALESCE((SELECT SUM(sm.total_cost) FROM stock_movements sm WHERE sm.order_id=o.id AND sm.movement_type='OUT' AND sm.reference_type IS DISTINCT FROM 'DELIVERY'),0)
-    -${stockCountReversalSql("o.id")}
-    +COALESCE((SELECT SUM(COALESCE(pe.total_earning_amount,pe.earning_amount)) FROM production_entries pe JOIN order_stages os ON os.id=pe.order_stage_id WHERE os.order_id=o.id AND pe.status='APPROVED'),0)
-    +COALESCE((SELECT SUM(pci.delta_amount) FROM order_price_change_items pci JOIN production_entries pe ON pe.id=pci.production_entry_id JOIN order_stages os ON os.id=pe.order_stage_id WHERE os.order_id=o.id AND pe.status='APPROVED' AND pci.ledger_adjustment=TRUE),0) AS cost
-    FROM production_orders o WHERE o.status<>'CANCELLED' ORDER BY o.code`);
+        AND NOT EXISTS(SELECT 1 FROM worker_payment_settlement_difference_events rv WHERE rv.reverses_event_id=ev.id)
+        AND ev.created_at::date BETWEEN $1::date AND $2::date),0)
+    +COALESCE((SELECT SUM(sm.total_cost) FROM stock_movements sm WHERE sm.order_id=o.id AND sm.movement_type='OUT' AND sm.reference_type IS DISTINCT FROM 'DELIVERY' AND sm.created_at::date BETWEEN $1::date AND $2::date),0)
+    -${stockCountReversalSql("o.id",{from:"$1",to:"$2"})}
+    +COALESCE((SELECT SUM(COALESCE(pe.total_earning_amount,pe.earning_amount)) FROM production_entries pe JOIN order_stages os ON os.id=pe.order_stage_id WHERE os.order_id=o.id AND pe.status='APPROVED' AND pe.work_date BETWEEN $1::date AND $2::date),0)
+    +COALESCE((SELECT SUM(pci.delta_amount) FROM order_price_change_items pci JOIN order_price_changes pc ON pc.id=pci.price_change_id JOIN production_entries pe ON pe.id=pci.production_entry_id JOIN order_stages os ON os.id=pe.order_stage_id WHERE os.order_id=o.id AND pe.status='APPROVED' AND pci.ledger_adjustment=TRUE AND pc.created_at::date BETWEEN $1::date AND $2::date),0) AS cost
+    FROM production_orders o WHERE o.status<>'CANCELLED' ORDER BY o.code`,[period.rows[0].period_start,period.rows[0].period_end]);
    const eligibleOrders=orders.rows.filter(row=>Number(row.cost||0)>0);
    const totalCost=eligibleOrders.reduce((sum,row)=>sum+Number(row.cost||0),0);
-   if(!eligibleOrders.length||totalCost<=0)throw new AppError("NO_COST_BASIS","لا توجد تكاليف موجبة للطلبيات يمكن توزيع المصروفات عليها",409);
+   if(!eligibleOrders.length||totalCost<=0)throw new AppError("NO_COST_BASIS","لا توجد تكاليف منفذة داخل الفترة يمكن توزيع المصروفات عليها",409);
    await client.query("DELETE FROM accounting_expense_allocations WHERE period_id=$1",[id]);
    let allocationCount=0;
    for(const expense of expenses.rows){
