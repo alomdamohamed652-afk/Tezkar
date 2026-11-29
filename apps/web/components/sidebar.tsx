@@ -26,6 +26,7 @@ const groups:NavGroup[]=[
   {icon:"▥",label:"المخزن",href:"/warehouse",permissions:["warehouse.view"]},
   {icon:"⇤",label:"الاستلامات",href:"/receipts",permissions:["warehouse.view","warehouse.receipt.view"]},
   {icon:"↓",label:"مسحوبات الوردية",href:"/shift-withdrawals",permissions:["warehouse.view"]},
+  {icon:"≡",label:"جرد المخزن",href:"/warehouse/stock-count",permissions:["warehouse.move"]},
   {icon:"⇥",label:"التسليمات",href:"/deliveries",permissions:["deliveries.view"]},
   {icon:"▰",label:"نظام التكويد",href:"/coding",permissions:["cartons.view"]},
   {icon:"▣",label:"التكويد العكسي",href:"/reverse-coding",permissions:["reverse_coding.view"]}
