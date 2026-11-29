@@ -41,7 +41,7 @@ type PlanAllocation = {
 type PlanLine = {
   productId: string; productName: string; locationId: string; locationCode: string;
   systemQty: number; countedQty: number; diffQty: number; kind: "SHORTAGE" | "SURPLUS" | "NONE";
-  stockAvgCost: number; allocations: PlanAllocation[]; allocatedQty: number; problems: string[];
+  stockAvgCost: number; allocations: PlanAllocation[]; allocatedQty: number; problems: string[]; warnings: string[];
 };
 
 async function orderWithdrawalRows(db: Queryable, productId: string, includeAll = false) {
@@ -92,6 +92,7 @@ async function buildPlan(db: Queryable, input: z.infer<typeof countSchema>, lock
     const countedQty = r6(line.countedQty);
     const diffQty = r6(countedQty - systemQty);
     const problems: string[] = [];
+    const warnings: string[] = [];
     if (line.systemQty != null && Math.abs(line.systemQty - systemQty) > 1e-6) {
       problems.push("STALE_SYSTEM_QTY:رصيد النظام اتغير من بعد ما فتحت الجرد (كان " + line.systemQty + " وبقى " + systemQty + "). حدّث الصفحة.");
     }
@@ -119,10 +120,6 @@ async function buildPlan(db: Queryable, input: z.infer<typeof countSchema>, lock
         const w = withdrawals.get(a.orderId);
         allocatedQty = r6(allocatedQty + qty);
         if (kind === "SHORTAGE") {
-          const cap = w ? w.withdrawn_qty : 0;
-          const used = r6((usedByOrder.get(a.orderId) ?? 0) + qty);
-          usedByOrder.set(a.orderId, used);
-          if (used > cap + 1e-9) problems.push("OVER_WITHDRAWN:الطلبية " + order.rows[0].code + " سحبت " + cap + " فقط من هذا الصنف، لا يمكن تحميل نقص أكبر منها");
           let need = qty, cost = 0;
           for (const lot of fifo) {
             if (need <= 1e-9) break;
@@ -141,7 +138,7 @@ async function buildPlan(db: Queryable, input: z.infer<typeof countSchema>, lock
           usedByOrder.set(a.orderId, used);
           const reversible = w ? w.reversible_qty : 0;
           if (used - reversible > 1e-9) {
-            problems.push("REVERSAL_EXCEEDS_WITHDRAWN:الطلبية " + order.rows[0].code + " سحبت (صافي) " + reversible + " فقط، لا يمكن عكس " + used);
+            warnings.push("NEGATIVE_COST:الطلبية " + order.rows[0].code + " سحبت (صافي) " + reversible + " فقط وهتتحمل بزيادة " + used + "، فتكلفة خامات الطلبية هتبقى بالسالب");
           }
           allocations.push({ orderId: a.orderId, orderCode: order.rows[0].code, quantity: qty, unitPrice: r4(price),
             originalPrice: original, reversibleQty: reversible, lotCost: r4(qty * price),
@@ -153,7 +150,7 @@ async function buildPlan(db: Queryable, input: z.infer<typeof countSchema>, lock
       }
     }
     lines.push({ productId: line.productId, productName: product.rows[0].name, locationId, locationCode: loc.rows[0]?.code ?? "",
-      systemQty, countedQty, diffQty, kind, stockAvgCost: r4(stockAvgCost), allocations, allocatedQty, problems });
+      systemQty, countedQty, diffQty, kind, stockAvgCost: r4(stockAvgCost), allocations, allocatedQty, problems, warnings });
   }
   return { warehouse: wh.rows[0] as { id: string; name: string }, lines };
 }
@@ -161,15 +158,15 @@ async function buildPlan(db: Queryable, input: z.infer<typeof countSchema>, lock
 function productNameSafe(name: string) { return String(name).slice(0, 80); }
 
 function summarize(lines: PlanLine[]) {
-  let shortageCost = 0, reversalValue = 0, priceDifference = 0, problems = 0;
+  let shortageCost = 0, reversalValue = 0, priceDifference = 0, problems = 0, warnings = 0;
   for (const l of lines) {
-    problems += l.problems.length;
+    problems += l.problems.length; warnings += l.warnings.length;
     for (const a of l.allocations) {
       if (l.kind === "SHORTAGE") shortageCost += a.lotCost;
       else { reversalValue += a.lotCost; priceDifference += a.priceDifference; }
     }
   }
-  return { shortageCost: r4(shortageCost), reversalValue: r4(reversalValue), priceDifference: r4(priceDifference), problems };
+  return { shortageCost: r4(shortageCost), reversalValue: r4(reversalValue), priceDifference: r4(priceDifference), problems, warnings };
 }
 
 async function requireCostAccess(userId: string, roleCodes: string[]) {

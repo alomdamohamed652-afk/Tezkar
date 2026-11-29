@@ -161,8 +161,9 @@ test("Stock count: valuation, order cost reversal, shortage charge, and unchange
     assert.equal(stale.statusCode, 409, "stale system quantity is rejected");
     const mismatch = await post("/api/warehouse/stock-counts", { warehouseId: wh, lines: [{ productId: P, countedQty: 150, allocations: [{ orderId: A, quantity: 60 }] }] });
     assert.equal(mismatch.statusCode, 409, "allocated quantity must equal the difference");
-    const tooMuch = await post("/api/warehouse/stock-counts", { warehouseId: wh, lines: [{ productId: P, countedQty: 150, allocations: [{ orderId: C, quantity: 100, unitPrice: 12 }] }] });
-    assert.equal(tooMuch.statusCode, 409, "cannot reverse on an order that did not withdraw the product");
+    const tooMuch = await post("/api/warehouse/stock-counts/preview", { warehouseId: wh, lines: [{ productId: P, countedQty: 150, allocations: [{ orderId: C, quantity: 100, unitPrice: 12 }] }] });
+    assert.equal(tooMuch.statusCode, 200, "reversal on an order that withdrew nothing is allowed with an explicit price");
+    assert.equal(tooMuch.json().data.summary.warnings, 1, "but it shows the negative-cost warning");
     assert.equal(Number((await db.query("SELECT COUNT(*)::int n FROM stock_counts")).rows[0].n), 0, "failed posts leave nothing behind");
     assert.equal(Number((await db.query("SELECT quantity FROM stock_balances WHERE product_id=$1", [P])).rows[0].quantity), 50);
 
@@ -187,17 +188,23 @@ test("Stock count: valuation, order cost reversal, shortage charge, and unchange
     assert.equal(Math.round(Number(bal2.inventory_value) * 1e4) / 1e4, 1080);
     const outCost = Number((await db.query("SELECT total_cost FROM stock_movements WHERE product_id=$1 AND movement_type='OUT' AND order_id IS NULL", [P])).rows[0].total_cost);
     assert.equal(Math.round(outCost * 1e4) / 1e4, 620);
-    // A already reversed all it withdrew: a second reversal on A is refused.
-    const again = await post("/api/warehouse/stock-counts", { warehouseId: wh, lines: [{ productId: P, countedQty: 91, allocations: [{ orderId: A, quantity: 1 }] }] });
-    assert.equal(again.statusCode, 409, again.body);
+    // Surplus above what A withdrew is allowed (user rule): order cost goes negative, with a red warning in the preview.
+    const again = await post("/api/warehouse/stock-counts/preview", { warehouseId: wh, lines: [{ productId: P, countedQty: 91, allocations: [{ orderId: A, quantity: 1, unitPrice: 12 }] }] });
+    assert.equal(again.statusCode, 200, again.body);
+    assert.equal(again.json().data.summary.problems, 0);
+    assert.equal(again.json().data.summary.warnings, 1);
+    assert.ok(again.json().data.lines[0].warnings[0].startsWith("NEGATIVE_COST"));
 
     // SHORTAGE on Q: system 15, counted 7 => 8 removed and charged to order B at FIFO cost 8x7 = 56.
     const shortBody = { warehouseId: wh, lines: [{ productId: Q, systemQty: 15, countedQty: 7, allocations: [{ orderId: B, quantity: 8 }] }] };
-    // Shortage cap: an order can only be charged up to what it withdrew (A never withdrew Q; B withdrew 8).
-    const overA = await post("/api/warehouse/stock-counts/preview", { warehouseId: wh, lines: [{ productId: Q, systemQty: 15, countedQty: 7, allocations: [{ orderId: A, quantity: 8 }] }] });
-    assert.ok(overA.statusCode >= 400 || JSON.stringify(overA.json()).includes("OVER_WITHDRAWN"), "shortage on an order that withdrew nothing is refused: " + overA.body);
-    const overB = await post("/api/warehouse/stock-counts", { warehouseId: wh, lines: [{ productId: Q, systemQty: 15, countedQty: 5, allocations: [{ orderId: B, quantity: 10 }] }] });
-    assert.ok(overB.statusCode >= 400, "shortage 10 on B (withdrew 8) is refused: " + overB.body);
+    // Shortage may be charged to any order (even one that never withdrew the product); the only limit is the stock (counted >= 0).
+    const anyOrder = await post("/api/warehouse/stock-counts/preview", { warehouseId: wh, lines: [{ productId: Q, systemQty: 15, countedQty: 7, allocations: [{ orderId: A, quantity: 8 }] }] });
+    assert.equal(anyOrder.statusCode, 200, anyOrder.body);
+    assert.equal(anyOrder.json().data.summary.problems, 0);
+    const bigger = await post("/api/warehouse/stock-counts/preview", { warehouseId: wh, lines: [{ productId: Q, systemQty: 15, countedQty: 5, allocations: [{ orderId: B, quantity: 10 }] }] });
+    assert.equal(bigger.json().data.summary.problems, 0, "10 on B (withdrew 8) is allowed, limit is stock: " + bigger.body);
+    const overStock = await post("/api/warehouse/stock-counts/preview", { warehouseId: wh, lines: [{ productId: Q, systemQty: 15, countedQty: 7, allocations: [{ orderId: B, quantity: 9 }] }] });
+    assert.ok(overStock.json().data.summary.problems > 0, "allocation must equal the difference");
     const sp = await post("/api/warehouse/stock-counts/preview", shortBody);
     assert.equal(sp.statusCode, 200, sp.body);
     assert.equal(sp.json().data.summary.shortageCost, 56);
