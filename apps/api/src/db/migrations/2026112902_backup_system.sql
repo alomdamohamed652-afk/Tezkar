@@ -34,5 +34,14 @@ CREATE TABLE IF NOT EXISTS backup_points (
   table_count INTEGER NOT NULL DEFAULT 0,
   row_count BIGINT NOT NULL DEFAULT 0,
   created_by UUID REFERENCES users(id),
+  verified_at TIMESTAMPTZ,
   created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+-- backup_settings: small key/value store (scheduler on/off, retry counters). Scheduler is OFF unless a manager enables it with the PIN.
+CREATE TABLE IF NOT EXISTS backup_settings (
+  key TEXT PRIMARY KEY,
+  value JSONB NOT NULL DEFAULT '{}'::jsonb,
+  updated_by UUID REFERENCES users(id),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );

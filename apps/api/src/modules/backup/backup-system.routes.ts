@@ -9,11 +9,12 @@ import { assertSafeBackupTarget, maskedTarget } from "./backup-guard.js";
 import { setPin, verifyPin } from "./backup-pin.service.js";
 import { requestPinReset, completePinReset } from "./backup-pin-reset.js";
 import { restoreFromSnapshot, type RestoreMode } from "./backup-snapshot-restore.service.js";
+import { schedulerTick } from "./backup-scheduler.js";
 import { createSnapshot, dropSnapshot, tableChecksums } from "./backup-snapshot.service.js";
 
 // Every operation on the backup page needs: system.backup.restore permission + the manager's own PIN
 // + the exact typed confirmation word of that operation. All writes go to the backup DB only.
-export const CONFIRM = { snapshot: "نسخ", drop: "حذف", compare: "مقارنة", restore: "استرجاع", fullMatch: "مطابقة كاملة وحذف" } as const;
+export const CONFIRM = { snapshot: "نسخ", drop: "حذف", compare: "مقارنة", restore: "استرجاع", enable: "تفعيل", disable: "إيقاف", fullMatch: "مطابقة كاملة وحذف" } as const;
 
 let backupPool: pg.Pool | null = null;
 let backupPoolUrl: string | undefined;
@@ -66,7 +67,8 @@ export async function backupSystemRoutes(app: FastifyInstance): Promise<void> {
     try { target = maskedTarget(assertSafeBackupTarget(process.env.DATABASE_URL, process.env.BACKUP_DATABASE_URL)); } catch (e) { configured = false; problem = e instanceof Error ? e.message : String(e); }
     const pin = await pool.query("SELECT locked_until, reset_requested_at FROM backup_pins WHERE user_id=$1", [uid(request)]);
     const points = await pool.query("SELECT id, schema_name, row_count, table_count, created_at FROM backup_points ORDER BY created_at DESC");
-    return { configured, problem, target, hasPin: !!pin.rowCount, locked: !!pin.rows[0]?.locked_until && new Date(String(pin.rows[0].locked_until)) > new Date(), points: points.rows };
+    const sch = await pool.query("SELECT value FROM backup_settings WHERE key='scheduler'");
+    return { scheduler: { enabled: sch.rows[0]?.value?.enabled === true }, configured, problem, target, hasPin: !!pin.rowCount, locked: !!pin.rows[0]?.locked_until && new Date(String(pin.rows[0].locked_until)) > new Date(), points: points.rows };
   });
 
   app.post("/api/backup-system/pin", { preHandler: pre }, async request => {
@@ -103,7 +105,7 @@ export async function backupSystemRoutes(app: FastifyInstance): Promise<void> {
     await log("SNAPSHOT_CREATE", "STARTED", uid(request), {}, request.ip);
     try {
       const r = await createSnapshot(pool, target);
-      await pool.query("INSERT INTO backup_points(schema_name,table_count,row_count,created_by) VALUES($1,$2,$3,$4)", [r.schemaName, r.tables.length, r.totalRows, uid(request)]);
+      await pool.query("INSERT INTO backup_points(schema_name,table_count,row_count,created_by,verified_at) VALUES($1,$2,$3,$4,now())", [r.schemaName, r.tables.length, r.totalRows, uid(request)]);
       await log("SNAPSHOT_CREATE", "SUCCEEDED", uid(request), { schema: r.schemaName, tables: r.tables.length, rows: r.totalRows }, request.ip);
       return { ok: true, schemaName: r.schemaName, tables: r.tables.length, rows: r.totalRows };
     } catch (e) {
@@ -174,6 +176,16 @@ export async function backupSystemRoutes(app: FastifyInstance): Promise<void> {
     }
   });
 
+  app.post("/api/backup-system/scheduler", { preHandler: pre }, async request => {
+    const b = z.object({ pin: z.string(), confirm: z.string().optional(), enabled: z.boolean() }).parse(request.body);
+    await requirePin(uid(request), b.pin, "SCHEDULER_SET", request.ip);
+    needConfirm(b.confirm, b.enabled ? CONFIRM.enable : CONFIRM.disable);
+    if (b.enabled) getBackupPool(); // refuses an unsafe or missing backup target before turning anything on
+    await pool.query("INSERT INTO backup_settings(key,value,updated_by,updated_at) VALUES('scheduler',$1::jsonb,$2,now()) ON CONFLICT(key) DO UPDATE SET value=jsonb_set(COALESCE(backup_settings.value,'{}'::jsonb),'{enabled}',to_jsonb($3::boolean)), updated_by=$2, updated_at=now()", [JSON.stringify({ enabled: b.enabled }), uid(request), b.enabled]);
+    await log("SCHEDULER_SET", "SUCCEEDED", uid(request), { enabled: b.enabled }, request.ip);
+    return { ok: true, enabled: b.enabled };
+  });
+
   app.get("/api/backup-system/logs", { preHandler: pre }, async request => {
     const q = z.object({ userId: z.string().uuid().optional(), limit: z.coerce.number().int().min(1).max(200).default(50) }).parse(request.query);
     const r = await pool.query(
@@ -182,4 +194,15 @@ export async function backupSystemRoutes(app: FastifyInstance): Promise<void> {
         WHERE ($1::uuid IS NULL OR r.actor_user_id=$1) ORDER BY r.created_at DESC LIMIT $2`, [q.userId ?? null, q.limit]);
     return { logs: r.rows };
   });
+}
+
+const TICK_MS = 10 * 60 * 1000;
+export function startBackupScheduler(): void {
+  if (!process.env.BACKUP_DATABASE_URL) return;
+  const timer = setInterval(() => {
+    void (async () => {
+      try { await schedulerTick({ main: pool, backup: getBackupPool }); } catch (e) { console.error("backup scheduler tick failed", e instanceof Error ? e.message : e); }
+    })();
+  }, TICK_MS);
+  timer.unref();
 }
