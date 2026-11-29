@@ -110,6 +110,9 @@ export async function api<T>(
           // Cross-tab expiry notification is best-effort.
         }
       }
+      if (response.status === 503 && body?.error?.code === "MAINTENANCE" && typeof window !== "undefined" && window.location.pathname !== "/maintenance") {
+        window.location.assign("/maintenance");
+      }
       const message = body?.error?.message ?? "حدث خطأ أثناء الاتصال بالنظام";
       throw new ApiError(body?.error?.code ?? "HTTP_ERROR", message, response.status);
     }
