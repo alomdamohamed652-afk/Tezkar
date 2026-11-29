@@ -1,6 +1,6 @@
 "use client";
 
-import {GlassOtp} from "../../components/glass-otp";
+import {GlassOtp,GLASS_OTP_CSS} from "../../components/glass-otp";
 import React from "react";
 import {useCallback,useEffect,useState} from "react";
 import {api} from "../../lib/api";
@@ -131,10 +131,12 @@ export default function SystemBackupPage(){
   </div></div>}
 
   {gate&&<div className="modal-backdrop" role="dialog" aria-modal="true" style={{zIndex:60}}><div className="modal-card gotp-card" style={{maxWidth:460,width:"100%",background:undefined}}>
+   <style>{GLASS_OTP_CSS}</style>
+   {ok?<div className="gotp-check" style={{position:"static",minHeight:260,padding:"40px 18px",gap:16}}><svg viewBox="0 0 24 24" fill="none"><circle cx="12" cy="12" r="10" stroke="#22c55e" strokeWidth="1.6"/><path d="M7 12.5l3.2 3.2L17 9" stroke="#22c55e" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"/></svg><div className="gotp-title" style={{color:"#bbf7d0",textAlign:"center"}}>تم التحقق بنجاح</div><div className="gotp-sub" style={{textAlign:"center"}}>{gate.title}</div></div>:<>
    <div className="card-header" style={{background:"transparent",borderColor:"rgba(255,255,255,.12)"}}><div><h2 className="gotp-title">{gate.title}</h2>{gate.note&&<div className="gotp-sub">{gate.note}</div>}</div></div>
    <div style={{display:"grid",gap:14,padding:"12px 18px 6px"}}>
     {error&&<div className="alert error">{error}</div>}
-    <GlassOtp value={pin} onChange={setPin} autoFocus error={shake} success={ok} label="رمزك (6 أرقام)"/>
+    <GlassOtp value={pin} onChange={setPin} autoFocus error={shake} label="رمزك (6 أرقام)"/>
     <label style={{display:"grid",gap:6,color:"#d7e3ff"}}>اكتب كلمة «{gate.word}» للتأكيد<input value={confirm} onChange={e=>setConfirm(e.target.value)} style={{background:"rgba(255,255,255,.1)",border:"1px solid rgba(255,255,255,.25)",color:"#fff",borderRadius:12,padding:"10px 12px"}}/></label>
     {gate.needName&&<label style={{display:"grid",gap:6,color:"#d7e3ff"}}>اكتب اسم النسخة بالكامل<input value={name} onChange={e=>setName(e.target.value)} style={{background:"rgba(255,255,255,.1)",border:"1px solid rgba(255,255,255,.25)",color:"#fff",borderRadius:12,padding:"10px 12px",...mono}} placeholder={gate.needName}/></label>}
     <div className="gotp-sub">تنبيه: محاولتان خاطئتان للرمز تقفلان الحساب ويُبلَّغ كل المديرين.</div>
@@ -143,6 +145,7 @@ export default function SystemBackupPage(){
     <button type="button" className="primary-button" disabled={busy||pin.length!==6||confirm.trim()!==gate.word} onClick={()=>void submit()}>{busy?"جارٍ التنفيذ…":"تنفيذ"}</button>
     <button type="button" className="secondary-btn" onClick={()=>setGate(null)}>إلغاء</button>
    </div>
+   </>}
   </div></div>}
  </main></div>;
 }
