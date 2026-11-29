@@ -77,7 +77,7 @@ export default function SettlementsLedgerPage(){
     </tbody></table>
     <div style={{display:"flex",justifyContent:"space-between",marginTop:48}}><span>توقيع العامل: ____________</span><span>توقيع المسؤول: ____________</span></div>
    </div>
-   <div className="modal-actions no-print" style={{display:"flex",gap:8,padding:18}}><button type="button" className="primary-btn" onClick={()=>window.print()}>طباعة</button><button type="button" className="secondary-btn" onClick={()=>setReport(null)}>إغلاق</button></div>
+   <div className="modal-actions no-print" style={{display:"flex",gap:8,padding:18}}><button type="button" className="primary-button" onClick={()=>window.print()}>طباعة</button><button type="button" className="secondary-btn" onClick={()=>setReport(null)}>إغلاق</button></div>
   </div></div>}
  </main></div>;
 }
