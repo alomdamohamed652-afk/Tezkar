@@ -405,7 +405,7 @@ test("approving a worker payout atomically marks it paid and debits the availabl
       const availableBeforePayoutAmount=Number(availableBeforePayout.json().data.availableEarnings);
       const request=await app.inject({
         method:"POST",url:"/api/payment-requests",headers:{cookie:workerCookie},
-        payload:{amount:150,method:"INSTAPAY",transferReference:"IP-TEST-2026-001"}
+        payload:{amount:150,method:"INSTAPAY",transferReference:"IP-TEST-2026-001",beneficiaryName:"Test Worker"}
       });
       assert.equal(request.statusCode,201,request.body);
       assert.equal(request.json().data.transfer_reference,"IP-TEST-2026-001");
@@ -832,7 +832,7 @@ test("approving a worker payout atomically marks it paid and debits the availabl
 
       const nextRequest=await app.inject({
         method:"POST",url:"/api/payment-requests",headers:{cookie:workerCookie},
-        payload:{amount:200,method:"CASH"}
+        payload:{amount:200,method:"CASH",beneficiaryName:"Test Worker"}
       });
       assert.equal(nextRequest.statusCode,201,nextRequest.body,"paid requests must not block a new request");
       assert.equal(Number((await apiPool.query("SELECT COUNT(*)::int AS count FROM worker_payments WHERE payment_request_id=$1",[requestId])).rows[0].count),1);

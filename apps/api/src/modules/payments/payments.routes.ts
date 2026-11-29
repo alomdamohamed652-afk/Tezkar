@@ -15,7 +15,8 @@ import { orderAccountSql, projectionAdjustmentBridgeSql, getSettlementReconcilia
 const requestSchema = z.object({
   amount: z.number().positive(),
   method: z.string().trim().min(1).max(50),
-  transferReference: z.string().trim().min(3).max(120).nullable().optional()
+  transferReference: z.string().trim().min(3).max(120).nullable().optional(),
+  beneficiaryName: z.string().trim().min(2, "اسم المستفيد مطلوب").max(120)
 }).superRefine((value, ctx) => {
   if (["VODAFONE_CASH", "INSTAPAY", "BANK"].includes(value.method) && !value.transferReference?.trim()) {
     ctx.addIssue({ code: "custom", path: ["transferReference"], message: "رقم التحويل أو الحساب مطلوب لطريقة القبض المختارة" });
@@ -664,9 +665,9 @@ export async function paymentsRoutes(app:FastifyInstance){
       if(open.rowCount) throw new AppError("OPEN_REQUEST_EXISTS","يوجد طلب قبض مفتوح بالفعل",409);
 
       const inserted=await client.query(
-        `INSERT INTO payment_requests(employee_id,amount,method,transfer_reference,requested_by)
-         VALUES($1,$2,$3,$4,$5) RETURNING *`,
-        [requesterEmployeeId,parsed.data.amount,parsed.data.method,parsed.data.transferReference?.trim() || null,request.user!.userId]);
+        `INSERT INTO payment_requests(employee_id,amount,method,transfer_reference,beneficiary_name,requested_by)
+         VALUES($1,$2,$3,$4,$5,$6) RETURNING *`,
+        [requesterEmployeeId,parsed.data.amount,parsed.data.method,parsed.data.transferReference?.trim() || null,parsed.data.beneficiaryName,request.user!.userId]);
       await client.query(
         `INSERT INTO user_notifications(user_id,type,title,message,entity_type,entity_id)
          SELECT DISTINCT u.id,'PAYMENT_REQUEST_CREATED','طلب قبض جديد للمراجعة',
