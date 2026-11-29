@@ -5,6 +5,7 @@ import {useCallback,useEffect,useState} from "react";
 import {api} from "../../lib/api";
 import {Sidebar,usePermissions} from "../../components/sidebar";
 import {formatMoney} from "../../lib/format";
+import {SettlementReceiptDialog,type SettlementReceipt} from "../payments/settlement-receipt";
 
 type Row={kind:string;kindLabel:string;id:string;code:string;employee:{id:string;code:string;name:string};at:string;amount:number;direction:"IN"|"OUT";method:string|null;methodLabel:string|null;cashAmount:number|null;advanceAmount:number|null;note:string|null;by:string|null};
 type Emp={id:string;code:string;full_name:string};
@@ -24,6 +25,15 @@ export default function SettlementsLedgerPage(){
  const [error,setError]=useState("");
  const [loading,setLoading]=useState(false);
  const [report,setReport]=useState<Row|null>(null);
+ const [receipt,setReceipt]=useState<{data:SettlementReceipt;methodLabel:string}|null>(null);
+ const canPay=has("worker_payments.pay");
+ const openRow=async(r:Row)=>{
+  if(r.kind==="PAYMENT"&&canPay){
+   try{const x=await api<{data:SettlementReceipt}>("/api/worker-payments/"+encodeURIComponent(r.id)+"/settlement-receipt");setReceipt({data:x.data,methodLabel:r.methodLabel??""});return}
+   catch(e){setError(e instanceof Error?e.message:"تعذر تحميل الفاتورة")}
+  }
+  setReport(r);
+ };
 
  useEffect(()=>{if(!allowed)return;api<{data:Emp[]}>("/api/employees").then(r=>setEmps(r.data)).catch(()=>setEmps([]))},[allowed]);
  const load=useCallback(async()=>{
@@ -56,11 +66,12 @@ export default function SettlementsLedgerPage(){
      {rows.length===0&&!loading&&<tr><td colSpan={10}><div className="empty-state">لا توجد سجلات بهذه التصفية.</div></td></tr>}
      {rows.map(r=><tr key={r.kind+r.id}><td>{when(r.at)}</td><td style={{fontFamily:"monospace"}}>{r.code}</td><td><strong>{r.employee.name}</strong><div className="form-hint">{r.employee.code}</div></td><td>{r.kindLabel}</td>
       <td style={{fontWeight:700,color:r.direction==="IN"?"#067647":undefined}}>{r.direction==="IN"?"+":""}{formatMoney(r.amount)}</td><td>{r.cashAmount===null?"—":formatMoney(r.cashAmount)}</td><td>{r.advanceAmount===null?"—":formatMoney(r.advanceAmount)}</td><td>{r.methodLabel??"—"}</td><td>{r.by??"—"}</td>
-      <td><button type="button" className="secondary-btn" onClick={()=>setReport(r)}>تقرير للطباعة</button></td></tr>)}
+      <td><button type="button" className="secondary-btn" onClick={()=>void openRow(r)}>{r.kind==="PAYMENT"&&canPay?"كشف التسوية والفاتورة":"تقرير للطباعة"}</button></td></tr>)}
     </tbody></table></div>
    </section>
   </section>
 
+  {receipt&&<SettlementReceiptDialog receipt={receipt.data} methodLabel={receipt.methodLabel} onClose={()=>setReceipt(null)}/>}
   {report&&<div className="modal-backdrop" role="dialog" aria-modal="true"><div className="modal-card" style={{maxWidth:560,width:"100%"}}>
    <div className="print-area" style={{padding:20}}>
     <h2 className="card-title" style={{textAlign:"center"}}>تقرير تسوية: {report.kindLabel}</h2>

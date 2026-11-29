@@ -15,7 +15,7 @@ export function whatsappNumber(raw: string | null | undefined): string | null {
 }
 
 export type SettlementReceipt = {
-  payment: { id: string; code: string; method: string; paidAt: string; notes: string | null; amount: number };
+  payment: { id: string; code: string; method: string; paidAt: string; notes: string | null; amount: number; grossAmount?: number; advanceAmount?: number };
   employee: { id: string; code: string; name: string; phone?: string | null };
   orders: Array<{
     orderId: string | null;
@@ -71,7 +71,9 @@ export function SettlementReceiptDialog({ receipt, methodLabel, onClose }: { rec
         <h2 style={{ marginTop: 0 }}>فاتورة تسوية {receipt.payment.code}</h2>
         <div className="detail-grid" style={{ margin: "12px 0" }}>
           <div><b>العامل</b><span>{receipt.employee.name} · {receipt.employee.code}</span></div>
-          <div><b>إجمالي التسوية</b><span>{formatMoney(receipt.payment.amount)} ج.م</span></div>
+          <div><b>إجمالي المستحق</b><span>{formatMoney(receipt.payment.grossAmount ?? receipt.payment.amount)} ج.م</span></div>
+          {(receipt.payment.advanceAmount ?? 0) > 0 && <div><b>خصم سلفة</b><span>{formatMoney(receipt.payment.advanceAmount ?? 0)} ج.م</span></div>}
+          <div><b>المدفوع فعليًا</b><span>{formatMoney(receipt.payment.amount)} ج.م</span></div>
           <div><b>طريقة الصرف / التاريخ</b><span>{methodLabel || receipt.payment.method} · {new Date(receipt.payment.paidAt).toLocaleDateString("ar-EG")}</span></div>
         </div>
         {receipt.orders.length === 0 && (
