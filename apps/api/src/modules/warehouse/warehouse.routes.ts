@@ -36,7 +36,7 @@ export async function canViewWarehouseCosts(userId: string, roleCodes: string[] 
   }
 }
 
-async function resolveLocation(client: import("pg").PoolClient, warehouseId: string, locationId?: string | null) {
+export async function resolveLocation(client: import("pg").PoolClient, warehouseId: string, locationId?: string | null) {
   if(locationId){
     await assertLocation(client,warehouseId,locationId);
     return locationId;
@@ -54,7 +54,7 @@ async function assertLocation(client: import("pg").PoolClient, warehouseId: stri
   if (!result.rowCount) throw new AppError("LOCATION_NOT_FOUND","مكان التخزين غير موجود أو غير نشط",422);
 }
 
-async function changeBalance(client: import("pg").PoolClient, productId: string, warehouseId: string, locationId: string, delta: number, movementUnitCost?: number | null) {
+export async function changeBalance(client: import("pg").PoolClient, productId: string, warehouseId: string, locationId: string, delta: number, movementUnitCost?: number | null) {
   const locked = await client.query("SELECT quantity,avg_unit_cost,inventory_value FROM stock_balances WHERE product_id=$1 AND warehouse_id=$2 AND location_id=$3 FOR UPDATE",[productId,warehouseId,locationId]);
   const current = Number(locked.rows[0]?.quantity ?? 0);
   const currentValue = Number(locked.rows[0]?.inventory_value ?? 0);
