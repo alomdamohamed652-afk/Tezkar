@@ -28,7 +28,7 @@ export async function accountRoutes(app: FastifyInstance) {
 
   app.get("/api/account/profile", { preHandler: [authenticateRequest] }, async (request) => {
     const r=await pool.query(
-      `SELECT u.username,u.code,u.must_change_password,u.email,u.email_verified_at,e.full_name,e.code AS employee_code,
+      `SELECT u.username,u.code,u.must_change_password,u.email,u.email_verified_at,u.phone,e.full_name,e.code AS employee_code,
               COALESCE(array_agg(DISTINCT r.name) FILTER (WHERE r.name IS NOT NULL),'{}') AS roles
          FROM users u
          LEFT JOIN employees e ON e.id=u.employee_id
@@ -37,6 +37,41 @@ export async function accountRoutes(app: FastifyInstance) {
         WHERE u.id=$1
         GROUP BY u.id,e.full_name,e.code`,[request.user!.userId]);
     return {data:r.rows[0]};
+  });
+  // Manual contact details (no confirmation yet). Email saved here stays UNVERIFIED,
+  // so it is never used for password reset; only the OTP flow verifies it.
+  app.patch("/api/account/contact", { preHandler: [authenticateRequest] }, async (request) => {
+    const parsed=z.object({
+      email:z.string().trim().email().max(320).nullable().optional(),
+      phone:z.string().trim().max(30).regex(/^[+()\d\s.-]*$/).nullable().optional()
+    }).safeParse(request.body);
+    if(!parsed.success) throw new AppError("VALIDATION_ERROR","تأكد من كتابة البريد أو رقم الموبايل بشكل صحيح",422);
+    const userId=request.user!.userId;
+    const {email,phone}=parsed.data;
+    if(email===undefined&&phone===undefined) throw new AppError("VALIDATION_ERROR","لا توجد بيانات للحفظ",422);
+    let digits:string|null=null;
+    if(phone!==undefined&&phone!==null&&phone!==""){
+      digits=phone.replace(/\D/g,"");
+      if(digits.length<10) throw new AppError("VALIDATION_ERROR","رقم الموبايل لازم يكون 10 أرقام على الأقل",422);
+    }
+    await withTransaction(async client=>{
+      if(email){
+        const taken=await client.query("SELECT 1 FROM users WHERE lower(email)=lower($1) AND id<>$2 LIMIT 1",[email,userId]);
+        if(taken.rowCount) throw new AppError("EMAIL_TAKEN","هذا البريد مسجل على حساب آخر",409);
+        await client.query("UPDATE users SET email_verified_at=CASE WHEN lower(email)=lower($1) THEN email_verified_at ELSE NULL END, email=$1, updated_at=now() WHERE id=$2",[email,userId]);
+      } else if(email===null){
+        await client.query("UPDATE users SET email=NULL, email_verified_at=NULL, updated_at=now() WHERE id=$1",[userId]);
+      }
+      if(phone!==undefined){
+        if(digits){
+          const dup=await client.query("SELECT 1 FROM users WHERE id<>$1 AND length(regexp_replace(COALESCE(phone,''),'[^0-9]','','g'))>=10 AND RIGHT(regexp_replace(phone,'[^0-9]','','g'),10)=$2",[userId,digits.slice(-10)]);
+          if(dup.rowCount) throw new AppError("PHONE_EXISTS","رقم الموبايل مرتبط بحساب مستخدم آخر",409);
+        }
+        await client.query("UPDATE users SET phone=$1, updated_at=now() WHERE id=$2",[digits?phone:null,userId]);
+      }
+      await writeAudit(client,{actorUserId:userId,actorEmployeeId:request.user!.employeeId,action:"update_contact",module:"auth",entityType:"user",entityId:userId,ipAddress:request.ip,userAgent:request.headers["user-agent"] ?? null});
+    });
+    return {data:{success:true}};
   });
   app.get("/api/account/preferences/:key", { preHandler: [authenticateRequest] }, async (request) => {
     const key=(request.params as {key:string}).key;
