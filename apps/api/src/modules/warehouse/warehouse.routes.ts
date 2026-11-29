@@ -382,4 +382,49 @@ export async function warehouseRoutes(app: FastifyInstance) {
       return {data:updated.rows[0]};
     });
   });
+
+  // Zero a WIP / finished-goods warehouse: one ADJUSTMENT_OUT per stocked line, no order link (no order cost / profit impact).
+  const ZEROABLE=["WIP","FINISHED_GOODS"];
+  async function zeroLines(db:{query:(q:string,p?:unknown[])=>Promise<{rows:any[];rowCount:number|null}>},warehouseId:string,lock:boolean){
+    const wh=await db.query("SELECT id,name,warehouse_type,is_active FROM warehouses WHERE id=$1",[warehouseId]);
+    if(!wh.rowCount)throw new AppError("WAREHOUSE_NOT_FOUND","المخزن غير موجود",404);
+    if(!ZEROABLE.includes(wh.rows[0].warehouse_type))throw new AppError("WAREHOUSE_TYPE_NOT_ALLOWED","تصفير المخزن متاح لمخازن التشغيل تحت التصنيع والمنتج التام فقط، ومخزن الخامات ممنوع.",409);
+    const lines=await db.query("SELECT b.product_id,b.location_id,b.quantity,b.inventory_value,p.name AS product_name,l.name AS location_name FROM stock_balances b JOIN products p ON p.id=b.product_id JOIN warehouse_locations l ON l.id=b.location_id WHERE b.warehouse_id=$1 AND b.quantity>0 ORDER BY b.product_id,b.location_id"+(lock?" FOR UPDATE OF b":""),[warehouseId]);
+    return {warehouse:wh.rows[0],lines:lines.rows};
+  }
+  app.get("/api/warehouses/:id/zero-preview",{preHandler:[authenticateRequest,requirePermission("warehouse.move")]},async(request)=>{
+    const id=z.string().uuid().safeParse((request.params as {id:string}).id);
+    if(!id.success)throw new AppError("VALIDATION_ERROR","معرف المخزن غير صحيح",422);
+    const r=await zeroLines(pool,id.data,false);
+    return {data:{warehouse:{id:r.warehouse.id,name:r.warehouse.name,type:r.warehouse.warehouse_type},lineCount:r.lines.length,
+      lines:r.lines.map(l=>({productId:l.product_id,productName:l.product_name,locationId:l.location_id,locationName:l.location_name,quantity:Number(l.quantity)})),
+      warning:"بعد التصفير يصبح رصيد التسليم من هذا المخزن صفرًا. الحركات لا تُربط بأي طلبية ولا تؤثر على الربحية."}};
+  });
+  app.post("/api/warehouses/:id/zero",{preHandler:[authenticateRequest,requirePermission("warehouse.move")]},async(request,reply)=>{
+    const id=z.string().uuid().safeParse((request.params as {id:string}).id);
+    const body=z.object({confirmName:z.string().trim().min(1),notes:z.string().trim().max(300).optional()}).safeParse(request.body);
+    if(!id.success||!body.success)throw new AppError("VALIDATION_ERROR","بيانات التصفير غير صحيحة",422);
+    const result=await withTransaction(async client=>{
+      await assertAccountingPeriodOpen(client,new Date().toISOString().slice(0,10));
+      const pre=await zeroLines(client,id.data,false);
+      if(body.data.confirmName!==pre.warehouse.name)throw new AppError("CONFIRMATION_MISMATCH","اكتب اسم المخزن بالضبط للتأكيد",422);
+      const ids=[...new Set(pre.lines.map(l=>l.product_id as string))].sort();
+      if(ids.length)await client.query("SELECT id FROM products WHERE id=ANY($1::uuid[]) ORDER BY id FOR UPDATE",[ids]);
+      const {lines}=await zeroLines(client,id.data,true);
+      const moved:{movementId:string;productId:string;quantity:number}[]=[];
+      for(const l of lines){
+        const qty=Number(l.quantity);
+        const unit=await client.query("SELECT unit_id FROM products WHERE id=$1",[l.product_id]);
+        const bal=await changeBalance(client,l.product_id,id.data,l.location_id,-qty,null);
+        const mv=await client.query("INSERT INTO stock_movements(movement_type,product_id,warehouse_id,location_id,quantity,unit_id,unit_cost,total_cost,notes,created_by,reference_type) VALUES('ADJUSTMENT',$1,$2,$3,$4,$5,$6,$7,$8,$9,'ADJUSTMENT_OUT') RETURNING id",[l.product_id,id.data,l.location_id,qty,unit.rows[0].unit_id,bal.unitCost,bal.totalCost,body.data.notes??"تصفير المخزن",request.user!.userId]);
+        const consumed=await consumeInventoryLots(client,{movementId:mv.rows[0].id,productId:l.product_id,warehouseId:id.data,locationId:l.location_id,quantity:qty});
+        await client.query("UPDATE stock_movements SET unit_cost=$1,total_cost=$2 WHERE id=$3",[consumed.unitCost,consumed.totalCost,mv.rows[0].id]);
+        await adjustStockValueAfterLotConsumption(client,l.product_id,id.data,l.location_id,consumed.totalCost);
+        await writeAudit(client,{actorUserId:request.user!.userId,actorEmployeeId:request.user!.employeeId,action:"zero_warehouse",module:"warehouse",entityType:"stock_movement",entityId:mv.rows[0].id,afterData:{warehouseId:id.data,warehouseName:pre.warehouse.name,productId:l.product_id,quantity:qty},ipAddress:request.ip,userAgent:request.headers["user-agent"]??null});
+        moved.push({movementId:mv.rows[0].id,productId:l.product_id,quantity:qty});
+      }
+      return {warehouseId:id.data,warehouseName:pre.warehouse.name,movements:moved.length,items:moved};
+    });
+    return reply.code(200).send({data:result});
+  });
 }
