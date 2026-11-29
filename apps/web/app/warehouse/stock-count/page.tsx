@@ -136,8 +136,8 @@ export default function StockCountPage(){
    {error&&<div className="alert error">{error}</div>}
    {message&&<div className="alert success">{message}</div>}
    <div className="tabs" role="tablist" style={{display:"flex",gap:8,marginBottom:12}}>
-    <button type="button" className={tab==="new"?"primary-btn":"secondary-btn"} onClick={()=>setTab("new")}>جرد جديد</button>
-    <button type="button" className={tab==="history"?"primary-btn":"secondary-btn"} onClick={()=>setTab("history")}>سجل الجرد</button>
+    <button type="button" className={tab==="new"?"primary-button":"secondary-btn"} onClick={()=>setTab("new")}>جرد جديد</button>
+    <button type="button" className={tab==="history"?"primary-button":"secondary-btn"} onClick={()=>setTab("history")}>سجل الجرد</button>
    </div>
 
    {tab==="history"&&<section className="card"><div className="card-header"><div><h2 className="card-title">سجل الجرد</h2><div className="form-hint">كل جرد مسجّل يظهر هنا بتاريخه والمخزن.</div></div></div>
@@ -166,7 +166,7 @@ export default function StockCountPage(){
         <td>{need?<div style={{display:"grid",gap:4}}><button type="button" className="secondary-btn" onClick={()=>void openPicker(r)}>مسحوبات الطلبيات</button><span className="form-hint" style={{color:ok?"#067647":"#b54708"}}>{ok?"تم التوزيع كاملًا":"موزّع "+formatQuantity(a,3)+" من "+formatQuantity(Math.abs(d as number),3)}</span></div>:"—"}</td>
        </tr>})}
      </tbody></table></div>}
-     <div className="form-actions"><button type="button" className="primary-btn" disabled={busy||!countedRows.length} onClick={()=>void preview()}>{busy?"جارٍ المعاينة…":"معاينة قبل الحفظ"}</button><span className="form-hint">{countedRows.length} صنف تم جرده، {changedRows.length} بفرق</span></div>
+     <div className="form-actions"><button type="button" className="primary-button" disabled={busy||!countedRows.length} onClick={()=>void preview()}>{busy?"جارٍ المعاينة…":"معاينة قبل الحفظ"}</button><span className="form-hint">{countedRows.length} صنف تم جرده، {changedRows.length} بفرق</span></div>
     </section>
 
     {plan&&<section className="card"><div className="card-header"><div><h2 className="card-title">معاينة الجرد: {plan.warehouse.name}</h2><div className="form-hint">لن يحدث أي تغيير قبل الضغط على «حفظ الجرد».</div></div></div>{plan.summary.warnings>0&&<div className="alert error" style={{background:"#fef2f2",color:"#b42318",border:"1px solid #dc2626",fontWeight:700,margin:"8px 0"}}>⚠ تحذير: {plan.summary.warnings} حالة هتخلّي تكلفة طلبية بالسالب. راجعها قبل الحفظ.</div>}
@@ -182,7 +182,7 @@ export default function StockCountPage(){
         <td>{a.orderCode}<div className="form-hint">{l.kind==="SHORTAGE"?"يتحمّل نقص":"يُخصم منه"}</div></td><td>{formatQuantity(a.quantity,3)}</td><td>{formatMoney(a.unitPrice,4)}</td><td>{formatMoney(a.lotCost)}</td><td>{l.kind==="SURPLUS"?formatMoney(a.priceDifference):"—"}</td>
        </tr>))}
      </tbody></table></div>
-     <div className="form-actions"><button type="button" className="primary-btn" disabled={busy||plan.summary.problems>0} onClick={()=>void save()}>{busy?"جارٍ الحفظ…":"حفظ الجرد"}</button>{plan.summary.problems>0&&<span className="form-hint" style={{color:"#b42318"}}>صحّح الأخطاء الظاهرة أولًا</span>}</div>
+     <div className="form-actions"><button type="button" className="primary-button" disabled={busy||plan.summary.problems>0} onClick={()=>void save()}>{busy?"جارٍ الحفظ…":"حفظ الجرد"}</button>{plan.summary.problems>0&&<span className="form-hint" style={{color:"#b42318"}}>صحّح الأخطاء الظاهرة أولًا</span>}</div>
     </section>}
    </>}
   </section>
@@ -197,7 +197,7 @@ export default function StockCountPage(){
      {prKind==="SURPLUS"&&<td><input aria-label={"سعر العكس "+w.order_code} className="sc-in" inputMode="decimal" style={{width:90}} placeholder={String(w.original_price)} value={cur.price} onChange={e=>setAlloc(prRow,w.order_id,{price:e.target.value})}/></td>}
     </tr>{openDetail===w.order_id&&<tr key={w.order_id+"-d"}><td colSpan={prKind==="SURPLUS"?6:5} style={{background:"#f8fafc"}}><div className="form-hint" style={{display:"flex",gap:18,flexWrap:"wrap",alignItems:"center"}}><span>حالة الطلبية: <strong>{w.status}</strong></span><span>إجمالي المسحوب: <strong>{formatQuantity(w.withdrawn_qty,3)}</strong></span><span>اتعكس سابقًا: <strong>{formatQuantity(w.reversed_qty,3)}</strong></span><span>المتاح للعكس: <strong>{formatQuantity(w.reversible_qty,3)}</strong></span><span>قيمة المسحوب بسعر السحب: <strong>{formatMoney(w.withdrawn_qty*w.original_price,2)}</strong></span><a href={"/orders/"+w.order_id} target="_blank" rel="noreferrer" style={{color:"#2563eb",fontWeight:700}}>فتح الطلبية كاملة</a></div></td></tr>}</React.Fragment>})}
    </tbody></table></div>}
-   <div className="modal-actions" style={{gap:12,alignItems:"center"}}><button type="button" className="primary-btn" onClick={()=>setPicker(null)}>تم</button><span className="form-hint" style={{color:prRemaining===0?"#067647":"#b54708"}}>{prRemaining===0?"تم توزيع الكمية كاملة":"المتبقي للتوزيع: "+formatQuantity(prRemaining,3)}</span></div>
+   <div className="modal-actions" style={{gap:12,alignItems:"center"}}><button type="button" className="primary-button" onClick={()=>setPicker(null)}>تم</button><span className="form-hint" style={{color:prRemaining===0?"#067647":"#b54708"}}>{prRemaining===0?"تم توزيع الكمية كاملة":"المتبقي للتوزيع: "+formatQuantity(prRemaining,3)}</span></div>
   </div></div>}
  </main></div>;
 }
