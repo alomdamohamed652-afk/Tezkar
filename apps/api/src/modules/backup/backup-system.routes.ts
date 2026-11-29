@@ -8,11 +8,12 @@ import { requirePermission } from "../rbac/permission.guard.js";
 import { assertSafeBackupTarget, maskedTarget } from "./backup-guard.js";
 import { setPin, verifyPin } from "./backup-pin.service.js";
 import { requestPinReset, completePinReset } from "./backup-pin-reset.js";
+import { restoreFromSnapshot, type RestoreMode } from "./backup-snapshot-restore.service.js";
 import { createSnapshot, dropSnapshot, tableChecksums } from "./backup-snapshot.service.js";
 
 // Every operation on the backup page needs: system.backup.restore permission + the manager's own PIN
 // + the exact typed confirmation word of that operation. All writes go to the backup DB only.
-export const CONFIRM = { snapshot: "نسخ", drop: "حذف", compare: "مقارنة" } as const;
+export const CONFIRM = { snapshot: "نسخ", drop: "حذف", compare: "مقارنة", restore: "استرجاع", fullMatch: "مطابقة كاملة وحذف" } as const;
 
 let backupPool: pg.Pool | null = null;
 let backupPoolUrl: string | undefined;
@@ -139,6 +140,38 @@ export async function backupSystemRoutes(app: FastifyInstance): Promise<void> {
     await pool.query("DELETE FROM backup_points WHERE id=$1", [id]);
     await log("SNAPSHOT_DROP", "SUCCEEDED", uid(request), { schema: p.rows[0].schema_name }, request.ip);
     return { ok: true };
+  });
+
+  // Restore. Preview is always allowed with PIN + confirmation. Applying needs a preview-sized confirmation word.
+  // FULL (delete everything that is not in the snapshot) is disabled unless BACKUP_ALLOW_FULL_MATCH=true is set
+  // on the server AND the manager types the exact snapshot name plus the full-match phrase.
+  const restoreBody = z.object({ pin: z.string(), confirm: z.string().optional(), mode: z.enum(["ADD", "UPDATE", "FULL"]), apply: z.boolean().default(false), snapshotName: z.string().optional() });
+  app.post("/api/backup-system/snapshots/:id/restore", { preHandler: pre }, async request => {
+    const { id } = z.object({ id: z.string().uuid() }).parse(request.params);
+    const b = restoreBody.parse(request.body);
+    const mode = b.mode as RestoreMode;
+    const op = b.apply ? "RESTORE_APPLY" : "RESTORE_PREVIEW";
+    await requirePin(uid(request), b.pin, op, request.ip);
+    needConfirm(b.confirm, mode === "FULL" && b.apply ? CONFIRM.fullMatch : CONFIRM.restore);
+    const p = await pool.query("SELECT schema_name FROM backup_points WHERE id=$1", [id]);
+    if (!p.rowCount) throw new AppError("NOT_FOUND", "النسخة غير موجودة", 404);
+    const schema = String(p.rows[0].schema_name);
+    if (mode === "FULL" && b.apply) {
+      if (process.env.BACKUP_ALLOW_FULL_MATCH !== "true") throw new AppError("FULL_MATCH_DISABLED", "المطابقة الكاملة مع الحذف معطّلة على هذا الخادم", 403);
+      if (b.snapshotName !== schema) throw new AppError("CONFIRMATION_REQUIRED", "اكتب اسم النسخة بالكامل لتأكيد المطابقة الكاملة", 422);
+    }
+    const target = getBackupPool();
+    await log(op, "STARTED", uid(request), { schema }, request.ip, undefined, mode);
+    try {
+      const report = await restoreFromSnapshot(pool, target, schema, mode, !b.apply, async (client, rep) => {
+        await client.query("INSERT INTO backup_runs(operation,mode,status,actor_user_id,summary,ip_address) VALUES('RESTORE_APPLY',$1,'SUCCEEDED',$2,$3::jsonb,$4)", [mode, uid(request), JSON.stringify({ schema, totals: rep.totals }), request.ip]);
+      });
+      if (!b.apply) await log(op, "SUCCEEDED", uid(request), { schema, tables: report.tables.length }, request.ip, undefined, mode);
+      return report;
+    } catch (e) {
+      await log(op, "FAILED", uid(request), { schema }, request.ip, e instanceof Error ? e.message : String(e), mode);
+      throw new AppError("RESTORE_FAILED", "فشل الاسترجاع وتم التراجع عن كل التغييرات", 500);
+    }
   });
 
   app.get("/api/backup-system/logs", { preHandler: pre }, async request => {

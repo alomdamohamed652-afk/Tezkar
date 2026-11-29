@@ -87,6 +87,16 @@ test("Backup system routes: PIN + typed confirmation, snapshot, compare, lock af
     const logs = JSON.parse((await call("GET", `/api/backup-system/logs?userId=${mgr.id}`, other)).body).logs;
     assert.ok(logs.some((l: { operation: string; status: string }) => l.operation === "SNAPSHOT_CREATE" && l.status === "SUCCEEDED"));
     assert.ok(logs.some((l: { status: string }) => l.status === "DENIED"));
+    // restore gates: preview works, FULL apply refused when the server flag is off
+    r = await call("POST", `/api/backup-system/snapshots/${st.points[0].id}/restore`, other, { pin: "720358", mode: "UPDATE", confirm: "استرجاع" });
+    process.env.BACKUP_DATABASE_URL = bkUrl.toString();
+    r = await call("POST", `/api/backup-system/snapshots/${st.points[0].id}/restore`, other, { pin: "720358", mode: "UPDATE", confirm: "استرجاع" });
+    assert.equal(r.statusCode, 200, r.body);
+    assert.equal(JSON.parse(r.body).dryRun, true);
+    r = await call("POST", `/api/backup-system/snapshots/${st.points[0].id}/restore`, other, { pin: "720358", mode: "FULL", apply: true, confirm: "مطابقة كاملة وحذف", snapshotName: st.points[0].schema_name });
+    assert.equal(r.statusCode, 403, "FULL disabled by default");
+    r = await call("POST", `/api/backup-system/snapshots/${st.points[0].id}/restore`, other, { pin: "720358", mode: "ADD", apply: true });
+    assert.equal(r.statusCode, 422, "apply needs the typed confirmation");
     // pointing the backup URL at production is refused
     process.env.BACKUP_DATABASE_URL = mainUrl.toString();
     r = await call("POST", "/api/backup-system/snapshots", other, { pin: "720358", confirm: "نسخ" });
