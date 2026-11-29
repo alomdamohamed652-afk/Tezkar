@@ -1,5 +1,6 @@
 "use client";
 
+import {PinManageDialog} from "./pin-manage";
 import {GlassOtp,GLASS_OTP_CSS} from "../../components/glass-otp";
 import React from "react";
 import {useCallback,useEffect,useState} from "react";
@@ -40,6 +41,7 @@ export default function SystemBackupPage(){
  const [rep,setRep]=useState<Rep|null>(null);
  const [restore,setRestore]=useState<{point:Point;mode:Mode}|null>(null);
  const [newPin,setNewPin]=useState("");
+ const [pinMode,setPinMode]=useState<"change"|"reset"|null>(null);
 
  const load=useCallback(async()=>{try{setSt(await api<Status>("/api/backup-system/status"))}catch(e){setError(e instanceof Error?e.message:"تعذر تحميل الحالة")}},[]);
  const loadLogs=useCallback(async()=>{try{const qs=userFilter.trim()?"?userId="+encodeURIComponent(userFilter.trim()):"";const r=await api<{logs:LogRow[]}>("/api/backup-system/logs"+qs);setLogs(r.logs)}catch(e){setError(e instanceof Error?e.message:"تعذر تحميل السجل")}},[userFilter]);
@@ -80,6 +82,8 @@ export default function SystemBackupPage(){
       <button type="button" className="primary-button" disabled={newPin.length!==6} onClick={()=>void post("/api/backup-system/pin",{pin:newPin}).then(()=>{setNewPin("");setMessage("تم تعيين الرمز. احفظه جيدًا: بعد محاولتين خاطئتين يُقفل ولا توجد إعادة تعيين عادية.");return load()}).catch(e=>setError(e instanceof Error?e.message:"تعذر التعيين"))}>تعيين الرمز</button>
      </div>}
      {st.hasPin&&<div className="form-actions" style={{padding:"0 18px 18px",display:"flex",gap:8,flexWrap:"wrap"}}>
+      <button type="button" className="secondary-btn" onClick={()=>setPinMode("change")}>تغيير الرمز</button>
+      <button type="button" className="secondary-btn" onClick={()=>setPinMode("reset")}>نسيت الرمز؟</button>
       <button type="button" className="primary-button" disabled={!st.configured||st.locked} onClick={()=>ask({title:"إنشاء نسخة جديدة الآن",word:"نسخ",note:"تُقرأ البيانات للقراءة فقط وتُنسخ لقاعدة الباكاب. لا يتغير شيء في الإنتاج.",run:async(p,c)=>{const r=await api<{schemaName:string;rows:number}>("/api/backup-system/snapshots",{method:"POST",body:JSON.stringify({pin:p,confirm:c})});setMessage("تم إنشاء النسخة "+r.schemaName+" ("+r.rows+" صف)")}})}>إنشاء نسخة الآن</button>
       <button type="button" className="secondary-btn" disabled={!st.configured||st.locked} onClick={()=>ask({title:st.scheduler.enabled?"إيقاف النسخ التلقائي":"تفعيل النسخ التلقائي",word:st.scheduler.enabled?"إيقاف":"تفعيل",note:"نسخة جديدة كل 48 ساعة، وتُحذف الأقدم بعد 24 ساعة من الأحدث وبشرط أن تكون الأحدث سليمة.",run:async(p,c)=>{await post("/api/backup-system/scheduler",{pin:p,confirm:c,enabled:!st.scheduler.enabled});setMessage("تم تعديل الجدولة")}})}>{st.scheduler.enabled?"إيقاف النسخ التلقائي":"تفعيل النسخ التلقائي"}</button>
      </div>}
@@ -130,6 +134,7 @@ export default function SystemBackupPage(){
    </div>
   </div></div>}
 
+  {pinMode&&<PinManageDialog mode={pinMode} onClose={()=>setPinMode(null)} onDone={m=>{setMessage(m);void load()}}/>}
   {gate&&<div className="modal-backdrop" role="dialog" aria-modal="true" style={{zIndex:60}}><div className="modal-card gotp-card" style={{maxWidth:460,width:"100%",background:undefined}}>
    <style>{GLASS_OTP_CSS}</style>
    {ok?<div className="gotp-check" style={{position:"static",minHeight:260,padding:"40px 18px",gap:16}}><svg viewBox="0 0 24 24" fill="none"><circle cx="12" cy="12" r="10" stroke="#22c55e" strokeWidth="1.6"/><path d="M7 12.5l3.2 3.2L17 9" stroke="#22c55e" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"/></svg><div className="gotp-title" style={{color:"#bbf7d0",textAlign:"center"}}>تم التحقق بنجاح</div><div className="gotp-sub" style={{textAlign:"center"}}>{gate.title}</div></div>:<>
