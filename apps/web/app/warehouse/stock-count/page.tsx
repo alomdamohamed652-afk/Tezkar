@@ -1,5 +1,6 @@
 "use client";
 
+import React from "react";
 import {useCallback,useEffect,useMemo,useState} from "react";
 import {api} from "../../../lib/api";
 import {Sidebar,usePermissions} from "../../../components/sidebar";
@@ -36,6 +37,7 @@ export default function StockCountPage(){
  const [message,setMessage]=useState("");
  const [plan,setPlan]=useState<Plan|null>(null);
  const [history,setHistory]=useState<HistoryRow[]>([]);
+ const [openDetail,setOpenDetail]=useState<string|null>(null);
  const [picker,setPicker]=useState<{row:SheetRow;list:Withdrawal[];loading:boolean;all:boolean}|null>(null);
 
  useEffect(()=>{if(!allowed)return;api<{data:Warehouse[]}>("/api/warehouses").then(r=>{setWarehouses(r.data);if(r.data[0])setWarehouseId(id=>id||r.data[0]!.id)}).catch(e=>setError(e instanceof Error?e.message:"تعذر تحميل المخازن"))},[allowed]);
@@ -128,7 +130,7 @@ export default function StockCountPage(){
  const prAllocated=prRow?allocatedOf(prRow):0;
  const prRemaining=prDiff==null||Number.isNaN(prDiff)?0:round6(Math.abs(prDiff)-prAllocated);
 
- return <div className="app-shell"><Sidebar active="/warehouse"/><main className="main">
+ return <div className="app-shell"><Sidebar active="/warehouse"/><main className="main"><style>{`.sc-in{min-height:40px;border:1px solid var(--border-strong,#cbd5e1);border-radius:10px;background:#fff;color:var(--ink,#0f172a);padding:8px 10px;font-size:14px;text-align:center;outline:0;transition:border-color .14s ease,box-shadow .14s ease}.sc-in:hover:not(:disabled){border-color:#94a3b8}.sc-in:focus{border-color:#2563eb;box-shadow:0 0 0 3px rgba(37,99,235,.15)}.sc-in:disabled{background:#f1f5f9;color:#94a3b8;cursor:not-allowed}.sc-in::placeholder{color:#a1adbd}`}</style>
   <header className="topbar"><div><h1 className="page-title">جرد المخزن</h1><p className="page-subtitle">اكتب الكمية الفعلية، وحدد الطلبية لكل نقص أو زيادة، وراجع المعاينة قبل الحفظ.</p></div></header>
   <section className="content">
    {error&&<div className="alert error">{error}</div>}
@@ -145,7 +147,7 @@ export default function StockCountPage(){
 
    {tab==="new"&&<>
     <section className="card"><div className="card-header"><div><h2 className="card-title">ورقة الجرد</h2><div className="form-hint">اترك الكمية الفعلية فارغة للأصناف التي لم تجردها. الفرق يظهر فورًا.</div></div></div>
-     <div className="filters">
+     <div className="form-grid">
       <label>المخزن<select value={warehouseId} onChange={e=>setWarehouseId(e.target.value)}>{warehouses.map(w=><option key={w.id} value={w.id}>{w.name}</option>)}</select></label>
       <label>بحث عن صنف (لإضافة صنف رصيده صفر)<input value={search} onChange={e=>setSearch(e.target.value)} placeholder="اسم أو كود الصنف"/></label>
       <label>ملاحظات<input value={notes} onChange={e=>setNotes(e.target.value)} placeholder="اختياري"/></label>
@@ -159,7 +161,7 @@ export default function StockCountPage(){
         <td><strong>{r.product_name}</strong><div className="form-hint">{r.product_code} · {r.unit_name}</div></td>
         <td>{r.location_code??"الافتراضي"}</td>
         <td>{formatQuantity(r.system_qty,3)}</td>
-        <td><input aria-label={"الكمية الفعلية "+r.product_name} inputMode="decimal" style={{width:110}} value={counted[k]??""} onChange={e=>{setPlan(null);setCounted(prev=>({...prev,[k]:e.target.value}))}}/></td>
+        <td><input aria-label={"الكمية الفعلية "+r.product_name} className="sc-in" inputMode="decimal" style={{width:110}} value={counted[k]??""} onChange={e=>{setPlan(null);setCounted(prev=>({...prev,[k]:e.target.value}))}}/></td>
         <td>{d===null?"—":Number.isNaN(d)?"؟":<span style={{color:d<0?"#b42318":d>0?"#067647":undefined,fontWeight:600}}>{d>0?"+":""}{formatQuantity(d,3)} {d<0?"نقص":d>0?"زيادة":"مطابق"}</span>}</td>
         <td>{need?<div style={{display:"grid",gap:4}}><button type="button" className="secondary-btn" onClick={()=>void openPicker(r)}>مسحوبات الطلبيات</button><span className="form-hint" style={{color:ok?"#067647":"#b54708"}}>{ok?"تم التوزيع كاملًا":"موزّع "+formatQuantity(a,3)+" من "+formatQuantity(Math.abs(d as number),3)}</span></div>:"—"}</td>
        </tr>})}
@@ -189,11 +191,11 @@ export default function StockCountPage(){
    <div className="card-header"><div><h2 className="card-title">مسحوبات الطلبيات: {prRow.product_name}</h2><div className="form-hint">{prKind==="SHORTAGE"?"نقص "+formatQuantity(Math.abs(prDiff as number),3)+": اختر الطلبية التي يُحمَّل عليها (بتكلفة FIFO الفعلية).":prKind==="SURPLUS"?"زيادة "+formatQuantity(prDiff as number,3)+": اختر الطلبية التي تُعكس عليها، وعدّل السعر لو احتجت (الافتراضي سعر سحبها الأصلي).":"اكتب الكمية الفعلية أولًا."}</div></div></div>
    {pr.loading?<div className="empty-state">جارٍ التحميل…</div>:<div className="table-wrap"><table><thead><tr><th>الطلبية</th><th>سحبت</th><th>اتعكس قبل كده</th><th>سعر السحب</th><th>الكمية</th>{prKind==="SURPLUS"&&<th>سعر العكس</th>}</tr></thead><tbody>
     {pr.list.length===0&&<tr><td colSpan={6}><div className="form-hint">لا توجد طلبيات سحبت هذا الصنف.{prKind==="SHORTAGE"&&!pr.all?" اضغط «عرض كل الطلبيات» لتحميل النقص على طلبية أخرى.":""}</div></td></tr>}
-    {pr.list.map(w=>{const cur=allocs[rowKey(prRow)]?.[w.order_id]??{qty:"",price:""};return <tr key={w.order_id}>
-     <td><strong>{w.order_code}</strong><div className="form-hint">{w.order_name??""}</div></td><td>{formatQuantity(w.withdrawn_qty,3)}</td><td>{formatQuantity(w.reversed_qty,3)}</td><td>{formatMoney(w.original_price,4)}</td>
-     <td><input aria-label={"كمية الطلبية "+w.order_code} inputMode="decimal" style={{width:90}} value={cur.qty} disabled={!prKind} onChange={e=>setAlloc(prRow,w.order_id,{qty:e.target.value})}/>{prKind==="SURPLUS"&&<div className="form-hint">الحد الأقصى {formatQuantity(w.reversible_qty,3)}</div>}</td>
-     {prKind==="SURPLUS"&&<td><input aria-label={"سعر العكس "+w.order_code} inputMode="decimal" style={{width:90}} placeholder={String(w.original_price)} value={cur.price} onChange={e=>setAlloc(prRow,w.order_id,{price:e.target.value})}/></td>}
-    </tr>})}
+    {pr.list.map(w=>{const cur=allocs[rowKey(prRow)]?.[w.order_id]??{qty:"",price:""};return <React.Fragment key={w.order_id}><tr>
+     <td><strong>{w.order_code}</strong><div className="form-hint">{w.order_name??""}</div><button type="button" className="secondary-btn" style={{marginTop:6,padding:"4px 10px",minHeight:30}} onClick={()=>setOpenDetail(openDetail===w.order_id?null:w.order_id)}>{openDetail===w.order_id?"إخفاء التفاصيل":"تفاصيل"}</button></td><td>{formatQuantity(w.withdrawn_qty,3)}</td><td>{formatQuantity(w.reversed_qty,3)}</td><td>{formatMoney(w.original_price,4)}</td>
+     <td><input aria-label={"كمية الطلبية "+w.order_code} className="sc-in" inputMode="decimal" style={{width:90}} value={cur.qty} disabled={!prKind} onChange={e=>setAlloc(prRow,w.order_id,{qty:e.target.value})}/>{prKind==="SURPLUS"&&<div className="form-hint">الحد الأقصى {formatQuantity(w.reversible_qty,3)}</div>}{prKind==="SURPLUS"&&Number(cur.qty)>w.reversible_qty+1e-9&&<div className="form-hint" style={{color:"#dc2626"}}>أكبر من المتاح للعكس</div>}</td>
+     {prKind==="SURPLUS"&&<td><input aria-label={"سعر العكس "+w.order_code} className="sc-in" inputMode="decimal" style={{width:90}} placeholder={String(w.original_price)} value={cur.price} onChange={e=>setAlloc(prRow,w.order_id,{price:e.target.value})}/></td>}
+    </tr>{openDetail===w.order_id&&<tr key={w.order_id+"-d"}><td colSpan={prKind==="SURPLUS"?6:5} style={{background:"#f8fafc"}}><div className="form-hint" style={{display:"flex",gap:18,flexWrap:"wrap",alignItems:"center"}}><span>حالة الطلبية: <strong>{w.status}</strong></span><span>إجمالي المسحوب: <strong>{formatQuantity(w.withdrawn_qty,3)}</strong></span><span>اتعكس سابقًا: <strong>{formatQuantity(w.reversed_qty,3)}</strong></span><span>المتاح للعكس: <strong>{formatQuantity(w.reversible_qty,3)}</strong></span><span>قيمة المسحوب بسعر السحب: <strong>{formatMoney(w.withdrawn_qty*w.original_price,2)}</strong></span><a href={"/orders/"+w.order_id} target="_blank" rel="noreferrer" style={{color:"#2563eb",fontWeight:700}}>فتح الطلبية كاملة</a></div></td></tr>}</React.Fragment>})}
    </tbody></table></div>}
    <div className="modal-actions" style={{gap:12,alignItems:"center"}}><button type="button" className="primary-btn" onClick={()=>setPicker(null)}>تم</button>{prKind==="SHORTAGE"&&!pr.all&&<button type="button" className="secondary-btn" onClick={()=>void openPicker(prRow,true)}>عرض كل الطلبيات</button>}<span className="form-hint" style={{color:prRemaining===0?"#067647":"#b54708"}}>{prRemaining===0?"تم توزيع الكمية كاملة":"المتبقي للتوزيع: "+formatQuantity(prRemaining,3)}</span></div>
   </div></div>}
