@@ -1,5 +1,6 @@
 "use client";
 
+import {GlassOtp} from "../../components/glass-otp";
 import React from "react";
 import {useCallback,useEffect,useState} from "react";
 import {api} from "../../lib/api";
@@ -30,6 +31,8 @@ export default function SystemBackupPage(){
  const [message,setMessage]=useState("");
  const [gate,setGate]=useState<Gate|null>(null);
  const [pin,setPin]=useState("");
+ const [ok,setOk]=useState(false);
+ const [shake,setShake]=useState(false);
  const [confirm,setConfirm]=useState("");
  const [name,setName]=useState("");
  const [busy,setBusy]=useState(false);
@@ -46,8 +49,8 @@ export default function SystemBackupPage(){
  function ask(g:Gate){setPin("");setConfirm("");setName("");setError("");setGate(g)}
  async function submit(){
   if(!gate)return;setBusy(true);setError("");
-  try{await gate.run(pin,confirm,name);setGate(null);setPin("");void load()}
-  catch(e){setError(e instanceof Error?e.message:"فشلت العملية");setPin("");void load()}
+  try{await gate.run(pin,confirm,name);setOk(true);await new Promise(r=>setTimeout(r,1500));setOk(false);setGate(null);setPin("");void load()}
+  catch(e){setError(e instanceof Error?e.message:"فشلت العملية");setShake(true);setTimeout(()=>setShake(false),600);setPin("");void load()}
   finally{setBusy(false)}
  }
  const post=(url:string,body:object,method="POST")=>api<unknown>(url,{method,body:JSON.stringify(body)});
@@ -61,8 +64,8 @@ export default function SystemBackupPage(){
    {error&&!gate&&<div className="alert error">{error}</div>}
    {message&&<div className="alert info" style={{background:"#ecfdf3",color:"#067647",border:"1px solid #12b76a",fontWeight:700}}>{message}</div>}
    <div className="tabs" role="tablist" style={{display:"flex",gap:8,marginBottom:12}}>
-    <button type="button" className={tab==="snaps"?"primary-btn":"secondary-btn"} onClick={()=>setTab("snaps")}>النسخ</button>
-    <button type="button" className={tab==="logs"?"primary-btn":"secondary-btn"} onClick={()=>setTab("logs")}>سجل العمليات</button>
+    <button type="button" className={tab==="snaps"?"primary-button":"secondary-btn"} onClick={()=>setTab("snaps")}>النسخ</button>
+    <button type="button" className={tab==="logs"?"primary-button":"secondary-btn"} onClick={()=>setTab("logs")}>سجل العمليات</button>
    </div>
 
    {tab==="snaps"&&st&&<>
@@ -73,11 +76,11 @@ export default function SystemBackupPage(){
       <article className="card stat"><div className="stat-label">النسخ التلقائي (كل 48 ساعة)</div><div className="stat-value" style={{fontSize:16}}>{st.scheduler.enabled?"مفعّل":"مقفول"}</div></article>
      </div>
      {!st.hasPin&&<div style={{padding:"0 18px 18px",display:"flex",gap:8,flexWrap:"wrap",alignItems:"end"}}>
-      <label>اختر رمزًا من 6 أرقام<input inputMode="numeric" maxLength={6} value={newPin} onChange={e=>setNewPin(e.target.value.replace(/\D/g,""))} style={{...mono,width:140}}/></label>
-      <button type="button" className="primary-btn" disabled={newPin.length!==6} onClick={()=>void post("/api/backup-system/pin",{pin:newPin}).then(()=>{setNewPin("");setMessage("تم تعيين الرمز. احفظه جيدًا: بعد محاولتين خاطئتين يُقفل ولا توجد إعادة تعيين عادية.");return load()}).catch(e=>setError(e instanceof Error?e.message:"تعذر التعيين"))}>تعيين الرمز</button>
+      <div className="form-grid" style={{gridTemplateColumns:"minmax(0,220px)",padding:0}}><label>اختر رمزًا من 6 أرقام<input inputMode="numeric" maxLength={6} value={newPin} onChange={e=>setNewPin(e.target.value.replace(/\D/g,""))} style={{...mono,width:140}}/></label></div>
+      <button type="button" className="primary-button" disabled={newPin.length!==6} onClick={()=>void post("/api/backup-system/pin",{pin:newPin}).then(()=>{setNewPin("");setMessage("تم تعيين الرمز. احفظه جيدًا: بعد محاولتين خاطئتين يُقفل ولا توجد إعادة تعيين عادية.");return load()}).catch(e=>setError(e instanceof Error?e.message:"تعذر التعيين"))}>تعيين الرمز</button>
      </div>}
      {st.hasPin&&<div className="form-actions" style={{padding:"0 18px 18px",display:"flex",gap:8,flexWrap:"wrap"}}>
-      <button type="button" className="primary-btn" disabled={!st.configured||st.locked} onClick={()=>ask({title:"إنشاء نسخة جديدة الآن",word:"نسخ",note:"تُقرأ البيانات للقراءة فقط وتُنسخ لقاعدة الباكاب. لا يتغير شيء في الإنتاج.",run:async(p,c)=>{const r=await api<{schemaName:string;rows:number}>("/api/backup-system/snapshots",{method:"POST",body:JSON.stringify({pin:p,confirm:c})});setMessage("تم إنشاء النسخة "+r.schemaName+" ("+r.rows+" صف)")}})}>إنشاء نسخة الآن</button>
+      <button type="button" className="primary-button" disabled={!st.configured||st.locked} onClick={()=>ask({title:"إنشاء نسخة جديدة الآن",word:"نسخ",note:"تُقرأ البيانات للقراءة فقط وتُنسخ لقاعدة الباكاب. لا يتغير شيء في الإنتاج.",run:async(p,c)=>{const r=await api<{schemaName:string;rows:number}>("/api/backup-system/snapshots",{method:"POST",body:JSON.stringify({pin:p,confirm:c})});setMessage("تم إنشاء النسخة "+r.schemaName+" ("+r.rows+" صف)")}})}>إنشاء نسخة الآن</button>
       <button type="button" className="secondary-btn" disabled={!st.configured||st.locked} onClick={()=>ask({title:st.scheduler.enabled?"إيقاف النسخ التلقائي":"تفعيل النسخ التلقائي",word:st.scheduler.enabled?"إيقاف":"تفعيل",note:"نسخة جديدة كل 48 ساعة، وتُحذف الأقدم بعد 24 ساعة من الأحدث وبشرط أن تكون الأحدث سليمة.",run:async(p,c)=>{await post("/api/backup-system/scheduler",{pin:p,confirm:c,enabled:!st.scheduler.enabled});setMessage("تم تعديل الجدولة")}})}>{st.scheduler.enabled?"إيقاف النسخ التلقائي":"تفعيل النسخ التلقائي"}</button>
      </div>}
     </section>
@@ -102,7 +105,7 @@ export default function SystemBackupPage(){
    </>}
 
    {tab==="logs"&&<section className="card"><div className="card-header"><div><h2 className="card-title">سجل العمليات</h2><div className="form-hint">كل عملية على النسخ الاحتياطي بالعربي: من نفّذها ومتى ونتيجتها. لا يُحذف هذا السجل.</div></div></div>
-    <div style={{padding:"0 18px 12px"}}><label>تصفية بمعرّف المستخدم<input value={userFilter} onChange={e=>setUserFilter(e.target.value)} placeholder="اختياري" style={mono}/></label></div>
+    <div style={{padding:"0 18px 12px"}}><div className="form-grid" style={{gridTemplateColumns:"minmax(0,220px)",padding:0}}><label>تصفية بمعرّف المستخدم<input value={userFilter} onChange={e=>setUserFilter(e.target.value)} placeholder="اختياري" style={mono}/></label></div></div>
     <div className="table-wrap"><table><thead><tr><th>الوقت</th><th>المستخدم</th><th>العملية</th><th>الوضع</th><th>النتيجة</th><th>تفاصيل</th></tr></thead><tbody>
      {logs.length===0&&<tr><td colSpan={6}><div className="empty-state">لا توجد عمليات.</div></td></tr>}
      {logs.map(l=><tr key={l.id}><td>{fmt(l.created_at)}</td><td>{l.username??"النظام (تلقائي)"}</td><td>{OPS[l.operation]??l.operation}</td><td>{l.mode?(MODES[l.mode as Mode]??l.mode):"—"}</td>
@@ -122,22 +125,22 @@ export default function SystemBackupPage(){
     </tbody></table></div></div>}
    <div className="modal-actions" style={{gap:8,display:"flex",padding:18}}>
     <button type="button" className="secondary-btn" onClick={()=>ask({title:"معاينة الاسترجاع",word:"استرجاع",run:async(p,c)=>{setRep(await api<Rep>("/api/backup-system/snapshots/"+restore.point.id+"/restore",{method:"POST",body:JSON.stringify({pin:p,confirm:c,mode:restore.mode,apply:false})}))}})}>معاينة</button>
-    <button type="button" className="primary-btn" disabled={!rep||!rep.dryRun} onClick={()=>ask({title:"تنفيذ الاسترجاع ("+restore.mode+")",word:restore.mode==="FULL"?"مطابقة كاملة وحذف":"استرجاع",needName:restore.mode==="FULL"?restore.point.schema_name:undefined,note:"سيُعدَّل جدول الإنتاج الفعلي. لا يمكن التراجع بعد التنفيذ إلا بنسخة أخرى.",run:async(p,c,n)=>{setRep(await api<Rep>("/api/backup-system/snapshots/"+restore.point.id+"/restore",{method:"POST",body:JSON.stringify({pin:p,confirm:c,mode:restore.mode,apply:true,snapshotName:n})}));setMessage("تم الاسترجاع")}})}>تنفيذ</button>
+    <button type="button" className="primary-button" disabled={!rep||!rep.dryRun} onClick={()=>ask({title:"تنفيذ الاسترجاع ("+restore.mode+")",word:restore.mode==="FULL"?"مطابقة كاملة وحذف":"استرجاع",needName:restore.mode==="FULL"?restore.point.schema_name:undefined,note:"سيُعدَّل جدول الإنتاج الفعلي. لا يمكن التراجع بعد التنفيذ إلا بنسخة أخرى.",run:async(p,c,n)=>{setRep(await api<Rep>("/api/backup-system/snapshots/"+restore.point.id+"/restore",{method:"POST",body:JSON.stringify({pin:p,confirm:c,mode:restore.mode,apply:true,snapshotName:n})}));setMessage("تم الاسترجاع")}})}>تنفيذ</button>
     <button type="button" className="secondary-btn" onClick={()=>{setRestore(null);setRep(null)}}>إغلاق</button>
    </div>
   </div></div>}
 
-  {gate&&<div className="modal-backdrop" role="dialog" aria-modal="true" style={{zIndex:60}}><div className="modal-card" style={{maxWidth:460,width:"100%"}}>
-   <div className="card-header"><div><h2 className="card-title">{gate.title}</h2>{gate.note&&<div className="form-hint">{gate.note}</div>}</div></div>
+  {gate&&<div className="modal-backdrop" role="dialog" aria-modal="true" style={{zIndex:60}}><div className="modal-card gotp-card" style={{maxWidth:460,width:"100%",background:undefined}}>
+   <div className="card-header" style={{background:"transparent",borderColor:"rgba(255,255,255,.12)"}}><div><h2 className="gotp-title">{gate.title}</h2>{gate.note&&<div className="gotp-sub">{gate.note}</div>}</div></div>
    <div style={{display:"grid",gap:14,padding:"12px 18px 6px"}}>
     {error&&<div className="alert error">{error}</div>}
-    <label style={{display:"grid",gap:6}}>رمزك (6 أرقام)<input type="password" inputMode="numeric" maxLength={6} autoFocus value={pin} onChange={e=>setPin(e.target.value.replace(/\D/g,""))} style={{...mono,letterSpacing:6}}/></label>
-    <label style={{display:"grid",gap:6}}>اكتب كلمة «{gate.word}» للتأكيد<input value={confirm} onChange={e=>setConfirm(e.target.value)}/></label>
-    {gate.needName&&<label style={{display:"grid",gap:6}}>اكتب اسم النسخة بالكامل<input value={name} onChange={e=>setName(e.target.value)} style={mono} placeholder={gate.needName}/></label>}
-    <div className="form-hint">تنبيه: محاولتان خاطئتان للرمز تقفلان الحساب ويُبلَّغ كل المديرين.</div>
+    <GlassOtp value={pin} onChange={setPin} autoFocus error={shake} success={ok} label="رمزك (6 أرقام)"/>
+    <label style={{display:"grid",gap:6,color:"#d7e3ff"}}>اكتب كلمة «{gate.word}» للتأكيد<input value={confirm} onChange={e=>setConfirm(e.target.value)} style={{background:"rgba(255,255,255,.1)",border:"1px solid rgba(255,255,255,.25)",color:"#fff",borderRadius:12,padding:"10px 12px"}}/></label>
+    {gate.needName&&<label style={{display:"grid",gap:6,color:"#d7e3ff"}}>اكتب اسم النسخة بالكامل<input value={name} onChange={e=>setName(e.target.value)} style={{background:"rgba(255,255,255,.1)",border:"1px solid rgba(255,255,255,.25)",color:"#fff",borderRadius:12,padding:"10px 12px",...mono}} placeholder={gate.needName}/></label>}
+    <div className="gotp-sub">تنبيه: محاولتان خاطئتان للرمز تقفلان الحساب ويُبلَّغ كل المديرين.</div>
    </div>
    <div className="modal-actions" style={{display:"flex",gap:8,padding:18}}>
-    <button type="button" className="primary-btn" disabled={busy||pin.length!==6||confirm.trim()!==gate.word} onClick={()=>void submit()}>{busy?"جارٍ التنفيذ…":"تنفيذ"}</button>
+    <button type="button" className="primary-button" disabled={busy||pin.length!==6||confirm.trim()!==gate.word} onClick={()=>void submit()}>{busy?"جارٍ التنفيذ…":"تنفيذ"}</button>
     <button type="button" className="secondary-btn" onClick={()=>setGate(null)}>إلغاء</button>
    </div>
   </div></div>}
