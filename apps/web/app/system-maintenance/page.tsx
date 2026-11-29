@@ -26,13 +26,13 @@ export default function SystemMaintenancePage(){
   <header className="topbar"><div><h1 className="page-title">وضع الصيانة</h1><p className="page-subtitle">لما يشتغل، محدش يقدر يستخدم النظام غير مدير النظام. مطفي افتراضيًا وتتحكم فيه يدويًا.</p></div></header>
   <section className="content">
    {error&&<div className="alert error">{error}</div>}
-   <section className="card"><div style={{padding:20,display:"grid",gap:14,maxWidth:560}}>
+   <section className="card"><div className="form-grid" style={{gridTemplateColumns:"minmax(0,1fr)",maxWidth:560,padding:20}}>
     <div>الحالة الحالية: <strong style={{color:state?.enabled?"#b42318":"#067647"}}>{state===null?"…":state.enabled?"الصيانة شغالة":"النظام شغال عادي"}</strong></div>
     <label>رسالة تظهر للمستخدمين (اختياري)<input value={message} maxLength={300} onChange={e=>setMessage(e.target.value)} placeholder="مثال: تحديث سريع، نرجع خلال 10 دقائق"/></label>
-    {state&&!state.enabled&&!confirming&&<button type="button" className="primary-btn" onClick={()=>setConfirming(true)}>تشغيل وضع الصيانة</button>}
+    {state&&!state.enabled&&!confirming&&<button type="button" className="primary-button" onClick={()=>setConfirming(true)}>تشغيل وضع الصيانة</button>}
     {state&&!state.enabled&&confirming&&<div className="alert error">هيتقفل النظام على كل المستخدمين ما عدا مدير النظام. متأكد؟
-     <div style={{display:"flex",gap:8,marginTop:10}}><button type="button" className="primary-btn" disabled={busy} onClick={()=>void set(true)}>أيوه، قفل النظام</button><button type="button" className="secondary-btn" onClick={()=>setConfirming(false)}>إلغاء</button></div></div>}
-    {state?.enabled&&<button type="button" className="primary-btn" disabled={busy} onClick={()=>void set(false)}>إيقاف وضع الصيانة</button>}
+     <div style={{display:"flex",gap:8,marginTop:10}}><button type="button" className="primary-button" disabled={busy} onClick={()=>void set(true)}>أيوه، قفل النظام</button><button type="button" className="secondary-btn" onClick={()=>setConfirming(false)}>إلغاء</button></div></div>}
+    {state?.enabled&&<button type="button" className="primary-button" disabled={busy} onClick={()=>void set(false)}>إيقاف وضع الصيانة</button>}
    </div></section>
   </section>
  </main></div>;
