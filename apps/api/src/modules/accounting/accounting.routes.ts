@@ -10,6 +10,7 @@ import { requirePermission } from "../rbac/permission.guard.js";
 import { writeAudit } from "../audit/audit.service.js";
 import { assertAccountingPeriodOpen } from "./period-lock.service.js";
 import { stockCountReversalSql } from "../warehouse/stock-count-cost.js";
+import { runCloseChecks } from "./period-close-check.js";
 
 const expenseSchema=z.object({
   orderId:z.string().uuid().nullable().optional(),
@@ -1641,6 +1642,13 @@ export async function accountingRoutes(app:FastifyInstance){
    return r.rows[0];
   })};
  });
+ app.get("/api/accounting/periods/:id/close-check",{preHandler:[authenticateRequest,requirePermission("finance.period_close.view")]},async(request)=>{
+  const id=(request.params as {id:string}).id;
+  const q=z.object({primaryWarehouseId:z.string().uuid().optional()}).safeParse(request.query);
+  const period=await pool.query("SELECT id,period_start,period_end,status FROM accounting_periods WHERE id=$1",[id]);
+  if(!period.rowCount)throw new AppError("ACCOUNTING_PERIOD_NOT_FOUND","الفترة المالية غير موجودة",404);
+  return {data:await runCloseChecks(pool,period.rows[0],q.success?q.data.primaryWarehouseId:undefined)};
+ });
  app.post("/api/accounting/periods/:id/close",{preHandler:[authenticateRequest,requirePermission("finance.period_close.approve")]},async(request)=>{
   const id=(request.params as {id:string}).id;
   return {data:await withTransaction(async client=>{
@@ -1660,6 +1668,8 @@ export async function accountingRoutes(app:FastifyInstance){
    if(expenses.rows.some(e=>!hasCentPrecision(e.amount)))throw new AppError("EXPENSE_PRECISION_UNSUPPORTED","يوجد مصروف مسجل بأجزاء من القرش؛ صحح دقته بتسوية موثقة قبل الإقفال",409);
    const unbalanced=expenses.rows.filter(e=>toMinorUnits(e.amount)!==toMinorUnits(e.allocated));
    if(unbalanced.length)throw new AppError("UNALLOCATED_ADMIN_EXPENSES","لا يمكن قفل الفترة قبل توزيع كامل المصروفات الإدارية على الطلبيات",409);
+   const closeCheck=await runCloseChecks(client,period.rows[0]);
+   if(closeCheck.blocked)throw new AppError("PERIOD_CLOSE_CHECKS_FAILED","لا يمكن قفل الفترة: "+closeCheck.checks.filter(c=>c.blocking&&!c.ok).map(c=>c.label+" ("+c.detail+")").join(" | "),409);
    const start=period.rows[0].period_start,end=period.rows[0].period_end;
    const [cash,custodyMovements,workerDues,adjustments,workerSettlements,payrollPayments,advances,inventory,revenue,expense,pending]=await Promise.all([
     client.query("SELECT e.id AS employee_id,e.code,e.full_name,COALESCE(SUM(CASE WHEN c.direction='IN' THEN c.amount ELSE -c.amount END),0) AS balance FROM employees e LEFT JOIN cash_custody_transactions c ON c.employee_id=e.id AND c.transaction_date<=$1::date GROUP BY e.id,e.code,e.full_name ORDER BY e.code",[end]),

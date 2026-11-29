@@ -252,6 +252,15 @@ test("Stock count: valuation, order cost reversal, shortage charge, and unchange
     const bShare = shares.find((x: { order_id: string }) => x.order_id === B).amount;
     assert.ok(Math.abs(bShare - 1000 * 85 / 120) < 0.011, "B share is 85/120 of 1000: " + bShare);
     assert.equal(shares.reduce((t: number, x: { amount: number }) => t + x.amount, 0).toFixed(2), "1000.00");
+
+    // Period close checklist: this period has counts; an old period without one is blocked.
+    const ck = await get(`/api/accounting/periods/${per.json().data.id}/close-check`);
+    assert.equal(ck.checks.find((c: { key: string }) => c.key === "stock_count").ok, true);
+    const old = await post("/api/accounting/periods", { name: "Old period", periodStart: "2020-01-01", periodEnd: "2020-01-31" });
+    assert.equal(old.statusCode, 201, old.body);
+    const ckOld = await get(`/api/accounting/periods/${old.json().data.id}/close-check`);
+    assert.equal(ckOld.checks.find((c: { key: string }) => c.key === "stock_count").ok, false);
+    assert.equal(ckOld.blocked, true);
   } finally {
     if (app) await app.close().catch(() => {});
     if (apiPool) await apiPool.end().catch(() => {});
