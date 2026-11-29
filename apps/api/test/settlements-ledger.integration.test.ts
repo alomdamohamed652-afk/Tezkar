@@ -22,12 +22,12 @@ test("Settlements ledger: unions payments and earnings settlements, filters, per
     assert.equal(mig.status, 0, mig.stderr || mig.stdout);
     process.env.DATABASE_URL = target.toString(); process.env.WEB_ORIGIN = "http://localhost:3000";
     process.env.SESSION_SECRET = "test-only-ledger-session-secret-0123456789"; process.env.NODE_ENV = "test";
-    const [{ default: Fastify }, { default: cookie }, { authRoutes }, { settlementsLedgerRoutes }, { hashPassword }, poolModule] = await Promise.all([
-      import("fastify"), import("@fastify/cookie"), import("../src/modules/auth/auth.routes.js"), import("../src/modules/payments/settlements-ledger.routes.js"), import("../src/modules/auth/auth.service.js"), import("../src/db/pool.js")]);
+    const [{ default: Fastify }, { default: cookie }, { authRoutes }, { settlementsLedgerRoutes }, { paymentsRoutes }, { hashPassword }, poolModule] = await Promise.all([
+      import("fastify"), import("@fastify/cookie"), import("../src/modules/auth/auth.routes.js"), import("../src/modules/payments/settlements-ledger.routes.js"), import("../src/modules/payments/payments.routes.js"), import("../src/modules/auth/auth.service.js"), import("../src/db/pool.js")]);
     apiPool = poolModule.pool; const db = apiPool;
     app = Fastify(); await app.register(cookie, { secret: process.env.SESSION_SECRET });
     app.setErrorHandler((e, _r, reply) => { reply.code(typeof e.statusCode === "number" ? e.statusCode : 500).send({ error: { code: e.code ?? "ERROR", message: e.message } }); });
-    await app.register(authRoutes); await app.register(settlementsLedgerRoutes);
+    await app.register(authRoutes); await app.register(settlementsLedgerRoutes); await app.register(paymentsRoutes);
     const mk = async (n: string, role: string) => {
       const e = (await db.query("INSERT INTO employees(full_name,is_active) VALUES($1,TRUE) RETURNING id", [n])).rows[0];
       const username = n.toLowerCase().replace(/ /g, "-") + "-" + randomBytes(3).toString("hex");
@@ -54,6 +54,10 @@ test("Settlements ledger: unions payments and earnings settlements, filters, per
     assert.equal(es.cashAmount, 80); assert.equal(es.advanceAmount, 20); assert.equal(es.amount, 100);
     b = JSON.parse((await get("/api/settlements-ledger?kind=PAYMENT&from=2026-11-11&to=2026-11-12", mgr)).body);
     assert.equal(b.total, 1); assert.equal(b.data[0].methodLabel, "إنستاباي"); assert.equal(b.data[0].amount, 70); assert.equal(b.data[0].cashAmount, 60); assert.equal(b.data[0].advanceAmount, 10);
+    const rc = await get("/api/worker-payments/" + b.data[0].id + "/settlement-receipt", mgr);
+    assert.equal(rc.statusCode, 200, rc.body);
+    const rcp = JSON.parse(rc.body).data.payment;
+    assert.equal(rcp.amount, 60); assert.equal(rcp.grossAmount, 70); assert.equal(rcp.advanceAmount, 10);
     assert.equal((await get("/api/settlements-ledger", w1)).statusCode, 403, "worker cannot read the ledger");
     assert.equal((await db.query("SELECT count(*)::int n FROM worker_payments")).rows[0].n, 2, "read-only");
   } finally {

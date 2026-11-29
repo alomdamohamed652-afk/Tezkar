@@ -490,7 +490,7 @@ function verifyReceiptToken(token: string): string | null {
 
 async function buildSettlementReceipt(paymentId: string) {
     const payment = await pool.query(
-      `SELECT wp.id,wp.code,wp.employee_id,wp.amount::float8 AS amount,wp.method,wp.paid_at,wp.notes,
+      `SELECT wp.id,wp.code,wp.employee_id,wp.amount::float8 AS amount,wp.gross_amount::float8 AS gross_amount,wp.advance_repayment_amount::float8 AS advance_amount,wp.method,wp.paid_at,wp.notes,
               e.full_name AS employee_name,e.code AS employee_code,e.phone AS employee_phone
          FROM worker_payments wp JOIN employees e ON e.id=wp.employee_id WHERE wp.id=$1`,
       [paymentId]
@@ -537,11 +537,11 @@ async function buildSettlementReceipt(paymentId: string) {
     const allocated = round([...orders.values()].reduce((sum, g) => sum + g.total, 0));
     const pay = payment.rows[0];
     return { data: {
-      payment: { id: pay.id, code: pay.code, method: pay.method, paidAt: pay.paid_at, notes: pay.notes, amount: round(Number(pay.amount)) },
+      payment: { id: pay.id, code: pay.code, method: pay.method, paidAt: pay.paid_at, notes: pay.notes, amount: round(Number(pay.amount)), grossAmount: round(Number(pay.gross_amount) || Number(pay.amount)), advanceAmount: round(Number(pay.advance_amount) || 0) },
       employee: { id: pay.employee_id, code: pay.employee_code, name: pay.employee_name, phone: pay.employee_phone ?? null },
       orders: [...orders.values()],
       allocatedTotal: allocated,
-      unallocatedAmount: round(Math.max(0, Number(pay.amount) - allocated))
+      unallocatedAmount: round(Math.max(0, (Number(pay.gross_amount) || Number(pay.amount)) - allocated))
     }};
 }
 
