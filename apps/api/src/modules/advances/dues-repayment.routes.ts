@@ -46,6 +46,44 @@ async function openAdvance(client: PoolClient, advanceId: string, employeeId: st
   return { id: a.id as string, code: a.code as string, outstanding: Number(a.outstanding) };
 }
 
+
+// Shared by the approval of a worker request and by the direct deduction from the advance details.
+// Non-cash: repayment row + credit/debit ledger pair + oldest-first production allocation. No new cost, no custody movement.
+async function bookDuesRepayment(client: PoolClient, employeeId: string, advanceId: string, amount: number, userId: string) {
+      const today = new Date().toISOString().slice(0, 10);
+      await client.query("SELECT id FROM employees WHERE id=$1 AND is_active=TRUE FOR UPDATE", [employeeId]);
+      await assertAccountingPeriodOpen(client, today);
+      const adv = await openAdvance(client, advanceId, employeeId, true);
+      if (amount > adv.outstanding + 0.009) throw new AppError("REPAYMENT_EXCEEDS_BALANCE", `المتبقي من السلفة ${adv.outstanding.toFixed(2)} ج.م فقط`, 409);
+      // Same guard as the manual repayment: an installment reserved in an approved payroll cannot be collected twice.
+      const reserved = await client.query(
+        `SELECT 1 FROM payroll_advance_deductions d JOIN payroll_items i ON i.id=d.payroll_item_id JOIN payroll_periods p ON p.id=i.period_id
+          WHERE d.advance_id=$1 AND p.status IN ('APPROVED','CLOSED') AND i.status<>'PAID'
+            AND NOT EXISTS(SELECT 1 FROM advance_repayments ar WHERE ar.advance_id=d.advance_id AND ar.source_payroll_item_id=i.id) LIMIT 1`, [adv.id]);
+      if (reserved.rowCount) throw new AppError("ADVANCE_INSTALLMENT_RESERVED", "هذا القسط محجوز في مسير راتب معتمد؛ لا يمكن سداده من المستحقات الآن.", 409);
+      const available = await getAvailableEarnings(client, employeeId);
+      if (amount > available + 0.009) throw new AppError("INSUFFICIENT_BALANCE", `المتاح للتسوية ${Math.max(0, available).toFixed(2)} ج.م فقط`, 409);
+      const note = `سداد سلفة ${adv.code} من مستحقات الإنتاج بدون صرف نقدي`;
+      const settlement = (await client.query(
+        `INSERT INTO employee_earnings_settlements(employee_id,gross_amount,cash_paid_amount,advance_repayment_amount,settlement_date,notes,created_by)
+         VALUES($1,$2,0,$2,$3,$4,$5) RETURNING id`, [employeeId, amount, today, note, userId])).rows[0];
+      await allocateSettlementToProduction(client, employeeId, settlement.id, amount, null);
+      const allocated = Number((await client.query("SELECT COALESCE(SUM(amount),0) AS s FROM employee_earnings_settlement_allocations WHERE settlement_id=$1", [settlement.id])).rows[0].s);
+      if (allocated < amount - 0.01) throw new AppError("NOT_ENOUGH_UNPAID_PRODUCTION", "سجلات الإنتاج غير المسددة لا تغطي المبلغ؛ لم يتم السداد", 409);
+      const repayment = (await client.query(
+        `INSERT INTO advance_repayments(advance_id,amount,repayment_type,payment_date,notes,created_by,settlement_id) VALUES($1,$2,'CUSTOM',$3,$4,$5,$6) RETURNING id`,
+        [adv.id, amount, today, note, userId, settlement.id])).rows[0];
+      await client.query(
+        `INSERT INTO employee_earnings_ledger(employee_id,entry_type,credit_amount,advance_repayment_id,created_by,notes) VALUES($1,'ADJUSTMENT',$2,$3,$4,$5)`,
+        [employeeId, amount, repayment.id, userId, note]);
+      await client.query(
+        `INSERT INTO employee_earnings_ledger(employee_id,entry_type,debit_amount,settlement_id,created_by,notes) VALUES($1,'ADJUSTMENT',$2,$3,$4,$5)`,
+        [employeeId, amount, settlement.id, userId, `تسوية مستحقات بقيمة ${amount.toFixed(2)} ج.م مقابل سلفة ${adv.code} دون صرف نقدي`]);
+      const next = adv.outstanding - amount;
+      await client.query("UPDATE advance_requests SET repayment_status=$1,updated_at=now() WHERE id=$2", [next <= 0.009 ? "SETTLED" : "OPEN", adv.id]);
+      return { adv, today, settlement, repayment, next };
+}
+
 export async function advanceDuesRepaymentRoutes(app: FastifyInstance) {
   app.get("/api/advances/dues-repayment/my", { preHandler: [authenticateRequest, requireAnyPermission(["advances.dues_repay.request_own","own"])] }, async (request) => {
     const employeeId = request.user!.employeeId;
@@ -135,43 +173,41 @@ export async function advanceDuesRepaymentRoutes(app: FastifyInstance) {
       if (r.status !== "PENDING") throw new AppError("INVALID_STATUS", "تم البت في هذا الطلب بالفعل", 409);
       const employeeId = r.employee_id as string;
       const amount = round2(Number(r.amount));
-      const today = new Date().toISOString().slice(0, 10);
-      await client.query("SELECT id FROM employees WHERE id=$1 AND is_active=TRUE FOR UPDATE", [employeeId]);
-      await assertAccountingPeriodOpen(client, today);
-      const adv = await openAdvance(client, r.advance_id, employeeId, true);
-      if (amount > adv.outstanding + 0.009) throw new AppError("REPAYMENT_EXCEEDS_BALANCE", `المتبقي من السلفة ${adv.outstanding.toFixed(2)} ج.م فقط`, 409);
-      // Same guard as the manual repayment: an installment reserved in an approved payroll cannot be collected twice.
-      const reserved = await client.query(
-        `SELECT 1 FROM payroll_advance_deductions d JOIN payroll_items i ON i.id=d.payroll_item_id JOIN payroll_periods p ON p.id=i.period_id
-          WHERE d.advance_id=$1 AND p.status IN ('APPROVED','CLOSED') AND i.status<>'PAID'
-            AND NOT EXISTS(SELECT 1 FROM advance_repayments ar WHERE ar.advance_id=d.advance_id AND ar.source_payroll_item_id=i.id) LIMIT 1`, [adv.id]);
-      if (reserved.rowCount) throw new AppError("ADVANCE_INSTALLMENT_RESERVED", "هذا القسط محجوز في مسير راتب معتمد؛ لا يمكن سداده من المستحقات الآن.", 409);
-      const available = await getAvailableEarnings(client, employeeId);
-      if (amount > available + 0.009) throw new AppError("INSUFFICIENT_BALANCE", `المتاح للتسوية ${Math.max(0, available).toFixed(2)} ج.م فقط`, 409);
-      const note = `سداد سلفة ${adv.code} من مستحقات الإنتاج بدون صرف نقدي`;
-      const settlement = (await client.query(
-        `INSERT INTO employee_earnings_settlements(employee_id,gross_amount,cash_paid_amount,advance_repayment_amount,settlement_date,notes,created_by)
-         VALUES($1,$2,0,$2,$3,$4,$5) RETURNING id`, [employeeId, amount, today, note, request.user!.userId])).rows[0];
-      await allocateSettlementToProduction(client, employeeId, settlement.id, amount, null);
-      const allocated = Number((await client.query("SELECT COALESCE(SUM(amount),0) AS s FROM employee_earnings_settlement_allocations WHERE settlement_id=$1", [settlement.id])).rows[0].s);
-      if (allocated < amount - 0.01) throw new AppError("NOT_ENOUGH_UNPAID_PRODUCTION", "سجلات الإنتاج غير المسددة لا تغطي المبلغ؛ لم يتم السداد", 409);
-      const repayment = (await client.query(
-        `INSERT INTO advance_repayments(advance_id,amount,repayment_type,payment_date,notes,created_by,settlement_id) VALUES($1,$2,'CUSTOM',$3,$4,$5,$6) RETURNING id`,
-        [adv.id, amount, today, note, request.user!.userId, settlement.id])).rows[0];
-      await client.query(
-        `INSERT INTO employee_earnings_ledger(employee_id,entry_type,credit_amount,advance_repayment_id,created_by,notes) VALUES($1,'ADJUSTMENT',$2,$3,$4,$5)`,
-        [employeeId, amount, repayment.id, request.user!.userId, note]);
-      await client.query(
-        `INSERT INTO employee_earnings_ledger(employee_id,entry_type,debit_amount,settlement_id,created_by,notes) VALUES($1,'ADJUSTMENT',$2,$3,$4,$5)`,
-        [employeeId, amount, settlement.id, request.user!.userId, `تسوية مستحقات بقيمة ${amount.toFixed(2)} ج.م مقابل سلفة ${adv.code} دون صرف نقدي`]);
-      const next = adv.outstanding - amount;
-      await client.query("UPDATE advance_requests SET repayment_status=$1,updated_at=now() WHERE id=$2", [next <= 0.009 ? "SETTLED" : "OPEN", adv.id]);
+      const { adv, settlement, repayment, next } = await bookDuesRepayment(client, employeeId, r.advance_id, amount, request.user!.userId);
       const after = (await client.query(
         "UPDATE advance_dues_repayment_requests SET status='APPROVED',decided_by=$2,decided_at=now(),settlement_id=$3,advance_repayment_id=$4 WHERE id=$1 RETURNING *",
         [r.id, request.user!.userId, settlement.id, repayment.id])).rows[0];
       await notifyEmployee(client, employeeId, "تمت الموافقة على سداد السلفة من مستحقاتك", `تم خصم ${amount.toFixed(2)} ج.م من مستحقاتك وسدادها للسلفة ${adv.code}. المتبقي ${Math.max(0, next).toFixed(2)} ج.م`, r.id);
       await writeAudit(client, { actorUserId: request.user!.userId, actorEmployeeId: request.user!.employeeId, action: "approve", module: "advances", entityType: "advance_dues_repayment_request", entityId: r.id, beforeData: r, afterData: after, metadata: { settlementId: settlement.id, advanceRepaymentId: repayment.id, amount, remaining: Math.max(0, next), settlementType: "NON_CASH_DUES_TO_ADVANCE" }, ipAddress: request.ip, userAgent: request.headers["user-agent"] ?? null });
       return { data: after, remaining: Math.max(0, next) };
+    });
+  });
+
+  // Management deducts part of an open advance from the worker's CURRENT unpaid production dues (from the advance details).
+  app.post("/api/advances/:id/repay-from-dues", { preHandler: [authenticateRequest, requirePermission("advances.dues_repay.decide")] }, async (request) => {
+    const id = z.string().uuid().safeParse((request.params as { id: string }).id);
+    const p = z.object({ amount: z.number().positive().max(10_000_000) }).safeParse(request.body);
+    if (!id.success || !p.success) throw new AppError("VALIDATION_ERROR", "المبلغ غير صحيح", 422);
+    const amount = round2(p.data.amount);
+    return withTransaction(async client => {
+      const owner = (await client.query("SELECT employee_id FROM advance_requests WHERE id=$1", [id.data])).rows[0];
+      if (!owner) throw new AppError("ADVANCE_NOT_FOUND", "السلفة غير موجودة", 404);
+      const { adv, settlement, repayment, next } = await bookDuesRepayment(client, owner.employee_id, id.data, amount, request.user!.userId);
+      await writeAudit(client, { actorUserId: request.user!.userId, actorEmployeeId: request.user!.employeeId, action: "repay_from_dues", module: "advances", entityType: "advance_request", entityId: adv.id, afterData: { amount, settlementId: settlement.id, repaymentId: repayment.id }, ipAddress: request.ip, userAgent: request.headers["user-agent"] ?? null });
+      return { data: { settlementId: settlement.id, repaymentId: repayment.id, remaining: Math.max(0, next) } };
+    });
+  });
+
+  // Available production dues + open advances of a worker (for the settlement form).
+  app.get("/api/advances/dues-info/:employeeId", { preHandler: [authenticateRequest, requirePermission("advances.dues_repay.decide")] }, async (request) => {
+    const employeeId = z.string().uuid().safeParse((request.params as { employeeId: string }).employeeId);
+    if (!employeeId.success) throw new AppError("VALIDATION_ERROR", "معرّف غير صحيح", 422);
+    return withTransaction(async client => {
+      const available = round2(Math.max(0, await getAvailableEarnings(client, employeeId.data)));
+      const advances = (await client.query(
+        `SELECT a.id,a.code,a.amount::text AS amount,${OUTSTANDING_SQL}::text AS outstanding
+           FROM advance_requests a WHERE a.employee_id=$1 AND a.status='PAID' AND a.repayment_status='OPEN' ORDER BY a.paid_at,a.created_at`, [employeeId.data])).rows;
+      return { data: { availableDues: available, advances } };
     });
   });
 }

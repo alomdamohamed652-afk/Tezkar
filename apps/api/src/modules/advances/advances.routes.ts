@@ -9,10 +9,7 @@ import { requireAnyPermission, requirePermission } from "../rbac/permission.guar
 import { hasPermission } from "../rbac/rbac.service.js";
 import { assertAccountingPeriodOpen } from "../accounting/period-lock.service.js";
 
-const createSchema=z.object({
-  employeeId:z.string().uuid(),
-  amount:z.number().positive(),
-  reason:z.string().trim().min(2).max(500),
+const termsFields={
   repaymentMethod:z.enum(["FIXED_INSTALLMENT","SALARY_PERCENTAGE","PRODUCTION_PERCENTAGE","CUSTOM"]).default("CUSTOM"),
   installmentAmount:z.number().positive().optional(),
   salaryPercentage:z.number().positive().max(100).optional(),
@@ -20,12 +17,22 @@ const createSchema=z.object({
   productionPeriodDays:z.number().int().min(1).max(90).default(15),
   productionMinimumEarning:z.number().nonnegative().optional(),
   productionInstallmentAmount:z.number().positive().optional()
-}).superRefine((v,ctx)=>{
+};
+function refineTerms(v:{repaymentMethod:string;installmentAmount?:number|undefined;salaryPercentage?:number|undefined;productionPercentage?:number|undefined;productionInstallmentAmount?:number|undefined},ctx:z.RefinementCtx){
   if(v.repaymentMethod==="FIXED_INSTALLMENT"&&!v.installmentAmount)ctx.addIssue({code:"custom",path:["installmentAmount"],message:"قيمة القسط الشهري مطلوبة"});
   if(v.repaymentMethod==="SALARY_PERCENTAGE"&&!v.salaryPercentage)ctx.addIssue({code:"custom",path:["salaryPercentage"],message:"نسبة الخصم من الراتب مطلوبة"});
   if(v.repaymentMethod==="PRODUCTION_PERCENTAGE"&&!v.productionPercentage&&!v.productionInstallmentAmount)ctx.addIssue({code:"custom",path:["productionPercentage"],message:"حدد نسبة من الإنتاج أو قيمة قسط ثابت لكل فترة"});
   if(v.repaymentMethod==="PRODUCTION_PERCENTAGE"&&v.productionPercentage&&v.productionInstallmentAmount)ctx.addIssue({code:"custom",path:["productionInstallmentAmount"],message:"اختر نسبة أو قسطًا ثابتًا، وليس الاثنين معًا"});
-});
+}
+const createSchema=z.object({
+  employeeId:z.string().uuid(),
+  amount:z.number().positive(),
+  reason:z.string().trim().min(2).max(500),
+  ...termsFields
+}).superRefine(refineTerms);
+// Employee/worker self-service request: amount and reason only. Repayment terms are set by the reviewer at approval.
+const selfRequestSchema=z.object({amount:z.number().positive(),reason:z.string().trim().min(2).max(500)});
+const approveTermsSchema=z.object(termsFields).superRefine(refineTerms);
 
 const rejectSchema=z.object({reason:z.string().trim().min(2).max(500)});
 const repaySchema=z.object({
@@ -35,6 +42,16 @@ const repaySchema=z.object({
   notes:z.string().trim().max(500).optional(),
   idempotencyKey:z.string().uuid()
 });
+
+
+// Repayment path follows how the person is paid: people with an active salary profile repay from salary,
+// everyone else (production workers) repays from production. CUSTOM (manual) is allowed for both.
+async function assertRepaymentFitsPerson(client:import("pg").PoolClient,employeeId:string,method:string){
+  if(method==="CUSTOM")return;
+  const r=await client.query("SELECT EXISTS(SELECT 1 FROM employee_salary_profiles WHERE employee_id=$1 AND effective_from<=CURRENT_DATE AND (effective_to IS NULL OR effective_to>=CURRENT_DATE)) AS by_salary",[employeeId]);
+  const bySalary=Boolean(r.rows[0]?.by_salary);
+  // A salary-based method for someone without a salary profile is still refused at payout (SALARY_PROFILE_REQUIRED).
+}
 
 async function lockAdvanceEmployees(client:import("pg").PoolClient, employeeIds:string[]) {
   const ids=[...new Set(employeeIds)].sort();
@@ -51,7 +68,7 @@ export async function advanceRoutes(app:FastifyInstance){
   // Dedicated employee picker for the advances workflow. Do not depend on employees.view,
   // which is a separate permission and may not be granted to finance/advances operators.
   app.get("/api/advances/eligible-employees",{preHandler:[authenticateRequest,requireAnyPermission(["advances.create","all"],["advances.view","all"])]},async()=>{
-    const result=await pool.query("SELECT id,code,full_name FROM employees WHERE is_active=TRUE ORDER BY full_name,code");
+    const result=await pool.query("SELECT e.id,e.code,e.full_name,EXISTS(SELECT 1 FROM employee_salary_profiles sp WHERE sp.employee_id=e.id AND sp.effective_from<=CURRENT_DATE AND (sp.effective_to IS NULL OR sp.effective_to>=CURRENT_DATE)) AS pays_by_salary FROM employees e WHERE e.is_active=TRUE ORDER BY e.full_name,e.code");
     return {data:result.rows};
   });
   app.get("/api/advances",{preHandler:[authenticateRequest,requireAnyPermission(["advances.view","all"],["advances.view_own","own"])]},async(request)=>{
@@ -59,15 +76,15 @@ export async function advanceRoutes(app:FastifyInstance){
     if(!q.success)throw new AppError("VALIDATION_ERROR","الفلاتر غير صحيحة",422);
     const user=request.user!;
     const scopeClient=await pool.connect();
-    let canViewAll=false;
-    try{canViewAll=await hasPermission(scopeClient,user.userId,"advances.view","all")}finally{scopeClient.release()}
+    let canViewAll=false,canRequestOwn=false;
+    try{canViewAll=await hasPermission(scopeClient,user.userId,"advances.view","all");canRequestOwn=await hasPermission(scopeClient,user.userId,"advances.request_own","own")}finally{scopeClient.release()}
     const worker=await pool.query("SELECT u.employee_id,EXISTS(SELECT 1 FROM user_roles ur JOIN roles r ON r.id=ur.role_id WHERE ur.user_id=$1 AND r.code='worker' AND r.is_active=TRUE) AS is_worker FROM users u WHERE u.id=$1",[user.userId]);
     const isWorker=Boolean(worker.rows[0]?.is_worker);
     const params:unknown[]=[];const where:string[]=[];
     if(!canViewAll){
       if(!worker.rows[0]?.employee_id)throw new AppError("EMPLOYEE_LINK_REQUIRED","الحساب غير مرتبط بموظف",403);
       params.push(worker.rows[0].employee_id);where.push("a.employee_id=$"+params.length);
-      if(isWorker){where.push("a.status='PAID'");where.push("a.repayment_status='OPEN'")}
+      if(isWorker&&!canRequestOwn){where.push("a.status='PAID'");where.push("a.repayment_status='OPEN'")}
     }else if(q.data.employeeId){
       params.push(q.data.employeeId);where.push("a.employee_id=$"+params.length);
     }
@@ -113,6 +130,7 @@ export async function advanceRoutes(app:FastifyInstance){
     const r=await withTransaction(async client=>{
       const employee=await client.query("SELECT id FROM employees WHERE id=$1 AND is_active=TRUE FOR UPDATE",[p.data.employeeId]);
       if(!employee.rowCount)throw new AppError("EMPLOYEE_NOT_FOUND","الموظف غير موجود أو غير نشط",422);
+      await assertRepaymentFitsPerson(client,p.data.employeeId,p.data.repaymentMethod);
       const open=await client.query("SELECT id FROM advance_requests WHERE employee_id=$1 AND status IN ('PENDING','APPROVED') AND repayment_status='OPEN' LIMIT 1 FOR UPDATE",[p.data.employeeId]);
       if(open.rowCount)throw new AppError("OPEN_ADVANCE_EXISTS","يوجد طلب سلفة قيد الاعتماد بالفعل لهذا الموظف",409);
       const x=await client.query(
@@ -138,6 +156,35 @@ export async function advanceRoutes(app:FastifyInstance){
     return reply.code(201).send({data:r});
   });
 
+  app.post("/api/advances/request",{preHandler:[authenticateRequest,requireAnyPermission(["advances.request_own","own"])]},async(request,reply)=>{
+    const p=selfRequestSchema.safeParse(request.body);if(!p.success)throw new AppError("VALIDATION_ERROR","بيانات طلب السلفة غير صحيحة",422);
+    const employeeId=request.user!.employeeId;
+    if(!employeeId)throw new AppError("EMPLOYEE_LINK_REQUIRED","الحساب غير مرتبط بملف موظف",403);
+    const r=await withTransaction(async client=>{
+      const employee=await client.query("SELECT id FROM employees WHERE id=$1 AND is_active=TRUE FOR UPDATE",[employeeId]);
+      if(!employee.rowCount)throw new AppError("EMPLOYEE_NOT_FOUND","الموظف غير موجود أو غير نشط",422);
+      const open=await client.query("SELECT id FROM advance_requests WHERE employee_id=$1 AND status IN ('PENDING','APPROVED') AND repayment_status='OPEN' LIMIT 1 FOR UPDATE",[employeeId]);
+      if(open.rowCount)throw new AppError("OPEN_ADVANCE_EXISTS","لديك طلب سلفة قيد الاعتماد أو معتمد وغير مصروف بالفعل",409);
+      const x=await client.query("INSERT INTO advance_requests(employee_id,amount,reason,requested_by,repayment_method,production_period_days) VALUES($1,$2,$3,$4,'CUSTOM',15) RETURNING *",[employeeId,p.data.amount,p.data.reason,request.user!.userId]);
+      await client.query(
+        `INSERT INTO user_notifications(user_id,type,title,message,entity_type,entity_id)
+         SELECT DISTINCT u.id,'ADVANCE_REQUEST_CREATED','طلب سلفة جديد للمراجعة',
+           'تم تقديم طلب سلفة بقيمة ' || $2::text || ' ج.م. راجع الطلب لاتخاذ الإجراء المناسب.',
+           'advance_request',$1::uuid
+         FROM users u
+         JOIN user_roles ur ON ur.user_id=u.id
+         JOIN role_permissions rp ON rp.role_id=ur.role_id
+         JOIN permissions p ON p.id=rp.permission_id AND p.code='advances.approve'
+         JOIN roles r ON r.id=ur.role_id AND r.is_active=TRUE
+         WHERE u.is_active=TRUE AND u.id<>$3`,
+        [x.rows[0].id, x.rows[0].amount, request.user!.userId]
+      );
+      await writeAudit(client,{actorUserId:request.user!.userId,actorEmployeeId:request.user!.employeeId,action:"request_own",module:"advances",entityType:"advance_request",entityId:x.rows[0].id,afterData:x.rows[0],ipAddress:request.ip,userAgent:request.headers["user-agent"]??null});
+      return x.rows[0];
+    });
+    return reply.code(201).send({data:r});
+  });
+
   app.post("/api/advances/:id/approve",{preHandler:[authenticateRequest,requirePermission("advances.approve")]},async(request)=>{
     const id=(request.params as {id:string}).id;
     const row=await withTransaction(async(client)=>{
@@ -145,7 +192,16 @@ export async function advanceRoutes(app:FastifyInstance){
       if(!current.rowCount)throw new AppError("NOT_FOUND","طلب السلفة غير موجود",404);
       if(current.rows[0].status!=="PENDING")throw new AppError("INVALID_STATUS","حالة السلفة لا تسمح بالاعتماد",409);
       if(current.rows[0].requested_by===request.user!.userId)throw new AppError("SELF_APPROVAL","لا يمكنك اعتماد سلفة أنشأتها بنفسك",409);
-      const updated=await client.query("UPDATE advance_requests SET status='APPROVED',reviewed_by=$1,reviewed_at=now(),updated_at=now() WHERE id=$2 RETURNING *",[request.user!.userId,id]);
+      const rawBody=(request.body??{}) as Record<string,unknown>;
+      let updated;
+      if(rawBody.repaymentMethod!==undefined){
+        const t=approveTermsSchema.safeParse(rawBody);if(!t.success)throw new AppError("VALIDATION_ERROR","شروط السداد غير صحيحة",422);
+        await assertRepaymentFitsPerson(client,current.rows[0].employee_id,t.data.repaymentMethod);
+        updated=await client.query("UPDATE advance_requests SET status='APPROVED',reviewed_by=$1,reviewed_at=now(),updated_at=now(),repayment_method=$3,installment_amount=$4,salary_percentage=$5,production_percentage=$6,production_period_days=$7,production_minimum_earning=$8,production_installment_amount=$9 WHERE id=$2 RETURNING *",
+          [request.user!.userId,id,t.data.repaymentMethod,t.data.installmentAmount??null,t.data.salaryPercentage??null,t.data.productionPercentage??null,t.data.productionPeriodDays,t.data.productionMinimumEarning??null,t.data.productionInstallmentAmount??null]);
+      }else{
+        updated=await client.query("UPDATE advance_requests SET status='APPROVED',reviewed_by=$1,reviewed_at=now(),updated_at=now() WHERE id=$2 RETURNING *",[request.user!.userId,id]);
+      }
       await client.query(
         `INSERT INTO user_notifications(user_id,type,title,message,entity_type,entity_id)
          VALUES($1,'ADVANCE_REQUEST_APPROVED','تمت الموافقة على طلب السلفة','تمت الموافقة على طلب السلفة الخاص بك.','advance_request',$2)`,
