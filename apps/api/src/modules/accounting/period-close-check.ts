@@ -48,18 +48,39 @@ export async function runCloseChecks(db: Q, period: { id: string; period_start: 
     detail: Number(unalloc.rows[0]?.n ?? 0) ? Number(unalloc.rows[0]?.n ?? 0) + " مصروف إداري غير موزع بالكامل" : "كل المصروفات موزعة"
   });
 
+  // Dues on orders that are still running (DRAFT/PLANNED/IN_PROGRESS) carry over to the next period and never block.
+  // Attribution is an approximation: payments are assumed to settle finished-order earnings first, so
+  // carried = min(balance, approved earnings on running orders) and the rest must be settled.
   const dues = await db.query(
-    `SELECT e.code,e.full_name,SUM(l.credit_amount-l.debit_amount) AS balance
-       FROM employees e JOIN employee_earnings_ledger l ON l.employee_id=e.id AND l.created_at::date<=$1::date
-      GROUP BY e.id,e.code,e.full_name HAVING SUM(l.credit_amount-l.debit_amount)>0 ORDER BY balance DESC`, [period.period_end]);
-  const big = dues.rows.filter(r => Number(r.balance) >= SMALL_DUE), small = dues.rows.filter(r => Number(r.balance) < SMALL_DUE);
+    `WITH bal AS (
+       SELECT e.id,e.code,e.full_name,SUM(l.credit_amount-l.debit_amount) AS balance
+         FROM employees e JOIN employee_earnings_ledger l ON l.employee_id=e.id AND l.created_at::date<=$1::date
+        GROUP BY e.id,e.code,e.full_name HAVING SUM(l.credit_amount-l.debit_amount)>0),
+     run AS (
+       SELECT l.employee_id,SUM(l.credit_amount) AS running
+         FROM employee_earnings_ledger l
+         JOIN production_entries pe ON pe.id=l.production_entry_id
+         JOIN order_stages os ON os.id=pe.order_stage_id
+         JOIN production_orders po ON po.id=os.order_id
+        WHERE l.entry_type='PRODUCTION_APPROVAL' AND l.created_at::date<=$1::date AND po.status IN ('DRAFT','PLANNED','IN_PROGRESS')
+        GROUP BY l.employee_id)
+     SELECT b.code,b.full_name,b.balance,LEAST(b.balance,COALESCE(r.running,0)) AS carried,
+            b.balance-LEAST(b.balance,COALESCE(r.running,0)) AS to_settle
+       FROM bal b LEFT JOIN run r ON r.employee_id=b.id ORDER BY b.balance DESC`, [period.period_end]);
+  const big = dues.rows.filter(r => Number(r.to_settle) >= SMALL_DUE);
+  const small = dues.rows.filter(r => Number(r.to_settle) > 0 && Number(r.to_settle) < SMALL_DUE);
+  const carried = dues.rows.filter(r => Number(r.carried) > 0);
   checks.push({
-    key: "dues_settled", label: "مستحقات العمال (10 جنيه فأكثر لازم تتسوّى)", ok: big.length === 0, blocking: false,
-    detail: big.length ? big.length + " عامل عليهم مستحقات 10 جنيه فأكثر: " + big.slice(0, 5).map(r => r.full_name + " " + Number(r.balance).toFixed(2)).join("، ") : "لا يوجد"
+    key: "dues_settled", label: "مستحقات العمال على طلبيات منتهية (10 جنيه فأكثر لازم تتسوّى)", ok: big.length === 0, blocking: false,
+    detail: big.length ? big.length + " عامل عليهم مستحقات 10 جنيه فأكثر: " + big.slice(0, 5).map(r => r.full_name + " " + Number(r.to_settle).toFixed(2)).join("، ") : "لا يوجد"
   });
   checks.push({
     key: "dues_small", label: "باقي مستحقات أقل من 10 جنيه (تتسجل مصروف)", ok: small.length === 0, blocking: false,
-    detail: small.length ? small.length + " عامل، إجمالي " + small.reduce((s, r) => s + Number(r.balance), 0).toFixed(2) : "لا يوجد"
+    detail: small.length ? small.length + " عامل، إجمالي " + small.reduce((s, r) => s + Number(r.to_settle), 0).toFixed(2) : "لا يوجد"
+  });
+  checks.push({
+    key: "dues_carried", label: "مستحقات على طلبيات شغالة (تنتقل للفترة الجديدة ولا تمنع الإقفال)", ok: true, blocking: false,
+    detail: carried.length ? carried.length + " عامل، إجمالي المنقول " + carried.reduce((s, r) => s + Number(r.carried), 0).toFixed(2) : "لا يوجد"
   });
 
   const cust = await db.query(
