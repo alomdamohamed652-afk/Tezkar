@@ -23,17 +23,21 @@ export function AdvanceDirectDeduct({employeeId,onDone}:{employeeId:string;onDon
   try{const r=await api<{data:{remaining:number}}>("/api/advances/"+adv.id+"/repay-from-dues",{method:"POST",body:JSON.stringify({amount:n})});setOk("تم الخصم. المتبقي من السلفة "+formatMoney(r.data.remaining)+" ج.م");setAmount("");await load();onDone?.()}
   catch(e){setErr(e instanceof Error?e.message:"تعذر الخصم")}finally{setBusy(false)}
  }
- return <div style={{gridColumn:"1/-1"}}>
+ return <>
   <button type="button" className="secondary-btn" onClick={()=>setOpen(o=>!o)}>{open?"إخفاء تفاصيل السلفة":"تفاصيل السلفة ("+info.advances.length+" مفتوحة)"}</button>
-  {open&&<div className="card" style={{marginTop:10,padding:14}}>
-   {info.advances.length>1&&<label>السلفة<select value={adv.id} onChange={e=>setAdvanceId(e.target.value)}>{info.advances.map(a=><option key={a.id} value={a.id}>{a.code} — متبقي {formatMoney(Number(a.outstanding))}</option>)}</select></label>}
-   <div>السلفة {adv.code}: الأصلي {formatMoney(Number(adv.amount))} ج.م، المتبقي {formatMoney(Number(adv.outstanding))} ج.م</div>
-   <div>مستحقات الإنتاج المتاحة الآن: {formatMoney(info.availableDues)} ج.م</div>
-   <div className="form-hint">الخصم يُسدد من مستحقات الإنتاج (الأقدم أولًا)، تكلفة الطلبية تفضل كاملة، السلفة تقل، والعهدة لا تتأثر.</div>
-   <label>المبلغ المخصوم من المستحقات (ج.م)<input type="text" inputMode="decimal" value={amount} onChange={e=>setAmount(e.target.value)} placeholder="مثال: ٥٠٠"/></label>
+  {open&&<div style={{flexBasis:"100%",marginTop:8,padding:"14px 16px",border:"1px solid var(--line, #e2e8f0)",borderRadius:12,background:"var(--surface-soft, #f8fafc)"}}>
+   <h3 className="card-title" style={{fontSize:15,margin:"0 0 10px"}}>تفاصيل السلفة والخصم من المستحقات</h3>
+   <div className="payment-grid">
+    {info.advances.length>1&&<label>السلفة<select value={adv.id} onChange={e=>setAdvanceId(e.target.value)}>{info.advances.map(a=><option key={a.id} value={a.id}>{a.code} — متبقي {formatMoney(Number(a.outstanding))}</option>)}</select></label>}
+    <label>السلفة المفتوحة<input readOnly value={adv.code+" — الأصلي "+formatMoney(Number(adv.amount))+" ج.م"}/></label>
+    <label>المتبقي من السلفة (ج.م)<input readOnly value={formatMoney(Number(adv.outstanding))}/></label>
+    <label>مستحقات الإنتاج المتاحة الآن (ج.م)<input readOnly value={formatMoney(info.availableDues)}/></label>
+    <label>المبلغ المخصوم من المستحقات (ج.م)<input type="text" inputMode="decimal" value={amount} onChange={e=>setAmount(e.target.value)} placeholder="مثال: ٥٠٠"/></label>
+   </div>
+   <div className="form-hint" style={{margin:"8px 0"}}>الخصم يُسدد من مستحقات الإنتاج (الأقدم أولًا)، تكلفة الطلبية تفضل كاملة، السلفة تقل، والعهدة لا تتأثر.</div>
    <div className="form-actions"><button type="button" className="primary-button" disabled={busy||!amount||info.availableDues<=0} onClick={()=>void deduct()}>{busy?"جارٍ الخصم...":"خصم من المستحقات لحساب السلفة"}</button></div>
-   {err&&<div className="alert error">{err}</div>}
-   {ok&&<div className="alert success">{ok}</div>}
+   {err&&<div className="alert error" style={{marginTop:8}}>{err}</div>}
+   {ok&&<div className="alert success" style={{marginTop:8}}>{ok}</div>}
   </div>}
- </div>
+ </>
 }
