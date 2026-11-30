@@ -8,7 +8,7 @@ import {DuesRepaymentApprovals,DuesRepaymentWorkerCard} from "../../components/a
 
 type Advance={id:string;code:string;employee_id:string;employee_name:string;amount:number;reason:string;status:string;created_at:string;rejection_reason:string|null;repayment_method:string;installment_amount:number|null;salary_percentage:number|null;production_percentage:number|null;production_period_days?:number;production_minimum_earning?:number|null;production_installment_amount?:number|null;repaid_amount:number;remaining_amount:number;account_balance?:number;repayment_status:string};
 type SettlementResult={employee:{full_name:string};grossAmount:number;cashPaid:number;advanceRepaymentAmount:number;availableBefore:number;repayments:Array<{advanceCode:string;amount:number;remaining:number}>};
-type Employee={id:string;full_name:string;code:string};
+type Employee={id:string;full_name:string;code:string;pays_by_salary?:boolean};
 const normalizeNumber=(v:string)=>v.replace(/[٠-٩]/g,d=>String("٠١٢٣٤٥٦٧٨٩".indexOf(d))).replace(/[٬،]/g,"").replace(/٫/g,".");
 const labels:Record<string,string>={PENDING:"قيد الاعتماد",APPROVED:"معتمدة",REJECTED:"مرفوضة",PAID:"مصروفة",CANCELLED:"ملغاة"};
 const repaymentLabels:Record<string,string>={FIXED_INSTALLMENT:"قسط شهري ثابت",SALARY_PERCENTAGE:"نسبة من الراتب",PRODUCTION_PERCENTAGE:"استقطاع دوري من الإنتاج",CUSTOM:"سداد يدوي حسب الاتفاق"};
@@ -21,6 +21,8 @@ export default function AdvancesPage(){
  const [repaymentHistory,setRepaymentHistory]=useState<Array<{id:string;amount:string|number;payment_date:string;notes:string|null;created_by_username:string;source_payroll_item_id:string|null;source_payroll_payment_id?:string|null}>>([]);
  const [repaymentHistoryLoading,setRepaymentHistoryLoading]=useState(false);
  const repaymentKeys=useRef(new Map<string,string>());
+ const selectedBySalary=employees.find(x=>x.id===employeeId)?.pays_by_salary;
+ useEffect(()=>{setMethod("CUSTOM")},[employeeId]);
  async function load(){
   try{
    const suffix=employeeId?"?employeeId="+encodeURIComponent(employeeId):"";
@@ -29,7 +31,7 @@ export default function AdvancesPage(){
  }
  useEffect(()=>{void load()},[employeeId]);
  useEffect(()=>{
-  if(!permissions?.includes("advances.create"))return;
+  if(!permissions?.includes("advances.create")&&!permissions?.includes("advances.view"))return;
   let active=true;
   api<{data:Employee[]}>("/api/advances/eligible-employees")
    .then(r=>{if(active)setEmployees(r.data)})
@@ -48,7 +50,25 @@ export default function AdvancesPage(){
   })});
   setAmount("");setReason("");setEmployeeId("");setMethod("CUSTOM");setInstallment("");setSalaryPercentage("");setPercentage("");setProductionPeriodDays("15");setProductionMinimumEarning("");setProductionInstallmentAmount("");await load();
  }catch(e){setError(e instanceof Error?e.message:"تعذر إنشاء السلفة")}finally{setSaving(false)}}
- async function action(id:string,a:"approve"|"reject"|"pay"){try{if(a==="reject"){const r=window.prompt("سبب الرفض؟");if(!r)return;await api("/api/advances/"+id+"/reject",{method:"POST",body:JSON.stringify({reason:r})})}else await api("/api/advances/"+id+"/"+a,{method:"POST"});await load()}catch(e){setError(e instanceof Error?e.message:"تعذر تنفيذ العملية")}}
+ async function action(id:string,a:"approve"|"reject"|"pay"){try{
+  if(a==="reject"){const r=window.prompt("سبب الرفض؟");if(!r)return;await api("/api/advances/"+id+"/reject",{method:"POST",body:JSON.stringify({reason:r})})}
+  else if(a==="approve"){
+   const row=items.find(x=>x.id===id);
+   const bySalary=employees.find(x=>x.id===row?.employee_id)?.pays_by_salary;
+   let body:Record<string,unknown>|undefined;
+   if(row&&row.repayment_method==="CUSTOM"&&bySalary!==undefined){
+    const menu=bySalary?"طريقة السداد من الراتب:\n1 = يدوي حسب الاتفاق (الافتراضي)\n2 = قسط شهري ثابت\n3 = نسبة من الراتب":"طريقة السداد من الإنتاج:\n1 = يدوي حسب الاتفاق (الافتراضي)\n2 = قسط ثابت لكل دورة (15 يوم)\n3 = نسبة % من إنتاج الدورة";
+    const choice=window.prompt(menu,"1");if(choice===null)return;
+    if(choice.trim()==="2"||choice.trim()==="3"){
+     const raw=window.prompt(choice.trim()==="2"?"قيمة القسط (ج.م)":"النسبة %");if(raw===null)return;
+     const v=Number(normalizeNumber(raw));if(!Number.isFinite(v)||v<=0){setError("القيمة غير صحيحة");return}
+     body=bySalary?(choice.trim()==="2"?{repaymentMethod:"FIXED_INSTALLMENT",installmentAmount:v}:{repaymentMethod:"SALARY_PERCENTAGE",salaryPercentage:v}):(choice.trim()==="2"?{repaymentMethod:"PRODUCTION_PERCENTAGE",productionInstallmentAmount:v,productionPeriodDays:15}:{repaymentMethod:"PRODUCTION_PERCENTAGE",productionPercentage:v,productionPeriodDays:15});
+    }
+   }
+   await api("/api/advances/"+id+"/approve",{method:"POST",...(body?{body:JSON.stringify(body)}:{})})
+  }else await api("/api/advances/"+id+"/"+a,{method:"POST"});
+  await load()}catch(e){setError(e instanceof Error?e.message:"تعذر تنفيذ العملية")}}
+ async function requestOwn(e:FormEvent){e.preventDefault();setSaving(true);setError("");try{await api("/api/advances/request",{method:"POST",body:JSON.stringify({amount:Number(normalizeNumber(amount)),reason})});setAmount("");setReason("");await load()}catch(e){setError(e instanceof Error?e.message:"تعذر إرسال طلب السلفة")}finally{setSaving(false)}}
  async function repay(id:string,remaining:number){
   const raw=window.prompt("مبلغ السداد — المتبقي "+remaining);if(raw===null)return;
   const amountValue=Number(normalizeNumber(raw));if(!Number.isFinite(amountValue)||amountValue<=0){setError("مبلغ السداد غير صحيح");return}
@@ -83,11 +103,12 @@ export default function AdvancesPage(){
  {error&&<div className="alert error">{error}</div>}
  {permissions?.includes("advances.dues_repay.decide")&&<DuesRepaymentApprovals/>}
  {permissions?.includes("advances.dues_repay.request_own")&&<DuesRepaymentWorkerCard/>}
+ {permissions?.includes("advances.request_own")&&!permissions?.includes("advances.create")&&<form className="card form-card" onSubmit={e=>void requestOwn(e)}><div className="card-header"><div><h2 className="card-title">طلب سلفة</h2></div></div><div className="form-grid"><label>المبلغ<input type="text" inputMode="decimal" value={amount} onChange={e=>setAmount(e.target.value)} placeholder="مثال: ٥٠٠" required/></label><label style={{gridColumn:"1/-1"}}>السبب<input value={reason} onChange={e=>setReason(e.target.value)} required/></label></div><div className="form-actions"><button className="primary-button" disabled={saving||!amount||reason.trim().length<2}>{saving?"جارٍ الإرسال...":"إرسال الطلب"}</button></div></form>}
  {has("advances.create")&&<form className="card form-card" onSubmit={submit}><div className="card-header"><div><h2 className="card-title">إضافة سلفة لموظف</h2></div></div>
   <div className="form-grid">
    <label>الموظف<SearchableSelect value={employeeId} onChange={setEmployeeId} options={employees.filter(x=>x.id).map(x=>({value:x.id,label:x.full_name,meta:x.code}))} placeholder="اختر الموظف"/></label>
    <label>المبلغ<input type="text" inputMode="decimal" value={amount} onChange={e=>setAmount(e.target.value)} placeholder="مثال: ٥٠٠ أو 500.50" required/></label>
-   <label>طريقة السداد<select value={method} onChange={e=>setMethod(e.target.value)}><option value="CUSTOM">دفعات مخصصة</option><option value="FIXED_INSTALLMENT">قيمة ثابتة كل شهر</option><option value="SALARY_PERCENTAGE">نسبة من الراتب الشهري</option><option value="PRODUCTION_PERCENTAGE">نسبة من الإنتاج</option></select></label>
+   <label>طريقة السداد<select value={method} onChange={e=>setMethod(e.target.value)}><option value="CUSTOM">سداد يدوي حسب الاتفاق</option>{selectedBySalary===true&&<><option value="FIXED_INSTALLMENT">خصم من الراتب: قيمة ثابتة كل شهر</option><option value="SALARY_PERCENTAGE">خصم من الراتب: نسبة من الراتب</option></>}{selectedBySalary===false&&<option value="PRODUCTION_PERCENTAGE">خصم من الإنتاج (قسط ثابت أو نسبة)</option>}</select>{selectedBySalary!==undefined&&<span className="form-hint">{selectedBySalary?"موظف بمرتب: السداد من الراتب.":"عامل بالإنتاج: السداد من الإنتاج."}</span>}</label>
    {method==="FIXED_INSTALLMENT"&&<label>قيمة القسط الشهري (ج.م)<input type="text" inputMode="decimal" value={installment} onChange={e=>setInstallment(e.target.value)} required/></label>}
    {method==="SALARY_PERCENTAGE"&&<label>نسبة الخصم من الراتب %<input type="text" inputMode="decimal" value={salaryPercentage} onChange={e=>setSalaryPercentage(e.target.value)} required/><span className="form-hint">تُحسب على الراتب الأساسي الشهري، ولا تتجاوز المتاح بعد الخصومات الأخرى.</span></label>}
    {method==="PRODUCTION_PERCENTAGE"&&<>
