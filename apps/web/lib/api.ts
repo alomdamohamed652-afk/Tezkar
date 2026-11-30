@@ -113,6 +113,9 @@ export async function api<T>(
       if (response.status === 503 && body?.error?.code === "MAINTENANCE" && typeof window !== "undefined" && window.location.pathname !== "/maintenance") {
         window.location.assign("/maintenance");
       }
+      if (response.status === 423 && body?.error?.code === "ADMIN_GATE_LOCKED" && typeof window !== "undefined") {
+        window.dispatchEvent(new Event("tezkar:admin-gate-locked"));
+      }
       const message = body?.error?.message ?? "حدث خطأ أثناء الاتصال بالنظام";
       throw new ApiError(body?.error?.code ?? "HTTP_ERROR", message, response.status);
     }
