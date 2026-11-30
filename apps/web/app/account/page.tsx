@@ -1,4 +1,5 @@
 "use client";
+import {PayoutAccountsCard,PersonalDataCard} from "./payout-cards";
 import {FormEvent,useEffect,useState} from "react";
 import {useRouter} from "next/navigation";
 import {api} from "../../lib/api";
@@ -38,6 +39,8 @@ export default function AccountPage(){
    <section className="card"><div className="card-header"><h2 className="card-title">بيانات الحساب</h2></div><div className="form-grid"><label>اسم المستخدم<input readOnly value={profile?.username??""}/></label><label>الكود<input readOnly value={profile?.code??""}/></label><label>الموظف<input readOnly value={profile?.full_name??"حساب إداري"}/></label><label>الأدوار<input readOnly value={profile?.roles?.join("، ")??""}/></label></div></section>
    <ContactCard profile={profile} onChanged={loadProfile}/>
    <EmailCard profile={profile} onChanged={loadProfile}/>
+   <PersonalDataCard/>
+   <PayoutAccountsCard/>
    <section className="card"><div className="card-header"><h2 className="card-title">الأجهزة المسجّل دخولها</h2><span className="badge">{sessions.length} جهاز</span></div>
     <p className="muted">الأجهزة النشطة التي استخدمت الحساب، مع المتصفح ونظام التشغيل وآخر نشاط مسجل.</p>
     {sessions.length===0?<p>لا توجد جلسات نشطة مسجلة.</p>:<div className="table-wrap"><table><thead><tr><th>الجهاز</th><th>المتصفح</th><th>نظام التشغيل</th><th>عنوان الاتصال</th><th>آخر نشاط</th><th>الحالة</th></tr></thead><tbody>{sessions.map(s=><tr key={s.id}><td>{s.device_name||({mobile:"موبايل",tablet:"تابلت",desktop:"كمبيوتر"} as Record<string,string>)[s.device_type||""]||"جهاز غير معروف"}</td><td>{s.browser_name||"غير معروف"}</td><td>{s.os_name||"غير معروف"}</td><td>{s.ip_address||"—"}</td><td>{s.last_seen_at?new Date(s.last_seen_at).toLocaleString("ar-EG"):"—"}</td><td>{s.is_current?"هذا الجهاز":"نشط"}</td></tr>)}</tbody></table></div>}
