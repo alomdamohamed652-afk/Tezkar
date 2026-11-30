@@ -1,4 +1,4 @@
-import { findAutoBonusRule } from "./bonus-rules.routes.js";
+import { findAutoBonusRule, previewAutoBonusRule } from "./bonus-rules.routes.js";
 import { productionPaidSql, paymentAllocatedSql } from "../payments/settlement-calculation.js";
 import type { FastifyInstance } from "fastify";
 
@@ -445,6 +445,28 @@ payment_totals.paid_amount,
       [request.user.employeeId,parsed.data.from??null,parsed.data.to??null]
     );
     return {data:result.rows,adjustments:adjustments.rows,daily:daily.rows,filters:parsed.data};
+  });
+
+  // Read-only preview. Saving always evaluates the same matcher again inside its transaction.
+  app.get("/api/production/auto-bonus-preview", {
+    preHandler: [authenticateRequest, requirePermission("production.create"), requireAnyPermission(["production.entry_adjust","all"],["production.adjustments.create","all"])]
+  }, async request => {
+    const q=z.object({stageId:z.string().uuid(),productId:z.string().uuid(),orderStageId:z.string().uuid().optional(),quantity:z.coerce.number().positive()}).safeParse(request.query);
+    if(!q.success)throw new AppError("VALIDATION_ERROR","بيانات معاينة البونص غير صحيحة",422);
+    const input=q.data;
+    const client=await pool.connect();
+    try {
+      let stageId=input.stageId,productId=input.productId;
+      if(input.orderStageId){
+        const os=(await client.query("SELECT stage_id,output_product_id FROM order_stages WHERE id=$1",[input.orderStageId])).rows[0];
+        if(!os)throw new AppError("ORDER_STAGE_NOT_FOUND","مرحلة الطلب غير موجودة",422);
+        if(os.stage_id!==stageId)throw new AppError("ORDER_STAGE_MISMATCH","المرحلة لا تطابق مرحلة الطلبية",422);
+        if(!os.output_product_id)throw new AppError("ORDER_STAGE_PRODUCT_REQUIRED","المرحلة لا تحتوي على منتج ناتج محدد",422);
+        stageId=os.stage_id;productId=os.output_product_id;
+      }
+      const rule=await previewAutoBonusRule(client,{stageId,productId,quantity:input.quantity});
+      return {data:rule?{amount:rule.bonus_amount,description:rule.description}:null};
+    }finally{client.release();}
   });
 
   app.post("/api/production", {

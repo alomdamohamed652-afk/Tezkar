@@ -113,6 +113,19 @@ test("production bonus rules: CRUD, audit and best-threshold selection", {
       client.release();
     }
 
+    const previewUrl=`/api/production/auto-bonus-preview?stageId=${stage.id}&productId=${product.id}`;
+    const preview=await server.inject({method:"GET",url:previewUrl+"&quantity=1500",headers});
+    assert.equal(preview.statusCode,200,preview.body);
+    assert.equal(preview.json().data.amount,50);
+    assert.equal((await server.inject({method:"GET",url:previewUrl+"&quantity=1499",headers})).json().data,null);
+    assert.equal((await server.inject({method:"GET",url:previewUrl+"&quantity=2100",headers})).json().data.amount,80);
+    assert.equal((await server.inject({method:"GET",url:previewUrl+"&quantity=0",headers})).statusCode,422);
+    assert.equal((await server.inject({method:"GET",url:previewUrl+"&quantity=1500"})).statusCode,401);
+    assert.equal((await apiPool.query("SELECT count(*)::int AS n FROM production_entries")).rows[0].n,0,"preview does not create production");
+
+    const timings:number[]=[];
+    for(let i=0;i<30;i++){const start=performance.now();await server.inject({method:"GET",url:previewUrl+"&quantity=1500",headers});timings.push(performance.now()-start);}
+    timings.sort((a,b)=>a-b);console.log("PREVIEW_LOCAL_MS",JSON.stringify({samples:30,median:timings[15],p95:timings[28],max:timings[29]}));
     const patched = await server.inject({ method: "PATCH", url: "/api/production/bonus-rules/" + rule1.id, headers, payload: { isActive: false } });
     assert.equal(patched.statusCode, 200, patched.body);
     const client2 = await apiPool.connect();

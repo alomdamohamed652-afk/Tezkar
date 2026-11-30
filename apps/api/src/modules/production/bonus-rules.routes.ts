@@ -128,3 +128,15 @@ export async function findAutoBonusRule(client: import("pg").PoolClient, input: 
   );
   return (r.rows[0] as { id: string; bonus_amount: number; description: string } | undefined) ?? null;
 }
+
+// Preview only: short-lived, bounded cache. Saving always calls the uncached matcher.
+const previewMatches=new Map<string,{until:number;value:Awaited<ReturnType<typeof findAutoBonusRule>>}>();
+export async function previewAutoBonusRule(client:import("pg").PoolClient,input:{stageId:string;productId:string;quantity:number}){
+  const key=JSON.stringify([process.env.DATABASE_URL,input.stageId,input.productId,input.quantity]);
+  const cached=previewMatches.get(key);
+  if(cached&&cached.until>Date.now())return cached.value;
+  const value=await findAutoBonusRule(client,input);
+  if(previewMatches.size>=200)previewMatches.delete(previewMatches.keys().next().value!);
+  previewMatches.set(key,{until:Date.now()+2000,value});
+  return value;
+}
