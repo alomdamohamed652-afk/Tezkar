@@ -1,6 +1,6 @@
 "use client";
 
-import {FormEvent,useEffect,useMemo,useState} from "react";
+import {FormEvent,useEffect,useMemo,useRef,useState} from "react";
 import {api,API_URL} from "../../lib/api";
 import {Sidebar,usePermissions} from "../../components/sidebar";
 import {SearchableSelect} from "../../components/searchable-select";
@@ -75,6 +75,20 @@ export default function SettingsPage(){
  const canSeeSecurity=has("users.view")&&Boolean(session?.roleCodes?.some(role=>["admin","manager","owner"].includes(role.toLowerCase())));
  const tabAllowed=(t:string)=>t==="permissions"||t==="users"||t==="employees"||t==="structure"||(t==="backup"&&(has("system.backup.export")||has("system.backup.restore")))||(t==="registration-requests"&&canSeeRequestTabs)||(t==="password-reset-requests"&&canSeeRequestTabs)||(t==="security"&&canSeeSecurity)||(t==="health"&&canSeeSecurity)||(t==="reset"&&resetVisible);
  const activeTab=tabAllowed(tab)?tab:"permissions";
+ const moreItems=[
+  ...(canSeeSecurity?[{key:"health",label:"صحة النظام"}]:[]),
+  ...((has("system.backup.export")||has("system.backup.restore"))?[{key:"backup",label:"النسخ الاحتياطي والاستعادة"}]:[]),
+  ...(resetVisible?[{key:"reset",label:"مسح بيانات التجربة"}]:[])
+ ];
+ const [moreOpen,setMoreOpen]=useState(false);
+ const moreRef=useRef<HTMLDivElement|null>(null);
+ useEffect(()=>{
+  if(!moreOpen)return;
+  const close=(e:MouseEvent)=>{if(moreRef.current&&!moreRef.current.contains(e.target as Node))setMoreOpen(false)};
+  const esc=(e:KeyboardEvent)=>{if(e.key==="Escape")setMoreOpen(false)};
+  document.addEventListener("mousedown",close);document.addEventListener("keydown",esc);
+  return()=>{document.removeEventListener("mousedown",close);document.removeEventListener("keydown",esc)};
+ },[moreOpen]);
  function selectTab(t:string){setTab(t);if(typeof window!=="undefined")window.history.replaceState(null,"","/settings?tab="+t);}
  useEffect(()=>{const t=new URLSearchParams(window.location.search).get("tab");if(t)setTab(t);},[]);
  async function load(){
@@ -196,9 +210,10 @@ export default function SettingsPage(){
     {canSeeRequestTabs&&<button className={"tab "+(activeTab==="registration-requests"?"active":"")} onClick={()=>selectTab("registration-requests")}>طلبات الحسابات</button>}
     {canSeeRequestTabs&&<button className={"tab "+(activeTab==="password-reset-requests"?"active":"")} onClick={()=>selectTab("password-reset-requests")}>طلبات إعادة تعيين كلمة المرور</button>}
     {canSeeSecurity&&<button className={"tab "+(activeTab==="security"?"active":"")} onClick={()=>selectTab("security")}>أمان الحسابات وسجل النشاط</button>}
-    {canSeeSecurity&&<button className={"tab "+(activeTab==="health"?"active":"")} onClick={()=>selectTab("health")}>صحة النظام</button>}
-    {(has("system.backup.export")||has("system.backup.restore"))&&<button className={"tab "+(activeTab==="backup"?"active":"")} onClick={()=>selectTab("backup")}>النسخ الاحتياطي والاستعادة</button>}
-    {resetVisible&&<button className={"tab "+(activeTab==="reset"?"active":"")} onClick={()=>selectTab("reset")}>مسح بيانات التجربة</button>}
+    {moreItems.length>0&&<div className="tab-more" ref={moreRef}>
+     <button type="button" className={"tab "+(moreItems.some(i=>i.key===activeTab)?"active":"")} aria-haspopup="menu" aria-expanded={moreOpen} onClick={()=>setMoreOpen(v=>!v)}>{moreItems.find(i=>i.key===activeTab)?.label??"المزيد"} ▾</button>
+     {moreOpen&&<div className="tab-more-menu" role="menu">{moreItems.map(i=><button type="button" role="menuitem" key={i.key} className={"tab-more-item "+(activeTab===i.key?"active":"")} onClick={()=>{selectTab(i.key);setMoreOpen(false)}}>{i.label}</button>)}</div>}
+    </div>}
    </div>
 
    {activeTab==="permissions"&&<section className="card settings-wide"><div className="card-header settings-card-title"><div><h2 className="card-title">إدارة صلاحيات المستخدمين</h2><div className="settings-help">اختار الدور، ثم استخدم أزرار كل قسم لتطبيق مستوى جاهز بضغطة واحدة، وبعدها عدّل أي صلاحية منفردة واحفظ. القراءة فقط لا تشمل الاعتماد أو الحذف أو الصرف أو التصدير.</div></div><div className="settings-toolbar" style={{border:0,padding:0}}><SearchableSelect ariaLabel="اختيار الدور" value={roleId} onChange={setRoleId} options={roles.map(x=>({value:x.id,label:x.name}))}/><button className="secondary-btn" onClick={()=>setShowCreateRole(v=>!v)} disabled={!has("rbac.manage")}>{showCreateRole?"إلغاء":"＋ دور جديد"}</button><button className="primary-button" onClick={savePermissions} disabled={!has("rbac.manage")}>حفظ التعديلات</button></div></div>
