@@ -5,7 +5,7 @@ import {api} from "../../lib/api";
 import {Sidebar} from "../../components/sidebar";
 import { OtpInput } from "../../components/otp-input";
 
-type Profile={username:string;code:string;full_name:string|null;employee_code:string|null;roles:string[];must_change_password:boolean;email:string|null;email_verified_at:string|null};
+type Profile={username:string;code:string;full_name:string|null;employee_code:string|null;roles:string[];must_change_password:boolean;email:string|null;email_verified_at:string|null;phone?:string|null};
 type Session={id:string;device_id:string|null;device_name:string|null;device_type:string|null;browser_name:string|null;os_name:string|null;ip_address:string|null;last_seen_at:string|null;expires_at:string;is_current:boolean};
 
 export default function AccountPage(){
@@ -36,6 +36,7 @@ export default function AccountPage(){
    {error&&<div className="alert error">{error}</div>}{msg&&<div className="success-box">{msg}</div>}
    {profile?.must_change_password&&<div className="alert error">تم تعيين كلمة مرور مؤقتة لحسابك. غيّرها الآن قبل استخدام باقي أجزاء النظام.</div>}
    <section className="card"><div className="card-header"><h2 className="card-title">بيانات الحساب</h2></div><div className="form-grid"><label>اسم المستخدم<input readOnly value={profile?.username??""}/></label><label>الكود<input readOnly value={profile?.code??""}/></label><label>الموظف<input readOnly value={profile?.full_name??"حساب إداري"}/></label><label>الأدوار<input readOnly value={profile?.roles?.join("، ")??""}/></label></div></section>
+   <ContactCard profile={profile} onChanged={loadProfile}/>
    <EmailCard profile={profile} onChanged={loadProfile}/>
    <section className="card"><div className="card-header"><h2 className="card-title">الأجهزة المسجّل دخولها</h2><span className="badge">{sessions.length} جهاز</span></div>
     <p className="muted">الأجهزة النشطة التي استخدمت الحساب، مع المتصفح ونظام التشغيل وآخر نشاط مسجل.</p>
@@ -51,7 +52,7 @@ export default function AccountPage(){
 
 function EmailCard({profile,onChanged}:{profile:Profile|null;onChanged:()=>Promise<void>}){
  const [emailInput,setEmailInput]=useState(""),[code,setCode]=useState("");
- const [stage,setStage]=useState<"idle"|"code">("idle");
+ const [stage,setStage]=useState<"idle"|"code">("idle"),[showForm,setShowForm]=useState(false);
  const [msg,setMsg]=useState(""),[err,setErr]=useState(""),[busy,setBusy]=useState(false);
  const email=profile?.email??null, verified=Boolean(profile?.email_verified_at);
  async function requestCode(e:FormEvent){
@@ -69,7 +70,8 @@ function EmailCard({profile,onChanged}:{profile:Profile|null;onChanged:()=>Promi
   <div className="email-recovery-body">
   <p className="email-recovery-hint">بريدك يُستخدم فقط لإرسال كود استعادة كلمة المرور. لازم تأكيده بكود أول مرة.</p>
   {email&&<label className="email-recovery-field"><span>البريد الحالي</span><input readOnly dir="ltr" value={email}/></label>}
-  {stage==="idle"&&<form onSubmit={requestCode}><label className="email-recovery-field"><span>{email?"تغيير البريد":"البريد الإلكتروني"}</span><input type="email" dir="ltr" placeholder="name@example.com" value={emailInput} onChange={e=>setEmailInput(e.target.value)} required/></label><div className="email-recovery-actions"><button className="primary-button" disabled={busy}>{busy?"جارٍ الإرسال...":"إرسال كود التأكيد"}</button></div></form>}
+  {stage==="idle"&&!showForm&&<div className="email-recovery-actions"><button type="button" className="secondary-btn" onClick={()=>setShowForm(true)}>{email?"تغيير بريد الاستعادة (بكود تأكيد)":"إضافة بريد استعادة (بكود تأكيد)"}</button></div>}
+  {stage==="idle"&&showForm&&<form onSubmit={requestCode}><label className="email-recovery-field"><span>{email?"تغيير البريد":"البريد الإلكتروني"}</span><input type="email" dir="ltr" placeholder="name@example.com" value={emailInput} onChange={e=>setEmailInput(e.target.value)} required/></label><div className="email-recovery-actions"><button className="primary-button" disabled={busy}>{busy?"جارٍ الإرسال...":"إرسال كود التأكيد"}</button></div></form>}
   {stage==="code"&&<form onSubmit={confirmCode}>
    <label className="email-recovery-field"><span>كود التأكيد (6 أرقام)</span><OtpInput value={code} onChange={setCode} autoFocus/></label>
    <div className="email-recovery-note" role="note">لو الرسالة مش ظاهرة في الوارد، بص في السبام / الرسائل غير الهامة.</div>
@@ -78,5 +80,27 @@ function EmailCard({profile,onChanged}:{profile:Profile|null;onChanged:()=>Promi
   {err&&<div className="alert error">{err}</div>}
   {msg&&<div className="email-recovery-success" role="status">{msg}</div>}
   </div>
+ </section>;
+}
+
+function ContactCard({profile,onChanged}:{profile:Profile|null;onChanged:()=>Promise<void>}){
+ const [editEmail,setEditEmail]=useState(false),[email,setEmail]=useState(""),[phone,setPhone]=useState("");
+ const [msg,setMsg]=useState(""),[err,setErr]=useState(""),[busy,setBusy]=useState(false);
+ useEffect(()=>{setPhone(profile?.phone??"")},[profile?.phone]);
+ async function save(body:{email?:string|null;phone?:string|null},done:()=>void){
+  if(busy)return;setBusy(true);setErr("");setMsg("");
+  try{await api("/api/account/contact",{method:"PATCH",body:JSON.stringify(body)});setMsg("تم الحفظ.");done();await onChanged()}
+  catch(e){setErr(e instanceof Error?e.message:"تعذر الحفظ")}finally{setBusy(false)}
+ }
+ return <section className="card" id="contact"><div className="card-header"><h2 className="card-title">بيانات التواصل</h2></div>
+  <p className="form-hint">تُستخدم في كشف التسوية المالية. الحفظ هنا يدوي بدون تأكيد حاليًا. بريد استعادة كلمة المرور له تأكيد بكود منفصل بالأسفل.</p>
+  <div className="form-grid">
+   <div><label>البريد الإلكتروني<input readOnly dir="ltr" value={profile?.email??"غير مسجل"}/></label>
+    {!editEmail?<div className="form-actions"><button type="button" className="secondary-btn" onClick={()=>{setEmail(profile?.email??"");setEditEmail(true)}}>تغيير البريد</button></div>
+    :<form onSubmit={e=>{e.preventDefault();void save({email:email.trim()},()=>setEditEmail(false))}}><label>البريد الجديد<input type="email" dir="ltr" value={email} onChange={e=>setEmail(e.target.value)} required/></label><div className="form-actions"><button className="primary-button" disabled={busy}>حفظ البريد</button><button type="button" className="secondary-btn" onClick={()=>setEditEmail(false)}>إلغاء</button></div></form>}
+   </div>
+   <form onSubmit={e=>{e.preventDefault();void save({phone:phone.trim()},()=>{})}}><label>رقم الموبايل (اختياري)<input type="tel" dir="ltr" placeholder="01XXXXXXXXX" value={phone} onChange={e=>setPhone(e.target.value)}/></label><div className="form-actions"><button className="primary-button" disabled={busy}>حفظ الرقم</button></div></form>
+  </div>
+  {err&&<div className="alert error">{err}</div>}{msg&&<div className="success-box">{msg}</div>}
  </section>;
 }
