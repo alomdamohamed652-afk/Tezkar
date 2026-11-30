@@ -7,7 +7,6 @@ import { formatMoney, formatInteger } from "../../lib/format";
 import * as XLSX from "xlsx";
 
 type Summary = { production:{entries:number;quantity:string;earnings:string};stock:{lines:number;quantity:string};earnings:{earned:string;debited:string;balance:string};pendingPayments:number;pendingAdvances:number };
-type Audit = { id:number;occurred_at:string;action:string;module:string;entity_type:string;username:string|null;employee_name:string|null };
 type Production = {
  id:string;work_date:string;production_code:string;employee_id:string;employee_code:string;employee_name:string;
  product_code:string;product_name:string;stage_id:string;stage_name:string;shift_id:string;shift_name:string;
@@ -34,9 +33,7 @@ function downloadCsv(filename:string,headers:string[],rows:unknown[][],metadata:
 
 export default function ReportsPage(){
  const {has}=usePermissions();
- const canAudit=has("audit.view");
  const [summary,setSummary]=useState<Summary|null>(null);
- const [audit,setAudit]=useState<Audit[]>([]);
  const [production,setProduction]=useState<Production[]>([]);
  const [filterOptions,setFilterOptions]=useState<ProductionOptions>({orders:[],stages:[],shifts:[]});
  const [exporting,setExporting]=useState(false);
@@ -83,7 +80,6 @@ export default function ReportsPage(){
    if(initial){setAllEarnings(e.data);}
    if(initial){
     const s=await api<{data:Summary}>("/api/reports/summary");setSummary(s.data);
-    if(canAudit){const a=await api<{data:Audit[]}>("/api/audit-log?limit=100");setAudit(a.data);}
    }
   }catch(e){setError(e instanceof Error?e.message:"تعذر تحميل التقارير");}
   finally{setLoading(false);}
@@ -170,7 +166,6 @@ export default function ReportsPage(){
       <div className="table-wrap"><table><thead><tr><th>كود العامل</th><th>اسم العامل</th><th>إجمالي المكتسب</th><th>إجمالي المصروف / الخصومات</th><th>الرصيد الحالي</th><th>حركات الدفتر</th><th>اعتمادات الإنتاج</th></tr></thead><tbody>{earnings.map(x=><tr key={x.employee_id}><td>{x.employee_code}</td><td>{x.employee_name}</td><td className="money">{money(x.earned)}</td><td>{money(x.debited)}</td><td className="money">{money(x.balance)}</td><td>{x.ledger_entries}</td><td>{x.production_entries}</td></tr>)}{!earnings.length&&<tr><td colSpan={7}>{loading?"جاري التحميل…":"لا توجد بيانات."}</td></tr>}</tbody></table></div>
      </>}
     </section>
-    {canAudit&&<section className="card"><div className="card-header"><h2 className="card-title">آخر العمليات</h2></div><div className="table-wrap"><table><thead><tr><th>الوقت</th><th>المستخدم</th><th>الموظف</th><th>الوحدة</th><th>العملية</th><th>الكيان</th></tr></thead><tbody>{audit.map(x=><tr key={x.id}><td>{new Date(x.occurred_at).toLocaleString("ar-EG")}</td><td>{x.username||"—"}</td><td>{x.employee_name||"—"}</td><td>{x.module}</td><td>{x.action}</td><td>{x.entity_type}</td></tr>)}{!audit.length&&<tr><td colSpan={6}>لا توجد عمليات مسجلة.</td></tr>}</tbody></table></div></section>}
    </section>
   </main>
  </div>;
