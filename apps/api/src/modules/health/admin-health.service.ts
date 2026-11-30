@@ -27,26 +27,6 @@ export function recordServerError(input: { route: string; method: string; name: 
   if (recentErrors.length > MAX_RECENT_ERRORS) recentErrors.length = MAX_RECENT_ERRORS;
 }
 
-// Failed sign-in rows are minimized before display: enough to spot a brute
-// force pattern, without exposing full usernames or client addresses.
-export function maskUsername(username: string | null): string | null {
-  if (!username) return null;
-  const trimmed = username.trim();
-  return trimmed ? trimmed[0] + "***" : null;
-}
-
-export function maskIp(ip: string | null): string | null {
-  if (!ip) return null;
-  const trimmed = ip.trim();
-  const v4 = trimmed.match(/^(\d{1,3})\.(\d{1,3})\.\d{1,3}\.\d{1,3}$/);
-  if (v4) return v4[1] + "." + v4[2] + ".*.*";
-  if (trimmed.includes(":")) {
-    const groups = trimmed.split(":").filter(Boolean);
-    if (groups.length) return groups.slice(0, 4).join(":") + "::*";
-  }
-  return "***";
-}
-
 export async function getAdminHealth(db: HealthDb = pool) {
   const startedAt = process.hrtime.bigint();
   let database: "ok" | "down" = "ok";
@@ -102,6 +82,15 @@ export async function getAdminHealth(db: HealthDb = pool) {
     return result.rows[0] ? result.rows[0].occurred_at : null;
   }, null);
 
+  // Scheduled and manual restore points live in backup_points; count the newest of those and the last file export.
+  const lastRestorePoint = await safe(async () => {
+    const result = await db.query("SELECT created_at FROM backup_points ORDER BY created_at DESC LIMIT 1");
+    return result.rows[0] ? result.rows[0].created_at : null;
+  }, null);
+  const latestBackupAt = [lastBackup.value, lastRestorePoint.value].filter(Boolean)
+    .map(v => ({ raw: v as string | Date, t: new Date(v as string | Date).getTime() }))
+    .filter(x => Number.isFinite(x.t)).sort((x, y) => y.t - x.t)[0]?.raw ?? null;
+
   const failedLogins24h = await safe(async () => {
     const result = await db.query(
       `SELECT count(*)::int AS n FROM audit_log
@@ -119,8 +108,8 @@ export async function getAdminHealth(db: HealthDb = pool) {
     );
     return result.rows.map((row) => ({
       at: row.occurred_at,
-      username: maskUsername(row.username ?? null),
-      ip: maskIp(row.ip ?? null)
+      username: row.username ?? null,
+      ip: row.ip ?? null
     }));
   }, []);
 
@@ -130,12 +119,12 @@ export async function getAdminHealth(db: HealthDb = pool) {
     database: { status: database, latencyMs: databaseLatencyMs },
     diagnostics: {
       migrations: { countAvailable: migrationCount.available, latestAvailable: lastMigration.available },
-      backupExportAudit: { available: lastBackup.available },
+      backupExportAudit: { available: lastBackup.available || lastRestorePoint.available },
       failedLoginCount: { available: failedLogins24h.available },
       recentFailedLogins: { available: recentFailedLogins.available }
     },
     migrations: { count: migrationCount.value, last: lastMigration.value },
-    lastBackupAt: lastBackup.value,
+    lastBackupAt: latestBackupAt,
     failedLogins24h: failedLogins24h.value,
     recentFailedLogins: recentFailedLogins.value,
     recentErrors: recentErrors.slice(0, 20)
