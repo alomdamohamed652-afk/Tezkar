@@ -3,7 +3,7 @@
 import { FormEvent, useEffect, useMemo, useState, type CSSProperties } from "react";
 import { api } from "../../lib/api";
 import { Sidebar, usePermissions } from "../../components/sidebar";
-import { Code128Barcode } from "../../components/code128-barcode";
+import { Code128Barcode, code128ModuleMm } from "../../components/code128-barcode";
 import { SearchableSelect } from "../../components/searchable-select";
 import { formatQuantity } from "../../lib/format";
 import { useToast } from "../../components/toast-provider";
@@ -20,37 +20,31 @@ const statusLabels:Record<string,string>={CODED:"مُكوّدة",IN_STOCK:"با�
 function codingLabelTier(width:number,height:number):"L"|"M"|"S"{
  return width>=90||height>=90?"L":width>=65?"M":"S";
 }
+const SYSTEM_LOGO="/tezkar-logo-trim.png";
+function realText(v?:string|null){const t=(v||"").trim();return t&&t!=="عنوان الشركة"?t:""}
 function renderCodingLabel(unit:Unit,template:Template|undefined,width:number,height:number,qtyDecimals:number){
  const cfg=template?.config,tier=codingLabelTier(width,height);
- const complaints=(cfg?.complaintsPhone||"").trim();
- const complaintsNode=complaints?<> · شكاوى: <b dir="ltr">{complaints}</b></>:null;
+ const complaints=realText(cfg?.complaintsPhone),address=realText(cfg?.companyAddress),company=realText(cfg?.companyName)||"تذكار";
  const qty=formatQuantity(unit.quantity,qtyDecimals);
  const wgt=unit.weight==null?"—":formatQuantity(unit.weight,3);
  const packed=unit.packed_at?new Date(unit.packed_at):null;
  const packDate=packed?packed.toLocaleDateString("en-GB"):"—";
  const packTime=packed?packed.toLocaleTimeString("en-GB",{hour:"2-digit",minute:"2-digit"}):"";
  const codedDate=new Date(unit.coded_at).toLocaleDateString("en-GB");
- const barcode=<Code128Barcode value={unit.code} height={tier==="L"?44:tier==="M"?40:30}/>;
- if(tier==="L")return <>
-  <div className="cl-brand">{cfg?.logoUrl?<img src={cfg.logoUrl} alt="شعار الشركة"/>:<span className="cl-logo-ph"/>}<div className="cl-brand-name"><strong>{cfg?.companyName||"تذكار"}</strong><small>إدارة وتشغيل المصنع</small></div><span className="cl-chip">بطاقة تعريف الإنتاج</span></div>
-  <div className="cl-grid"><span>المنتج <b>{unit.product_name}</b></span><span>التشغيل <b>{unit.batch_code||"—"}</b></span><span>الكمية <b>{qty}</b></span><span>الوزن <b>{wgt}</b></span></div>
-  <div className="cl-code" dir="ltr">{unit.code}</div>
-  <div className="cl-bc">{barcode}<div className="cl-cap">{unit.code}</div></div>
-  <div className="cl-foot"><div className="cl-foot-row"><span>التقفيل: <b dir="ltr">{packDate} {packTime}</b></span><span>التكويد: <b dir="ltr">{codedDate}</b></span></div><div className="cl-foot-row"><span>{cfg?.companyAddress||"عنوان الشركة"}{complaintsNode}</span></div></div>
- </>;
- if(tier==="M")return <>
-  <div className="cm-top"><span className="cm-brand"><img className="cm-logo" src={cfg?.logoUrl||"/tezkar-logo.png"} alt="الشعار"/><span className="cm-company">{cfg?.companyName||"تذكار"}</span></span><span className="cm-chip">بطاقة إنتاج</span></div>
-  <div className="cm-data"><b>{unit.product_name}</b><span>تشغيل: {unit.batch_code||"—"}</span><span>كمية: {qty}</span><span>وزن: {wgt}</span></div>
-  <div className="cm-code" dir="ltr">{unit.code}</div>
-  <div className="cm-bc">{barcode}<div className="cm-cap">{unit.code}</div></div>
-  <div className="cm-foot">{cfg?.companyAddress||"عنوان الشركة"}{complaintsNode} · {packDate}</div>
- </>;
- return <>
-  <div className="cs-top"><span className="cs-brand"><img className="cs-logo" src={cfg?.logoUrl||"/tezkar-logo.png"} alt="الشعار"/><span>{cfg?.companyName||"تذكار"}</span></span><span>{unit.batch_code||"—"}</span></div>
-  <div className="cs-code" dir="ltr">{unit.code}</div>
-  <div className="cs-bc">{barcode}</div>
-  <div className="cs-foot"><span>{cfg?.companyAddress||"عنوان الشركة"}</span><span>{complaints?<b dir="ltr">{complaints}</b>:""} {packDate}</span></div>
- </>;
+ const pad=3;
+ const modMm=code128ModuleMm(unit.code,width-pad*2);
+ const barH=Math.max(8,Math.min(tier==="L"?20:tier==="M"?14:10,height*(tier==="L"?0.26:tier==="M"?0.24:0.17)));
+ const barcode=<Code128Barcode value={unit.code} moduleMm={modMm} heightMm={barH}/>;
+ const brand=<div className={"cd-brand cd-brand-"+tier}><img src={SYSTEM_LOGO} alt="تذكار"/><strong>{company}</strong>{tier!=="S"&&<span className="cd-chip">بطاقة إنتاج</span>}</div>;
+ const foot=[address,complaints?"شكاوى: "+complaints:""].filter(Boolean).join(" · ");
+ return <div className={"cd cd-"+tier}>
+  {brand}
+  <div className="cd-product">{unit.product_name}</div>
+  <div className="cd-bc">{barcode}<div className="cd-code" dir="ltr">{unit.code}</div></div>
+  {tier==="S"?<div className="cd-data"><span>{qty}</span><span>{wgt} كجم</span><span dir="ltr">{packDate}</span></div>
+  :<div className="cd-data"><span>تشغيل <b dir="ltr">{unit.batch_code||"—"}</b></span><span>كمية <b>{qty}</b></span><span>وزن <b>{wgt}</b></span>{tier==="L"&&<span>تقفيل <b dir="ltr">{packDate} {packTime}</b></span>}{tier==="L"&&<span>تكويد <b dir="ltr">{codedDate}</b></span>}</div>}
+  {foot&&tier!=="S"&&<div className="cd-foot">{foot}</div>}
+ </div>;
 }
 export default function CodingPage(){
  const {has,session}=usePermissions();
@@ -153,6 +147,7 @@ export default function CodingPage(){
     <div className="modal-actions"><button className="primary-button" onClick={()=>reprint(selected)}>طباعة البطاقة</button></div>
    </div></div>}
    {cancelTarget&&<div className="modal-backdrop" onClick={()=>setCancelTarget(null)}><div className="modal-card" onClick={e=>e.stopPropagation()}><div className="card-header"><h2 className="card-title">إلغاء التكويد</h2><button className="secondary-btn" onClick={()=>setCancelTarget(null)}>إغلاق</button></div><div className="stack-form"><div className="form-hint">الكود: {cancelTarget.code}</div><label>سبب الإلغاء<textarea value={cancelReason} onChange={e=>setCancelReason(e.target.value)} rows={4} required/></label><div className="form-actions"><button className="danger-button" onClick={async()=>{try{await api("/api/coding/units/"+cancelTarget.id+"/cancel",{method:"POST",body:JSON.stringify({reason:cancelReason.trim()})});setCancelTarget(null);setCancelReason("");await load();setSelected(null);toast.success("تم إلغاء التكويد")}catch(e){toast.error(e instanceof Error?e.message:"تعذر إلغاء التكويد")}}} disabled={!cancelReason.trim()}>تأكيد الإلغاء</button></div></div></div></div>}
+   {(printUnit||printingQueue)&&<style>{`@media print{@page{size:${printUnit?printWidth:(()=>{const u=printQueue[0];const t=templates.find(x=>x.id===u?.template_id);return t?.width_mm??80})()}mm ${printUnit?printHeight:(()=>{const u=printQueue[0];const t=templates.find(x=>x.id===u?.template_id);return t?.height_mm??50})()}mm;margin:0}}`}</style>}
    {printUnit&&<div className="coding-print-sheet" style={{"--print-width":printWidth+"mm","--print-height":printHeight+"mm"} as CSSProperties}><div className="coding-print-inner">
     {renderCodingLabel(printUnit,printTemplate,printWidth,printHeight,3)}
    </div></div>}

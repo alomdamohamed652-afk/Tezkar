@@ -2,7 +2,7 @@
 import { useEffect,useMemo,useRef,useState,type CSSProperties,type FormEvent } from "react";
 import { api } from "../../lib/api";
 import { Sidebar,usePermissions } from "../../components/sidebar";
-import { Code128Barcode } from "../../components/code128-barcode";
+import { Code128Barcode, code128ModuleMm } from "../../components/code128-barcode";
 import { SearchableSelect } from "../../components/searchable-select";
 
 type Item={id:string;code:string;name:string};
@@ -235,35 +235,22 @@ export default function ReverseCodingPage(){
  </main></div>
  <div className="reverse-print-area">{printRows.map((r,i)=>{const s=r.snapshot;const tier=labelSize.width>=90||labelSize.height>=90?"L":labelSize.width>=65?"M":"S";
   const complaints=(s.company?.complaintsPhone||"").trim();
-  const complaintsNode=complaints?<> · شكاوى: <b dir="ltr">{complaints}</b></>:null;
   const dateStr=s.createdAt?new Date(s.createdAt).toLocaleDateString("en-GB"):"";
   const weightLine=<><b>{s.weightMinKg??"—"} – {s.weightMaxKg??"—"}</b> كجم</>;
-  return <article className={"reverse-label rl-"+tier} key={r.id??i}>
-  {tier==="L"&&<>
-   <header className="rl-brand">{s.company?.logoUrl&&<img src={s.company.logoUrl} alt="" className="reverse-logo"/>}<div className="rl-brand-text"><strong>{s.company?.companyName||"TEZKAR"}</strong><small>{s.company?.address||""}</small><small>{complaints?<>شكاوى: <b dir="ltr">{complaints}</b></>:null}</small></div></header>
-   <div className="reverse-label-title">{s.productName||""}</div>
-   <div className="reverse-label-code" dir="ltr">{s.code}</div>
-   <div className="reverse-barcode"><Code128Barcode value={s.code} height={60}/></div><div className="rl-cap">{s.code}</div>
-   <div className="rl-rows"><span>الكمية <b>{number(s.quantity)} قطعة</b></span><span>الوزن {weightLine}</span><span>الطلبية <b dir="ltr">{s.orderCode||"—"}</b></span></div>
-   <footer>{s.company?.address||""}{complaintsNode} · TEZKAR · {dateStr}</footer>
-  </>}
-  {tier==="M"&&<>
-   <header>{s.company?.logoUrl&&<img src={s.company.logoUrl} alt="" className="reverse-logo"/>}<div><strong>{s.company?.companyName||"TEZKAR"}</strong><small>{s.company?.address||""}{complaintsNode}</small></div></header>
-   <div className="reverse-label-title">{s.productName||""}</div>
-   <div className="reverse-label-code" dir="ltr">{s.code}</div>
-   <div className="reverse-barcode"><Code128Barcode value={s.code} height={48}/></div><div className="rl-cap">{s.code}</div>
-   <div className="reverse-label-meta"><span>الكمية: <b>{number(s.quantity)} قطعة</b></span><span>الوزن: {weightLine}</span></div>
-   <footer>{s.company?.address||""}{complaintsNode} · {dateStr}</footer>
-  </>}
-  {tier==="S"&&<>
-   <header>{s.company?.logoUrl&&<img src={s.company.logoUrl} alt="" className="reverse-logo rl-logo-sm"/>}<div><strong>{s.company?.companyName||"TEZKAR"}</strong></div></header>
-   <div className="reverse-label-title">{s.productName||""}</div>
-   <div className="reverse-label-code" dir="ltr">{s.code}</div>
-   <div className="reverse-barcode"><Code128Barcode value={s.code} height={30}/></div>
-   <div className="reverse-label-meta"><span><b>{number(s.quantity)}</b> قطعة</span><span>{weightLine}</span></div>
-   <footer>{s.company?.address||""} · {complaints?<b dir="ltr">{complaints}</b>:""} · {dateStr}</footer>
-  </>}
- </article>})}</div>
+  const company=(s.company?.companyName||"").trim()||"تذكار";
+  const address=(s.company?.address||"").trim();
+  const pad=Math.max(2,labelSize.margin||2);
+  const modMm=code128ModuleMm(s.code,labelSize.width-pad*2);
+  const barH=Math.max(8,Math.min(tier==="L"?20:tier==="M"?14:10,labelSize.height*(tier==="L"?0.26:tier==="M"?0.24:0.17)));
+  const foot=[address,complaints?"شكاوى: "+complaints:""].filter(Boolean).join(" · ");
+  return <article className={"reverse-label rl-"+tier} key={r.id??i}><div className={"cd cd-"+tier}>
+   <div className={"cd-brand cd-brand-"+tier}><img src="/tezkar-logo-trim.png" alt="تذكار"/><strong>{company}</strong>{tier!=="S"&&<span className="cd-chip">{dateStr}</span>}</div>
+   <div className="cd-product">{s.productName||""}</div>
+   <div className="cd-bc"><Code128Barcode value={s.code} moduleMm={modMm} heightMm={barH}/><div className="cd-code" dir="ltr">{s.code}</div></div>
+   {tier==="S"?<div className="cd-data"><span><b>{number(s.quantity)}</b> قطعة</span><span>{weightLine}</span></div>
+   :<div className="cd-data"><span>الكمية <b>{number(s.quantity)} قطعة</b></span><span>الوزن {weightLine}</span>{tier==="L"&&<span>الطلبية <b dir="ltr">{s.orderCode||"—"}</b></span>}</div>}
+   {foot&&tier!=="S"&&<div className="cd-foot">{foot}</div>}
+  </div></article>})}</div>
  <style jsx global>{`
  .reverse-print-area{display:none}
  @media print{
@@ -272,34 +259,9 @@ export default function ReverseCodingPage(){
   body *{visibility:hidden!important}
   .reverse-print-area,.reverse-print-area *{visibility:visible!important}
   .reverse-print-area{display:block!important;position:absolute!important;top:0!important;left:0!important;width:${labelSize.width}mm;margin:0!important;padding:0!important}
-  .reverse-label{display:flex;flex-direction:column;justify-content:flex-start;width:${labelSize.width}mm;height:${labelSize.height}mm;min-height:${labelSize.height}mm;max-height:${labelSize.height}mm;margin:0;padding:${labelSize.margin}mm;overflow:hidden;border:0;box-sizing:border-box;page-break-after:always;break-after:page;page-break-inside:avoid;break-inside:avoid;color:#111;background:#fff;font-family:Arial,sans-serif}
+  .reverse-label{display:block;width:${labelSize.width}mm;height:${labelSize.height}mm;padding:${Math.max(2,labelSize.margin||2)}mm;overflow:hidden;border:0;box-sizing:border-box;page-break-after:always;break-after:page;page-break-inside:avoid;break-inside:avoid;color:#111;background:#fff;font-family:"Segoe UI","Noto Sans Arabic",Arial,sans-serif}
   .reverse-label:last-child{page-break-after:auto;break-after:auto}
-  .reverse-label header{display:flex;align-items:center;gap:1.5mm;border-bottom:.2mm solid #aaa;padding-bottom:1mm;min-height:7mm;overflow:hidden}
-  .reverse-label header div{display:grid;gap:.3mm;min-width:0}.reverse-label header strong{font-size:clamp(8px,2.8mm,12px)}.reverse-label header small{font-size:clamp(6px,1.7mm,8px);overflow-wrap:anywhere}
-  .reverse-logo{width:12mm;height:8mm;object-fit:contain;flex:0 0 auto}
-  .reverse-label-title{text-align:center;font-size:clamp(7px,2.2mm,10px);font-weight:bold;margin-top:1mm;overflow:hidden}
-  .reverse-label-code{text-align:center;font-family:Arial,sans-serif;font-weight:900;font-size:clamp(12px,4mm,18px);margin-top:.5mm;overflow-wrap:anywhere}
-  .reverse-barcode{height:${Math.max(7,Math.min(18,labelSize.height*.25))}mm;overflow:hidden;text-align:center}.reverse-barcode svg{height:100%!important;max-width:100%}
-  .reverse-label-meta{display:flex;justify-content:space-between;flex-wrap:wrap;font-size:clamp(6px,1.9mm,9px);margin-top:.6mm;gap:.8mm;overflow:hidden}
-  .rl-S header{min-height:4.5mm;gap:1mm;padding-bottom:.5mm}
-  .rl-S .reverse-logo,.rl-S .rl-logo-sm{width:7mm;height:5mm}
-  .rl-S .reverse-label-title{font-size:clamp(6px,1.9mm,9px);margin-top:.5mm}
-  .rl-S .reverse-label-code{font-size:clamp(10px,3.4mm,15px);margin-top:.3mm}
-  .rl-S .reverse-barcode{height:8.5mm!important;margin-top:.3mm}
-  .rl-S .reverse-label-meta{flex-direction:row;justify-content:space-between;gap:.6mm;margin-top:.5mm}
-  .rl-S footer{margin-top:auto;font-size:clamp(5px,1.4mm,7px);padding-top:.4mm}
-  .rl-L .rl-rows{margin-top:1.2mm;gap:.8mm}
-  .rl-L .reverse-barcode{margin-top:1mm}
-  .reverse-label footer{text-align:center;font-size:clamp(6px,1.6mm,8px);border-top:.2mm solid #aaa;margin-top:auto;padding-top:.6mm}
-  .rl-cap{text-align:center;direction:ltr;font-family:ui-monospace,Consolas,monospace;font-size:clamp(6px,1.9mm,9px);margin-top:.4mm}
-  .rl-rows{display:grid;gap:.6mm;font-size:clamp(7px,2.2mm,10px);margin-top:.8mm}
-  .rl-rows span{display:flex;justify-content:space-between;gap:1.5mm;border-bottom:1px dotted #ccc;padding-bottom:.4mm}
-  .reverse-label.rl-L .rl-brand{background:#f4f4f5;border-radius:1mm;padding:1.2mm 2mm}
-  .reverse-label.rl-L .reverse-barcode{width:72%;margin:0 auto}
-  .reverse-label.rl-M .reverse-barcode{width:85%;margin:0 auto}
-  .reverse-label.rl-M,.reverse-label.rl-S{justify-content:flex-start}
-  .reverse-label.rl-M footer,.reverse-label.rl-S footer{margin-top:auto}
-  .rl-logo-sm{width:7mm;height:5mm}
+  .reverse-label .cd{height:100%}
  }
  `}</style>
  </>;
