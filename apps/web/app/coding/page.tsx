@@ -1,6 +1,6 @@
 "use client";
 
-import { FormEvent, useEffect, useMemo, useState, type CSSProperties } from "react";
+import { FormEvent, useEffect, useMemo, useState, type CSSProperties, type ReactNode } from "react";
 import { api } from "../../lib/api";
 import { Sidebar, usePermissions } from "../../components/sidebar";
 import { Code128Barcode, code128ModuleMm } from "../../components/code128-barcode";
@@ -21,6 +21,7 @@ function codingLabelTier(width:number,height:number):"L"|"M"|"S"{
  return width>=90||height>=90?"L":width>=65?"M":"S";
 }
 const SYSTEM_LOGO="/tezkar-logo-trim.png";
+function companyTitle(n:string){const t=n.trim();return t.startsWith("شركة")?t:"شركة "+t}
 function realText(v?:string|null){const t=(v||"").trim();return t&&t!=="عنوان الشركة"?t:""}
 function renderCodingLabel(unit:Unit,template:Template|undefined,width:number,height:number,qtyDecimals:number){
  const cfg=template?.config,tier=codingLabelTier(width,height);
@@ -30,19 +31,17 @@ function renderCodingLabel(unit:Unit,template:Template|undefined,width:number,he
  const packed=unit.packed_at?new Date(unit.packed_at):null;
  const packDate=packed?packed.toLocaleDateString("en-GB"):"—";
  const packTime=packed?packed.toLocaleTimeString("en-GB",{hour:"2-digit",minute:"2-digit"}):"";
- const codedDate=new Date(unit.coded_at).toLocaleDateString("en-GB");
  const pad=3;
- const modMm=code128ModuleMm(unit.code,width-pad*2);
- const barH=Math.max(8,Math.min(tier==="L"?20:tier==="M"?14:10,height*(tier==="L"?0.26:tier==="M"?0.24:0.17)));
+ const modMm=code128ModuleMm(unit.code,width-pad*2-5);
+ const barH=Math.max(8,Math.min(tier==="L"?30:tier==="M"?14:10,height*(tier==="L"?0.26:tier==="M"?0.22:0.15)));
  const barcode=<Code128Barcode value={unit.code} moduleMm={modMm} heightMm={barH}/>;
- const brand=<div className={"cd-brand cd-brand-"+tier}><img src={SYSTEM_LOGO} alt="تذكار"/><strong>{company}</strong>{tier!=="S"&&<span className="cd-chip">بطاقة إنتاج</span>}</div>;
  const foot=[address,complaints?"شكاوى: "+complaints:""].filter(Boolean).join(" · ");
+ const cell=(label:string,value:ReactNode,ltr=false)=><span className="cd-cell"><i>{label}</i><b dir={ltr?"ltr":undefined}>{value}</b></span>;
  return <div className={"cd cd-"+tier}>
-  {brand}
+  <div className="cd-brand"><img src={SYSTEM_LOGO} alt="شركة تذكار"/><strong>{companyTitle(company)}</strong></div>
   <div className="cd-product">{unit.product_name}</div>
   <div className="cd-bc">{barcode}<div className="cd-code" dir="ltr">{unit.code}</div></div>
-  {tier==="S"?<div className="cd-data"><span>{qty}</span><span>{wgt} كجم</span><span dir="ltr">{packDate}</span></div>
-  :<div className="cd-data"><span>تشغيل <b dir="ltr">{unit.batch_code||"—"}</b></span><span>كمية <b>{qty}</b></span><span>وزن <b>{wgt}</b></span>{tier==="L"&&<span>تقفيل <b dir="ltr">{packDate} {packTime}</b></span>}{tier==="L"&&<span>تكويد <b dir="ltr">{codedDate}</b></span>}</div>}
+  <div className="cd-data">{tier!=="S"&&cell("التشغيل",unit.batch_code||"—",true)}{cell("الكمية",qty)}{cell("الوزن",wgt)}{cell("التاريخ",tier==="L"?packDate+" "+packTime:packDate,true)}</div>
   {foot&&tier!=="S"&&<div className="cd-foot">{foot}</div>}
  </div>;
 }

@@ -237,18 +237,19 @@ export default function ReverseCodingPage(){
   const complaints=(s.company?.complaintsPhone||"").trim();
   const dateStr=s.createdAt?new Date(s.createdAt).toLocaleDateString("en-GB"):"";
   const weightLine=<><b>{s.weightMinKg??"—"} – {s.weightMaxKg??"—"}</b> كجم</>;
-  const company=(s.company?.companyName||"").trim()||"تذكار";
+  const company0=(s.company?.companyName||"").trim()||"تذكار";const company=company0.startsWith("شركة")?company0:"شركة "+company0;
   const address=(s.company?.address||"").trim();
   const pad=Math.max(2,labelSize.margin||2);
-  const modMm=code128ModuleMm(s.code,labelSize.width-pad*2);
-  const barH=Math.max(8,Math.min(tier==="L"?20:tier==="M"?14:10,labelSize.height*(tier==="L"?0.26:tier==="M"?0.24:0.17)));
+  const modMm=code128ModuleMm(s.code,labelSize.width-pad*2-5);
+  const barH=Math.max(8,Math.min(tier==="L"?30:tier==="M"?14:10,labelSize.height*(tier==="L"?0.26:tier==="M"?0.22:0.15)));
   const foot=[address,complaints?"شكاوى: "+complaints:""].filter(Boolean).join(" · ");
+  const cell=(label:string,value:React.ReactNode,ltr=false)=><span className="cd-cell"><i>{label}</i><b dir={ltr?"ltr":undefined}>{value}</b></span>;
+  const wRange=(s.weightMinKg??"—")+" – "+(s.weightMaxKg??"—")+" كجم";
   return <article className={"reverse-label rl-"+tier} key={r.id??i}><div className={"cd cd-"+tier}>
-   <div className={"cd-brand cd-brand-"+tier}><img src="/tezkar-logo-trim.png" alt="تذكار"/><strong>{company}</strong>{tier!=="S"&&<span className="cd-chip">{dateStr}</span>}</div>
+   <div className="cd-brand"><img src="/tezkar-logo-trim.png" alt={company}/><strong>{company}</strong></div>
    <div className="cd-product">{s.productName||""}</div>
    <div className="cd-bc"><Code128Barcode value={s.code} moduleMm={modMm} heightMm={barH}/><div className="cd-code" dir="ltr">{s.code}</div></div>
-   {tier==="S"?<div className="cd-data"><span><b>{number(s.quantity)}</b> قطعة</span><span>{weightLine}</span></div>
-   :<div className="cd-data"><span>الكمية <b>{number(s.quantity)} قطعة</b></span><span>الوزن {weightLine}</span>{tier==="L"&&<span>الطلبية <b dir="ltr">{s.orderCode||"—"}</b></span>}</div>}
+   <div className="cd-data">{cell("الكمية",number(s.quantity)+" قطعة")}{cell("الوزن",wRange,true)}{tier==="L"&&cell("الطلبية",s.orderCode||"—",true)}{tier!=="S"&&cell("التاريخ",dateStr,true)}</div>
    {foot&&tier!=="S"&&<div className="cd-foot">{foot}</div>}
   </div></article>})}</div>
  <style jsx global>{`
