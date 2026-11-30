@@ -7,7 +7,7 @@ import {Sidebar,usePermissions} from "../../components/sidebar";
 import {formatMoney} from "../../lib/format";
 import {SettlementReceiptDialog,type SettlementReceipt} from "../payments/settlement-receipt";
 
-type Row={kind:string;kindLabel:string;id:string;code:string;employee:{id:string;code:string;name:string};at:string;amount:number;direction:"IN"|"OUT";method:string|null;methodLabel:string|null;cashAmount:number|null;advanceAmount:number|null;note:string|null;by:string|null};
+type Row={settlementId?:string|null;settlementCode?:string|null;kind:string;kindLabel:string;id:string;code:string;employee:{id:string;code:string;name:string};at:string;amount:number;direction:"IN"|"OUT";method:string|null;methodLabel:string|null;cashAmount:number|null;advanceAmount:number|null;note:string|null;by:string|null};
 type Emp={id:string;code:string;full_name:string};
 const KINDS:Record<string,string>={"":"كل الأنواع",PAYMENT:"دفعة للعامل",EARNINGS_SETTLEMENT:"تسوية مستحقات",ADMIN_SETTLEMENT:"تسوية إدارية"};
 const when=(s:string)=>new Date(s).toLocaleString("ar-EG",{dateStyle:"medium",timeStyle:"short"});
@@ -30,7 +30,7 @@ export default function SettlementsLedgerPage(){
  const openRow=async(r:Row)=>{
   if(r.kind==="PAYMENT"&&canPay){
    try{const x=await api<{data:SettlementReceipt}>("/api/worker-payments/"+encodeURIComponent(r.id)+"/settlement-receipt");setReceipt({data:x.data,methodLabel:r.methodLabel??""});return}
-   catch(e){setError(e instanceof Error?e.message:"تعذر تحميل الفاتورة")}
+   catch(e){setError(e instanceof Error?e.message:"تعذر تحميل الفاتورة");return}
   }
   setReport(r);
  };
@@ -52,7 +52,7 @@ export default function SettlementsLedgerPage(){
 
  return <div className="app-shell"><Sidebar active="/settlements-ledger"/><main className="main">
   <style>{`@media print{.app-shell>aside,.sidebar,.topbar,.no-print{display:none!important}.print-only{display:block!important}.app-shell{display:block!important}body{background:#fff!important}}.print-only{display:none}`}</style>
-  <header className="topbar no-print"><div><h1 className="page-title">دفتر التسويات</h1><p className="page-subtitle">كل دفعات العمال وتسويات المستحقات والتسويات الإدارية في مكان واحد. للقراءة فقط، ولا يمكن حذف أي سطر منه.</p></div></header>
+  <header className="topbar no-print"><div><h1 className="page-title">دفتر التسويات</h1><p className="page-subtitle">كل دفعات العمال وتسويات المستحقات والتسويات الإدارية في مكان واحد. الدفعة والتسوية المرتبطة بها تظهران في صف واحد. للقراءة فقط، ولا يمكن حذف أي سطر منه.</p></div></header>
   <section className="content">
    {error&&<div className="alert error no-print">{error}</div>}
    <section className="card no-print"><div className="form-grid" style={{padding:16}}>
@@ -64,9 +64,9 @@ export default function SettlementsLedgerPage(){
    <section className="card no-print"><div className="card-header"><div><h2 className="card-title">السجل</h2><div className="form-hint">{loading?"جارٍ التحميل…":"عرض "+rows.length+" من "+total+" سطر، الأحدث أولًا."}</div></div></div>
     <div className="table-wrap"><table><thead><tr><th>التاريخ</th><th>الكود</th><th>العامل</th><th>النوع</th><th>الإجمالي</th><th>نقدي/تحويل</th><th>خصم سلفة</th><th>الطريقة</th><th>بواسطة</th><th></th></tr></thead><tbody>
      {rows.length===0&&!loading&&<tr><td colSpan={10}><div className="empty-state">لا توجد سجلات بهذه التصفية.</div></td></tr>}
-     {rows.map(r=><tr key={r.kind+r.id}><td>{when(r.at)}</td><td style={{fontFamily:"monospace"}}>{r.code}</td><td><strong>{r.employee.name}</strong><div className="form-hint">{r.employee.code}</div></td><td>{r.kindLabel}</td>
+     {rows.map(r=><tr key={r.kind+r.id}><td>{when(r.at)}</td><td style={{fontFamily:"monospace"}}>{r.code}{r.kind==="PAYMENT"&&r.settlementCode&&<div className="form-hint" style={{fontFamily:"monospace"}}>{r.settlementCode}</div>}</td><td><strong>{r.employee.name}</strong><div className="form-hint">{r.employee.code}</div></td><td>{r.kindLabel}</td>
       <td style={{fontWeight:700,color:r.direction==="IN"?"#067647":undefined}}>{r.direction==="IN"?"+":""}{formatMoney(r.amount)}</td><td>{r.cashAmount===null?"—":formatMoney(r.cashAmount)}</td><td>{r.advanceAmount===null?"—":formatMoney(r.advanceAmount)}</td><td>{r.methodLabel??"—"}</td><td>{r.by??"—"}</td>
-      <td><button type="button" className="secondary-btn" onClick={()=>void openRow(r)}>{r.kind==="PAYMENT"&&canPay?"كشف التسوية والفاتورة":"تقرير للطباعة"}</button></td></tr>)}
+      <td><div style={{display:"flex",gap:8,flexWrap:"nowrap"}}><button type="button" className="secondary-btn" style={{whiteSpace:"nowrap"}} onClick={()=>setReport(r)}>تقرير للطباعة</button>{r.kind==="PAYMENT"&&canPay&&<button type="button" className="secondary-btn" style={{whiteSpace:"nowrap"}} onClick={()=>void openRow(r)}>كشف التسوية والفاتورة</button>}</div></td></tr>)}
     </tbody></table></div>
    </section>
   </section>
@@ -77,6 +77,7 @@ export default function SettlementsLedgerPage(){
     <h2 className="card-title" style={{textAlign:"center"}}>تقرير تسوية: {report.kindLabel}</h2>
     <table style={{width:"100%"}}><tbody>
      <tr><th style={{textAlign:"right"}}>الكود</th><td style={{fontFamily:"monospace"}}>{report.code}</td></tr>
+     {report.kind==="PAYMENT"&&report.settlementCode&&<tr><th style={{textAlign:"right"}}>مرجع التسوية</th><td style={{fontFamily:"monospace"}}>{report.settlementCode}</td></tr>}
      <tr><th style={{textAlign:"right"}}>التاريخ</th><td>{when(report.at)}</td></tr>
      <tr><th style={{textAlign:"right"}}>العامل</th><td>{report.employee.name} ({report.employee.code})</td></tr>
      <tr><th style={{textAlign:"right"}}>الإجمالي</th><td>{report.direction==="IN"?"+":""}{formatMoney(report.amount)} ج.م</td></tr>
