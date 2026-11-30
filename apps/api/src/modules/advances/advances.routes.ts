@@ -50,7 +50,6 @@ async function assertRepaymentFitsPerson(client:import("pg").PoolClient,employee
   if(method==="CUSTOM")return;
   const r=await client.query("SELECT EXISTS(SELECT 1 FROM employee_salary_profiles WHERE employee_id=$1 AND effective_from<=CURRENT_DATE AND (effective_to IS NULL OR effective_to>=CURRENT_DATE)) AS by_salary",[employeeId]);
   const bySalary=Boolean(r.rows[0]?.by_salary);
-  if(bySalary&&method==="PRODUCTION_PERCENTAGE")throw new AppError("REPAYMENT_METHOD_MISMATCH","هذا موظف بمرتب: يتم السداد من الراتب (قسط ثابت أو نسبة) وليس من الإنتاج",422);
   // A salary-based method for someone without a salary profile is still refused at payout (SALARY_PROFILE_REQUIRED).
 }
 

@@ -101,6 +101,17 @@ test("Advance repayment from dues: request, approve non-cash settlement oldest-f
     assert.equal((await q("SELECT repayment_status FROM advance_requests WHERE id=$1", [adv]))[0].repayment_status, "SETTLED");
     assert.equal(await ledgerNet(), netBefore);
     assert.equal((await q("SELECT COUNT(*)::int AS n FROM audit_log WHERE entity_type='advance_dues_repayment_request'"))[0].n >= 6, true);
+    // direct deduction by management from the advance details (no request needed)
+    const adv2 = (await q("INSERT INTO advance_requests(employee_id,amount,reason,requested_by,status,paid_by,paid_at,repayment_status) VALUES($1,100,'adr direct',$2,'PAID',$2,now(),'OPEN') RETURNING id", [w.eid, m.uid]))[0].id as string;
+    assert.equal((await call("POST", `/api/advances/${adv2}/repay-from-dues`, worker, { amount: 10 })).statusCode, 403, "worker cannot deduct directly");
+    const info = JSON.parse((await call("GET", `/api/advances/dues-info/${w.eid}`, mgr)).body).data;
+    assert.equal(info.availableDues, 30); assert.equal(info.advances.length, 1);
+    assert.equal((await call("POST", `/api/advances/${adv2}/repay-from-dues`, mgr, { amount: 31 })).statusCode, 409, "above available dues");
+    const dr = await call("POST", `/api/advances/${adv2}/repay-from-dues`, mgr, { amount: 30 });
+    assert.equal(dr.statusCode, 200, dr.body); assert.equal(JSON.parse(dr.body).data.remaining, 70);
+    assert.equal(await ledgerNet(), netBefore, "direct deduction nets to zero in the ledger");
+    assert.equal((await q("SELECT COUNT(*)::int AS n FROM cash_custody_transactions"))[0].n, 0, "direct deduction moves no custody");
+    assert.equal((await q("SELECT repayment_status FROM advance_requests WHERE id=$1", [adv2]))[0].repayment_status, "OPEN");
     const list = JSON.parse((await call("GET", "/api/advances/dues-repayment/requests?status=APPROVED", mgr)).body).data;
     assert.equal(list.length, 2);
     void w2;
