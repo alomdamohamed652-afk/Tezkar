@@ -15,15 +15,24 @@ async function audit(client:any,request:any,action:string,type:string,id:string|
 }
 export async function reverseCodingRoutes(app:FastifyInstance){
  app.get("/api/reverse-coding/bootstrap",{preHandler:[authenticateRequest,requirePermission("reverse_coding.view")]},async request=>{
-  const [products,orders,employees,users,settings,labelSettings]=await Promise.all([
+  const [products,orders,employees,users,settings,labelSettings,warehouseRows,warehouseStock,orderProducts]=await Promise.all([
    pool.query("SELECT id,code,name FROM products WHERE is_active=TRUE ORDER BY name"),
    pool.query("SELECT id,code,order_name FROM production_orders ORDER BY created_at DESC LIMIT 500"),
    pool.query("SELECT id,code,full_name AS name FROM employees WHERE is_active=TRUE ORDER BY full_name"),
    pool.query("SELECT u.id,u.username,COALESCE(e.full_name,u.username) AS name FROM users u LEFT JOIN employees e ON e.id=u.employee_id WHERE u.is_active=TRUE ORDER BY name"),
    pool.query("SELECT setting_value FROM reverse_code_settings WHERE setting_key='company'"),
-   pool.query("SELECT setting_value FROM reverse_code_settings WHERE setting_key='label_layout'")
+   pool.query("SELECT setting_value FROM reverse_code_settings WHERE setting_key='label_layout'"),
+   pool.query("SELECT id,code,name,warehouse_type FROM warehouses WHERE is_active=TRUE ORDER BY name"),
+   pool.query("SELECT warehouse_id,array_agg(DISTINCT product_id) AS product_ids FROM stock_balances WHERE quantity>0 GROUP BY warehouse_id"),
+   pool.query("SELECT order_id,array_agg(DISTINCT product_id) AS product_ids FROM (SELECT order_id,product_id FROM production_order_lines UNION SELECT order_id,output_product_id FROM order_stages WHERE output_product_id IS NOT NULL) x GROUP BY order_id")
   ]);
-  return {data:{products:products.rows,orders:orders.rows,employees:employees.rows,users:users.rows,currentUserId:request.user!.userId,company:settings.rows[0]?.setting_value??{},labelSettings:labelSettings.rows[0]?.setting_value??{width:80,height:50,margin:2}}};
+  const idsBy=(rows:{[k:string]:unknown}[],key:string)=>new Map(rows.map(r=>[String(r[key]),(r.product_ids as string[])??[]]));
+  const stockByWarehouse=idsBy(warehouseStock.rows,"warehouse_id"),productsByOrder=idsBy(orderProducts.rows,"order_id");
+  const sources={
+   warehouses:warehouseRows.rows.map(w=>({id:w.id,code:w.code,name:w.name,type:w.warehouse_type,productIds:stockByWarehouse.get(String(w.id))??[]})),
+   orders:orders.rows.map(o=>({id:o.id,code:o.code,name:o.order_name,productIds:productsByOrder.get(String(o.id))??[]}))
+  };
+  return {data:{products:products.rows,orders:orders.rows,sources,employees:employees.rows,users:users.rows,currentUserId:request.user!.userId,company:settings.rows[0]?.setting_value??{},labelSettings:labelSettings.rows[0]?.setting_value??{width:80,height:50,margin:2}}};
  });
  app.put("/api/reverse-coding/company-settings",{preHandler:[authenticateRequest,requirePermission("reverse_coding.manage")]},async request=>{
   const p=z.object({companyName:z.string().trim().min(2).max(160),address:z.string().trim().max(300).nullable().optional(),phone:z.string().trim().max(60).nullable().optional(),logoUrl:z.string().trim().max(1000).nullable().optional(),complaintsPhone:z.string().trim().max(60).nullable().optional()}).safeParse(request.body);
