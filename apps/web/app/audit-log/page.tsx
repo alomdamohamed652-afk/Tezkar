@@ -14,7 +14,7 @@ function DateField({label,value,onChange}:{label:string;value:string;onChange:(v
  const text=value?new Date(value+"T00:00:00").toLocaleDateString("ar-EG",{day:"numeric",month:"long",year:"numeric"}):"اختر التاريخ";
  return <div style={fld}>{label}<span style={{position:"relative",display:"flex",alignItems:"center",justifyContent:"space-between",gap:8,minHeight:40,padding:"0 12px",border:"1px solid #d0d5dd",borderRadius:10,background:"#fff",color:value?"#101828":"#98a2b3"}}>
   <span>{text}</span>{value?<button type="button" aria-label="مسح التاريخ" onClick={()=>onChange("")} style={{position:"relative",zIndex:2,border:0,background:"transparent",cursor:"pointer",color:"#667085"}}>✕</button>:<span aria-hidden>▾</span>}
-  <input type="date" value={value} onChange={e=>onChange(e.target.value)} aria-label={label} onClick={e=>{try{e.currentTarget.showPicker()}catch{}}} style={{position:"absolute",inset:0,opacity:0,cursor:"pointer",width:"100%"}}/>
+  <input type="date" value={value} onChange={e=>onChange(e.target.value)} aria-label={label} onClick={e=>{try{e.currentTarget.showPicker()}catch{/* picker unsupported: native control still works */}}} style={{position:"absolute",inset:0,opacity:0,cursor:"pointer",width:"100%"}}/>
  </span></div>;
 }
 const sel:React.CSSProperties={minHeight:40,padding:"0 10px",border:"1px solid #d0d5dd",borderRadius:10,background:"#fff",fontSize:14};
