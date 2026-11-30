@@ -223,11 +223,11 @@ export default function ProductionPage(){
  const pendingCount=useMemo(()=>entries.filter(x=>x.status==="PENDING").length,[entries]);
  const BULK_APPROVE_LIMIT=200;
  const bulkApprovable=useMemo(()=>visibleRecordEntries.filter(x=>x.status==="PENDING"),[visibleRecordEntries]);
- const [bulkOpen,setBulkOpen]=useState(false),[bulkRunning,setBulkRunning]=useState(false),[bulkDone,setBulkDone]=useState(0),[bulkResult,setBulkResult]=useState<{ok:number;failed:{code:string;reason:string}[]}|null>(null);
+ const [bulkOpen,setBulkOpen]=useState(false),[bulkRunning,setBulkRunning]=useState(false),[bulkDone,setBulkDone]=useState(0),[bulkTotal,setBulkTotal]=useState(0),[bulkResult,setBulkResult]=useState<{ok:number;failed:{code:string;reason:string}[]}|null>(null);
  async function runBulkApprove(){
   if(bulkRunning)return;
   const batch=bulkApprovable.slice(0,BULK_APPROVE_LIMIT);
-  setBulkRunning(true);setBulkDone(0);setBulkResult(null);
+  setBulkRunning(true);setBulkDone(0);setBulkTotal(batch.length);setBulkResult(null);
   let ok=0;const failed:{code:string;reason:string}[]=[];
   for(const x of batch){
    try{await api("/api/production/"+x.id+"/approve",{method:"POST"});ok++}
@@ -396,10 +396,10 @@ export default function ProductionPage(){
   {bulkOpen&&<div className="modal-backdrop" onClick={()=>{if(!bulkRunning)setBulkOpen(false)}}><div className="modal-card" role="dialog" aria-modal="true" onClick={e=>e.stopPropagation()} style={{maxWidth:560}}>
    <div className="card-header"><h2 className="card-title">اعتماد سجلات الإنتاج المعلقة</h2></div>
    {!bulkResult?<>
-    <p>هيتم اعتماد <strong>{formatInteger(Math.min(bulkApprovable.length,BULK_APPROVE_LIMIT))}</strong> سجل معلّق من السجلات الظاهرة حاليًا بعد الفلاتر.</p>
+    <p>هيتم اعتماد <strong>{formatInteger(bulkRunning?bulkTotal:Math.min(bulkApprovable.length,BULK_APPROVE_LIMIT))}</strong> سجل معلّق من السجلات الظاهرة حاليًا بعد الفلاتر.</p>
     {bulkApprovable.length>BULK_APPROVE_LIMIT&&<p className="form-hint">الحد الأقصى {BULK_APPROVE_LIMIT} سجل في المرة. كرر العملية للباقي.</p>}
     <p className="form-hint">كل سجل بيتعتمد لوحده بنفس شروط الاعتماد العادي. السجلات اللي مينفعش تتعتمد (مثلًا سجلتها بنفسك أو الفترة مقفولة) بتتخطى ويظهر السبب. الاعتماد مفيهوش تراجع بسيط.</p>
-    {bulkRunning&&<p>جارٍ الاعتماد... {formatInteger(bulkDone)} من {formatInteger(Math.min(bulkApprovable.length+bulkDone,BULK_APPROVE_LIMIT))}</p>}
+    {bulkRunning&&<p>جارٍ الاعتماد... {formatInteger(bulkDone)} من {formatInteger(bulkTotal)}</p>}
     <div className="modal-actions"><button type="button" className="primary-button" disabled={bulkRunning} onClick={()=>void runBulkApprove()}>{bulkRunning?"جارٍ الاعتماد...":"تأكيد الاعتماد"}</button><button type="button" className="secondary-btn" disabled={bulkRunning} onClick={()=>setBulkOpen(false)}>إلغاء</button></div>
    </>:<>
     <p>تم اعتماد <strong>{formatInteger(bulkResult.ok)}</strong> سجل{bulkResult.failed.length>0?<>، وتم تخطي <strong>{formatInteger(bulkResult.failed.length)}</strong>:</>:"."}</p>
