@@ -20,7 +20,7 @@ test("Backup system routes: PIN + typed confirmation, snapshot, compare, lock af
   await admin.query(`CREATE DATABASE ${mainName}`); await admin.query(`CREATE DATABASE ${bkName}`);
   await admin.end();
   const mainUrl = new URL(adminUrl); mainUrl.pathname = "/" + mainName;
-  const bkUrl = new URL(adminUrl); bkUrl.hostname = "localhost"; bkUrl.pathname = "/" + bkName; // different host label than main
+  const bkUrl = new URL(adminUrl); bkUrl.hostname = ["localhost", "::1"].includes(u.hostname) ? "127.0.0.1" : "localhost"; bkUrl.pathname = "/" + bkName; // different host label than main (CI uses localhost for the main URL)
   let apiPool: typeof import("../src/db/pool.js").pool | undefined;
   let app: import("fastify").FastifyInstance | undefined;
   try {

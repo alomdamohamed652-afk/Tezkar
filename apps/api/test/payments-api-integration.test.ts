@@ -158,6 +158,12 @@ test("approving a worker payout atomically marks it paid and debits the availabl
       }
 
       async function closePeriodWithApproval(periodId:string){
+        // The close check requires a stock count inside the period for any warehouse that holds stock.
+        await apiPool.query(
+          `INSERT INTO stock_counts(warehouse_id,count_date,created_by)
+           SELECT w.id,p.period_start,$2 FROM warehouses w CROSS JOIN accounting_periods p
+            WHERE p.id=$1 AND w.is_active=TRUE AND EXISTS(SELECT 1 FROM stock_balances sb WHERE sb.warehouse_id=w.id AND sb.quantity>0)`,
+          [periodId,manager.id]);
         const submitted=await app.inject({method:"POST",url:"/api/accounting/periods/"+periodId+"/submit-review",headers:{cookie:accountantCookie},payload:{}});
         assert.equal(submitted.statusCode,200,submitted.body);
         const reviewed=await app.inject({method:"POST",url:"/api/accounting/periods/"+periodId+"/approve-review",headers:{cookie:accountantCookie},payload:{}});
