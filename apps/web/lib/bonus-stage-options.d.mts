@@ -1,0 +1,1 @@
+export function stagesForBonusOrder(stages:Array<{id:string;name:string}>,orderStages:Array<{order_id:string;stage_id:string;stage_name:string;sequence_no:number;output_product_name?:string|null}>,orderId:string):Array<{value:string;label:string;meta?:string}>;
