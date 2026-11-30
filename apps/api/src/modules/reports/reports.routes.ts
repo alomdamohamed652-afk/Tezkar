@@ -314,10 +314,39 @@ export async function reportsRoutes(app: FastifyInstance) {
   });
 
   app.get("/api/audit-log", { preHandler: [authenticateRequest, requirePermission("audit.view")] }, async request => {
-    const q = z.object({ limit:z.coerce.number().int().min(1).max(300).default(100) }).safeParse(request.query);
-    if (!q.success) throw new AppError("INVALID_LIMIT", "عدد السجلات غير صحيح", 422);
-    const r = await pool.query(`SELECT a.id,a.occurred_at,a.action,a.module,a.entity_type,a.entity_id,a.metadata,u.username,e.full_name AS employee_name,a.ip_address FROM audit_log a LEFT JOIN users u ON u.id=a.actor_user_id LEFT JOIN employees e ON e.id=a.actor_employee_id ORDER BY a.occurred_at DESC LIMIT $1`, [q.data.limit]);
-    return { data:r.rows };
+    const q = z.object({
+      limit:z.coerce.number().int().min(1).max(300).default(100),
+      offset:z.coerce.number().int().min(0).max(1000000).default(0),
+      module:z.string().trim().max(80).optional(),
+      userId:z.string().uuid().optional(),
+      from:z.string().date().optional(),
+      to:z.string().date().optional(),
+      technical:z.enum(["0","1"]).default("0")
+    }).safeParse(request.query);
+    if (!q.success) throw new AppError("INVALID_FILTER", "فلاتر السجل غير صحيحة", 422);
+    const params:unknown[]=[]; const where:string[]=[];
+    const add=(sql:string,v:unknown)=>{params.push(v);where.push(sql.replace("?","$"+params.length));};
+    if(q.data.technical==="0")where.push("a.entity_type<>'api_request'");
+    if(q.data.module)add("a.module=?",q.data.module);
+    if(q.data.userId)add("a.actor_user_id=?",q.data.userId);
+    if(q.data.from)add("a.occurred_at>=(?::date)::timestamptz",q.data.from);
+    if(q.data.to)add("a.occurred_at<((?::date)+1)::timestamptz",q.data.to);
+    const whereSql=where.length?"WHERE "+where.join(" AND "):"";
+    // Only short scalar fields that describe the action are exposed, never whole before/after documents.
+    const details=`(SELECT COALESCE(jsonb_object_agg(k,v),'{}'::jsonb) FROM (
+        SELECT kv.key AS k,kv.value AS v FROM jsonb_each(COALESCE(a.after_data,a.before_data,'{}'::jsonb)||COALESCE(a.metadata,'{}'::jsonb)) kv
+         WHERE kv.key IN ('code','name','full_name','order_name','amount','status','period_month','reason','employee_id','decision','repayment_method','quantity','movement_type','username','statusCode','failed')
+           AND jsonb_typeof(kv.value) IN ('string','number','boolean') AND length(kv.value::text)<=120) t)`;
+    const [r,c]=await Promise.all([
+      pool.query(`SELECT a.id,a.occurred_at,a.action,a.module,a.entity_type,a.entity_id,${details} AS details,u.username,e.full_name AS employee_name,a.ip_address,
+          (SELECT se.full_name FROM employees se WHERE a.after_data->>'employee_id' ~ '^[0-9a-f-]{36}$' AND se.id=(a.after_data->>'employee_id')::uuid) AS subject_employee_name
+        FROM audit_log a LEFT JOIN users u ON u.id=a.actor_user_id LEFT JOIN employees e ON e.id=a.actor_employee_id
+        ${whereSql} ORDER BY a.occurred_at DESC, a.id DESC LIMIT $${params.length+1} OFFSET $${params.length+2}`,[...params,q.data.limit,q.data.offset]),
+      pool.query(`SELECT COUNT(*)::int AS total FROM audit_log a ${whereSql}`,params)
+    ]);
+    const users=await pool.query("SELECT DISTINCT u.id,u.username FROM audit_log a JOIN users u ON u.id=a.actor_user_id ORDER BY u.username LIMIT 200");
+    const modules=await pool.query("SELECT DISTINCT module FROM audit_log ORDER BY module");
+    return { data:r.rows, pagination:{total:c.rows[0].total,limit:q.data.limit,offset:q.data.offset}, filters:{users:users.rows,modules:modules.rows.map(x=>x.module)} };
   });
 
 }
