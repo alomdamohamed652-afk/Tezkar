@@ -43,11 +43,30 @@ test("Settlements ledger: unions payments and earnings settlements, filters, per
     await db.query("INSERT INTO worker_payments(employee_id,amount,gross_amount,advance_repayment_amount,method,paid_by,paid_at) VALUES($1,150,150,0,'CASH',$2,'2026-11-10T10:00:00Z')", [w1.eid, mgr.uid]);
     await db.query("INSERT INTO worker_payments(employee_id,amount,gross_amount,advance_repayment_amount,method,paid_by,paid_at) VALUES($1,60,70,10,'INSTAPAY',$2,'2026-11-12T10:00:00Z')", [w2.eid, mgr.uid]);
     await db.query("INSERT INTO employee_earnings_settlements(employee_id,gross_amount,cash_paid_amount,advance_repayment_amount,created_by,created_at) VALUES($1,100,80,20,$2,'2026-11-11T10:00:00Z')", [w1.eid, mgr.uid]);
+    // A payment and its linked settlement are one event, even with different timestamps.
+    const linkedPayment = (await db.query("SELECT id FROM worker_payments WHERE employee_id=$1", [w2.eid])).rows[0].id;
+    const linkedSettlement = (await db.query("INSERT INTO employee_earnings_settlements(employee_id,gross_amount,cash_paid_amount,advance_repayment_amount,created_by,created_at,worker_payment_id) VALUES($1,70,60,10,$2,'2026-11-13T10:00:00Z',$3) RETURNING id", [w2.eid, mgr.uid, linkedPayment])).rows[0].id;
+    // An unlinked settlement with the exact same employee, date and amounts stays independent.
+    const independent = (await db.query("INSERT INTO employee_earnings_settlements(employee_id,gross_amount,cash_paid_amount,advance_repayment_amount,created_by,created_at) VALUES($1,70,60,10,$2,'2026-11-12T10:00:00Z') RETURNING id", [w2.eid, mgr.uid])).rows[0].id;
     const get = (url: string, who: { cookie: string }) => app!.inject({ method: "GET", url, headers: { cookie: who.cookie } });
     let r = await get("/api/settlements-ledger", mgr);
     assert.equal(r.statusCode, 200, r.body);
     let b = JSON.parse(r.body);
-    assert.equal(b.total, 3); assert.equal(b.data[0].kind, "PAYMENT"); assert.equal(b.data[0].amount, 70, "newest first");
+    assert.equal(b.total, 4);
+    assert.equal(b.data.filter((x: { id: string }) => x.id === linkedPayment).length, 1);
+    assert.ok(!b.data.some((x: { id: string }) => x.id === linkedSettlement), "linked settlement is not a second row");
+    assert.ok(b.data.some((x: { id: string }) => x.id === independent), "never dedupe by amount/date");
+    const merged = b.data.find((x: { id: string }) => x.id === linkedPayment);
+    assert.equal(merged.settlementId, linkedSettlement);
+    assert.match(merged.settlementCode, /^SET-[A-F0-9]{8}$/);
+    assert.equal(merged.methodLabel, "إنستاباي");
+    const page = JSON.parse((await get("/api/settlements-ledger?limit=1&offset=1", mgr)).body);
+    assert.equal(page.total, 4, "count after dedup, before pagination");
+    assert.equal(page.data.length, 1);
+    const earnings = JSON.parse((await get("/api/settlements-ledger?kind=EARNINGS_SETTLEMENT", mgr)).body);
+    assert.equal(earnings.total, 2, "kind filter includes only standalone earnings settlements");
+    const linkedOnlyDate = JSON.parse((await get("/api/settlements-ledger?from=2026-11-13&to=2026-11-13", mgr)).body);
+    assert.equal(linkedOnlyDate.total, 0, "linked settlement cannot reappear under its own date");
     r = await get("/api/settlements-ledger?employeeId=" + w1.eid, mgr); b = JSON.parse(r.body);
     assert.equal(b.total, 2);
     const es = b.data.find((x: { kind: string }) => x.kind === "EARNINGS_SETTLEMENT");
@@ -60,6 +79,7 @@ test("Settlements ledger: unions payments and earnings settlements, filters, per
     assert.equal(rcp.amount, 60); assert.equal(rcp.grossAmount, 70); assert.equal(rcp.advanceAmount, 10);
     assert.equal((await get("/api/settlements-ledger", w1)).statusCode, 403, "worker cannot read the ledger");
     assert.equal((await db.query("SELECT count(*)::int n FROM worker_payments")).rows[0].n, 2, "read-only");
+    assert.equal((await db.query("SELECT count(*)::int n FROM employee_earnings_settlements")).rows[0].n, 3, "no underlying records deleted");
   } finally {
     if (app) await app.close().catch(() => undefined);
     if (apiPool) await apiPool.end().catch(() => undefined);
