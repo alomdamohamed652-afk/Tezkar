@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import type { FastifyInstance } from "fastify";
 import { createHash } from "node:crypto";
 import { z } from "zod";
@@ -129,9 +130,9 @@ export async function attendanceRoutes(app:FastifyInstance){
  });
  app.delete("/api/attendance/imported-data",{preHandler:[authenticateRequest,requirePermission("attendance.manage")]},async request=>{
   const result=await withTransaction(async client=>{
-   const counts=(await client.query("SELECT (SELECT count(*)::int FROM attendance_punches) punches,(SELECT count(*)::int FROM attendance_import_batches) batches")).rows[0] as {punches:number;batches:number};
+   const counts=(await client.query("SELECT (SELECT count(*)::int FROM attendance_punches WHERE batch_id IS NOT NULL) punches,(SELECT count(*)::int FROM attendance_import_batches) batches")).rows[0] as {punches:number;batches:number};
    // Keep schedule/device mappings and the audit trail; remove only imported punches and their batch history.
-   await client.query("DELETE FROM attendance_punches");
+   await client.query("DELETE FROM attendance_punches WHERE batch_id IS NOT NULL");
    await client.query("DELETE FROM attendance_import_batches");
    await writeAudit(client,{actorUserId:request.user!.userId,actorEmployeeId:request.user!.employeeId,action:"clear_imported_data",module:"attendance",entityType:"attendance_import_batch",metadata:{deletedPunches:counts.punches,deletedBatches:counts.batches,scope:"attendance imports only"},ipAddress:request.ip,userAgent:request.headers["user-agent"]??null});
    return counts;
@@ -183,6 +184,31 @@ export async function attendanceRoutes(app:FastifyInstance){
    return updated.rows[0];
   });
   return {data:result};
+ });
+
+ app.post("/api/attendance/punches/manual",{preHandler:[authenticateRequest,requirePermission("attendance.review")]},async request=>{
+  const parsed=z.object({
+   employeeId:z.string().uuid(),
+   status:z.enum(["IN","OUT","OVERTIME_IN","OVERTIME_OUT"]),
+   punchAt:z.string().datetime({offset:true}),
+   reason:z.string().trim().min(2).max(500)
+  }).safeParse(request.body);
+  if(!parsed.success)throw new AppError("VALIDATION_ERROR","اختر الموظف والنوع والوقت واكتب سبب الإضافة",422);
+  const d=parsed.data,at=new Date(d.punchAt);
+  if(at.getTime()>Date.now()+5*60*1000)throw new AppError("PUNCH_IN_FUTURE","لا يمكن إضافة بصمة بوقت في المستقبل",422);
+  const saved=await withTransaction(async client=>{
+   const employee=await client.query("SELECT e.id,s.device_code FROM employees e LEFT JOIN attendance_employee_settings s ON s.employee_id=e.id WHERE e.id=$1",[d.employeeId]);
+   if(!employee.rowCount)throw new AppError("EMPLOYEE_NOT_FOUND","الموظف غير موجود",404);
+   const near=await client.query("SELECT id FROM attendance_punches WHERE employee_id=$1 AND status=$2 AND review_status<>'REJECTED' AND punch_at BETWEEN $3::timestamptz-interval '2 minutes' AND $3::timestamptz+interval '2 minutes' LIMIT 1",[d.employeeId,d.status,d.punchAt]);
+   if(near.rowCount)throw new AppError("DUPLICATE_PUNCH","يوجد بصمة بنفس النوع في نفس الوقت تقريبًا",409);
+   const deviceCode=(employee.rows[0].device_code as string|null)||"MANUAL";
+   const inserted=await client.query(`INSERT INTO attendance_punches(batch_id,employee_id,device_code,punch_at,status,verify_method,suspicious,review_status,raw_record,external_key,reviewed_by,reviewed_at)
+    VALUES(NULL,$1,$2,$3::timestamptz,$4,'UNKNOWN',false,'APPROVED',$5::jsonb,$6,$7,now()) RETURNING id,employee_id,device_code,punch_at,status,review_status`,
+    [d.employeeId,deviceCode,d.punchAt,d.status,JSON.stringify({manual:true,reason:d.reason,addedBy:request.user!.userId}),"manual:"+randomUUID(),request.user!.userId]);
+   await writeAudit(client,{actorUserId:request.user!.userId,actorEmployeeId:request.user!.employeeId,action:"add_manual_attendance_punch",module:"attendance",entityType:"attendance_punch",entityId:inserted.rows[0].id,ipAddress:request.ip,userAgent:request.headers["user-agent"]??null,afterData:inserted.rows[0],metadata:{reason:d.reason,employeeId:d.employeeId,status:d.status,punchAt:d.punchAt}});
+   return inserted.rows[0];
+  });
+  return {data:saved};
  });
 
  const manualDaySchema=z.object({
