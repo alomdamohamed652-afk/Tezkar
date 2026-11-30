@@ -7,10 +7,12 @@ import { usePermissions } from "./session-provider";
 export { usePermissions } from "./session-provider";
 
 type NavItem={icon:string;label:string;href:string;permissions?:string[];conditional?:"custody"|"advance"};
+// Title of the first sidebar group (home, orders, tasks, search). Change it here only.
+const GENERAL_GROUP_LABEL="عام";
 type NavGroup={label:string;plain?:boolean;items:NavItem[]};
 
 const groups:NavGroup[]=[
- {label:"",plain:true,items:[
+ {label:GENERAL_GROUP_LABEL,items:[
   {icon:"⌂",label:"الرئيسية",href:"/",permissions:["dashboard.view"]},
   {icon:"▤",label:"الطلبات",href:"/orders",permissions:["orders.view"]},
   {icon:"✓",label:"المهام",href:"/tasks",permissions:["tasks.view","tasks.view_own"]},
