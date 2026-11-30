@@ -17,6 +17,7 @@ import {
   sendOtpEmail,
   verifyOtp
 } from "./email-otp.service.js";
+import { overLimit, SECURITY_LIMITS } from "../security/security.service.js";
 
 type FoundUser = { id: string; email: string | null; email_verified_at: string | null };
 
@@ -71,6 +72,9 @@ export async function emailOtpRoutes(app: FastifyInstance) {
     if (!parsed.success) throw new AppError("VALIDATION_ERROR", "اكتب رقم الموبايل والبريد الإلكتروني بشكل صحيح", 422);
     const phoneDigits = normalizePhoneDigits(parsed.data.phone);
     const clientIp = getClientIp(request.ip);
+    if (await overLimit(request, "otp-resend-cooldown", phoneDigits || parsed.data.phone, SECURITY_LIMITS.otpResendCooldown)) {
+      throw new AppError("OTP_COOLDOWN", "تم إرسال كود قبل قليل. تقدر تطلب كودًا جديدًا بعد 10 دقائق.", 429);
+    }
     await assertOtpRateAllowed("request-phone", phoneDigits || parsed.data.phone, 3, 60, 60, "طلبات كثيرة على هذا الرقم. حاول مرة أخرى بعد ساعة.");
     if (clientIp) await assertOtpRateAllowed("request-ip", clientIp, 5, 15, 15, "طلبات كثيرة. حاول مرة أخرى بعد 15 دقيقة.");
     const user = await findUserByPhone(phoneDigits);

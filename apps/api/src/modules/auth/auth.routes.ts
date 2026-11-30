@@ -9,70 +9,12 @@ import { authenticateRequest } from "./auth.middleware.js";
 import { isFirstRunSetupRequired } from "./auth.repository.js";
 import { createSession, revokeSession } from "./session.service.js";
 import { env } from "../../config.js";
-import { assertPersistentLoginAllowed, recordPersistentLoginFailure, clearPersistentLoginFailures } from "./login-throttle.service.js";
+import { assertLoginNotBlocked, recordLoginFailure as recordSecurityFailure, recordLoginSuccess, pruneSecurityData } from "../security/security.service.js";
 
 const loginSchema = z.object({
   username: z.string().trim().min(1).max(100),
   password: z.string().min(1).max(200)
 });
-
-const loginAttempts = new Map<string, { count: number; firstAt: number; blockedUntil: number }>();
-const LOGIN_WINDOW_MS = 15 * 60 * 1000;
-const LOGIN_MAX_FAILURES = 8;
-const LOGIN_MAX_TRACKED_KEYS = 10_000;
-
-function loginKey(request: { ip: string }, username: string) {
-  return request.ip + ":" + username.toLowerCase();
-}
-
-function pruneLoginAttempts(now: number) {
-  for (const [key, entry] of loginAttempts) {
-    if (now - entry.firstAt >= LOGIN_WINDOW_MS && entry.blockedUntil <= now) {
-      loginAttempts.delete(key);
-    }
-  }
-
-}
-
-function assertLoginAllowed(request: { ip: string }, username: string) {
-  const now = Date.now();
-  pruneLoginAttempts(now);
-  const key = loginKey(request, username);
-  const current = loginAttempts.get(key);
-  if (current && current.blockedUntil > now) {
-    throw new AppError("LOGIN_RATE_LIMITED", "محاولات تسجيل الدخول كثيرة. حاول مرة أخرى بعد قليل.", 429);
-  }
-  // Fail closed when the bounded in-memory tracker is saturated. Otherwise
-  // attackers could bypass throttling by continuously submitting new usernames.
-  if (!current && loginAttempts.size >= LOGIN_MAX_TRACKED_KEYS) {
-    throw new AppError("LOGIN_RATE_LIMITED", "تعذر بدء تسجيل الدخول حاليًا. حاول مرة أخرى بعد قليل.", 429);
-  }
-  if (current && now - current.firstAt >= LOGIN_WINDOW_MS) loginAttempts.delete(key);
-}
-
-function recordLoginFailure(request: { ip: string }, username: string) {
-  const key = loginKey(request, username);
-  const now = Date.now();
-  const current = loginAttempts.get(key);
-  if (!current || now - current.firstAt >= LOGIN_WINDOW_MS) {
-    pruneLoginAttempts(now);
-    // Never evict a still-active key just to make room: doing so could erase
-    // another user's active lockout during a burst of unique login attempts.
-    if (loginAttempts.size >= LOGIN_MAX_TRACKED_KEYS) return;
-    loginAttempts.set(key, { count: 1, firstAt: now, blockedUntil: 0 });
-    return;
-  }
-  const count = current.count + 1;
-  loginAttempts.set(key, {
-    count,
-    firstAt: current.firstAt,
-    blockedUntil: count >= LOGIN_MAX_FAILURES ? now + LOGIN_WINDOW_MS : 0
-  });
-}
-
-function clearLoginFailures(request: { ip: string }, username: string) {
-  loginAttempts.delete(loginKey(request, username));
-}
 
 const setupSchema = z.object({
   username: z.string().trim().min(3).max(100).regex(/^[a-zA-Z0-9._-]+$/, "اسم المستخدم يجب أن يحتوي على حروف إنجليزية وأرقام فقط"),
@@ -97,8 +39,8 @@ export async function authRoutes(app: FastifyInstance) {
     const parsed = loginSchema.safeParse(request.body);
     if (!parsed.success) throw new AppError("VALIDATION_ERROR", "بيانات تسجيل الدخول غير صحيحة", 422);
 
-    assertLoginAllowed(request, parsed.data.username);
-    await assertPersistentLoginAllowed(request.ip, parsed.data.username);
+    await assertLoginNotBlocked(request, parsed.data.username);
+    void pruneSecurityData();
 
     let result;
     try {
@@ -125,14 +67,12 @@ export async function authRoutes(app: FastifyInstance) {
         await client.query("DELETE FROM user_sessions WHERE expires_at <= now() OR revoked_at IS NOT NULL");
         return { user, session, isNewDevice };
       });
-      clearLoginFailures(request, parsed.data.username);
-      await clearPersistentLoginFailures(request.ip, parsed.data.username).catch(() => {});
+      await recordLoginSuccess(request, parsed.data.username);
     } catch (error) {
       // Only invalid credentials should count toward the login lockout.
       // Database, session, and audit failures must not lock out a legitimate user.
       if (error instanceof AppError && error.code === "INVALID_CREDENTIALS") {
-        recordLoginFailure(request, parsed.data.username);
-        await recordPersistentLoginFailure(request.ip, parsed.data.username).catch(() => {});
+        await recordSecurityFailure(request, parsed.data.username);
         try {
           await pool.query("INSERT INTO audit_log (actor_user_id, actor_employee_id, action, module, entity_type, ip_address, user_agent, metadata) VALUES (NULL, NULL, $1, $2, $3, $4, $5, $6)", ["login_failed", "auth", "user", request.ip, request.headers["user-agent"] ?? null, { username: parsed.data.username.toLowerCase() }]);
         } catch { /* keep the same credential response even if audit storage is temporarily unavailable */ }
