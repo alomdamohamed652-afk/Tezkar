@@ -167,17 +167,25 @@ export function Sidebar({active}:{active:string}){
    if(item.conditional==="advance"&&permissions.includes("advances.view"))return true;
    return Boolean(session?.activeRecords?.[item.conditional]);
  })})).filter(group=>group.items.length),[permissions,session]);
+ const navSections=visibleGroups.filter(g=>!g.plain).length;
+ const useDrawer=isMobile&&permissions!==null&&navSections>4;
+ useEffect(()=>{if(!useDrawer)setMobileOpen(false);},[useDrawer]);
+ useEffect(()=>{
+  const root=document.documentElement;
+  if(useDrawer)root.setAttribute("data-nav-drawer","1");else root.removeAttribute("data-nav-drawer");
+  return()=>root.removeAttribute("data-nav-drawer");
+ },[useDrawer]);
  async function logout(){notifyApiSessionChanged("logout");await api("/api/auth/logout",{method:"POST"}).catch(()=>{});window.location.replace("/login");}
  return <>
- {isMobile&&<div className="mobile-bar">
+ {useDrawer&&<div className="mobile-bar">
   <button type="button" className="mobile-menu-btn" onClick={()=>setMobileOpen(v=>!v)} aria-label={mobileOpen?"إغلاق القائمة":"فتح القائمة"} aria-expanded={mobileOpen} aria-controls="app-sidebar">{mobileOpen?"✕":"☰"}</button>
   <Link className="mobile-bar-brand" href="/"><img src="https://raw.githubusercontent.com/alomdamohamed652-afk/Tezkar/main/tezkar%20logo.png" alt="شعار تذكار" /><b>تذكار</b></Link>
   <Link className="mobile-bell" href="/notifications" aria-label="الإشعارات">♧{unreadNotificationCount>0&&<span className="nav-count-badge">{unreadNotificationCount>99?"99+":unreadNotificationCount}</span>}</Link>
  </div>}
- {isMobile&&<div className={"sidebar-backdrop"+(mobileOpen?" open":"")} onClick={()=>setMobileOpen(false)} aria-hidden="true"></div>}
- <aside id="app-sidebar" onClick={e=>{if(isMobile&&(e.target as HTMLElement).closest("a"))setMobileOpen(false)}} className={"sidebar"+(!isMobile&&sidebarPreferences.collapsed?" sidebar-collapsed":"")+(preferencesReady?" sidebar-ready":" sidebar-restoring")+(isMobile?" sidebar-drawer"+(mobileOpen?" open":""):"")}>
+ {useDrawer&&<div className={"sidebar-backdrop"+(mobileOpen?" open":"")} onClick={()=>setMobileOpen(false)} aria-hidden="true"></div>}
+ <aside id="app-sidebar" onClick={e=>{if(useDrawer&&(e.target as HTMLElement).closest("a"))setMobileOpen(false)}} className={"sidebar"+(!isMobile&&sidebarPreferences.collapsed?" sidebar-collapsed":"")+(preferencesReady?" sidebar-ready":" sidebar-restoring")+(useDrawer?" sidebar-drawer"+(mobileOpen?" open":""):"")}>
    <div className="brand">
-   {isMobile&&<button type="button" className="drawer-close-btn" onClick={()=>setMobileOpen(false)} aria-label="إغلاق القائمة">✕</button>}
+   {useDrawer&&<button type="button" className="drawer-close-btn" onClick={()=>setMobileOpen(false)} aria-label="إغلاق القائمة">✕</button>}
     <div className="brand-mark"><img src="https://raw.githubusercontent.com/alomdamohamed652-afk/Tezkar/main/tezkar%20logo.png" alt="شعار تذكار" /></div>
     <div className="brand-copy"><div className="brand-name">تذكار</div><div className="brand-sub">إدارة وتشغيل المصنع</div></div>
     {!isMobile&&<button type="button" className="sidebar-collapse-toggle" onClick={toggleSidebar} aria-label={sidebarPreferences.collapsed?"توسيع القائمة":"تصغير القائمة"} title={sidebarPreferences.collapsed?"توسيع القائمة":"تصغير القائمة"}>{sidebarPreferences.collapsed?"‹":"›"}</button>}
@@ -189,10 +197,11 @@ export function Sidebar({active}:{active:string}){
    </div>
    <div className="sidebar-scroll">
     {visibleGroups.map(group=>{
-     const expanded=group.plain||isMobile?true:(sidebarPreferences.groups[group.label]??true);
+     const holdsActive=group.items.some(item=>item.href===active);
+     const expanded=group.plain||(isMobile&&!useDrawer)?true:(useDrawer&&holdsActive)?true:(sidebarPreferences.groups[group.label]??true);
      return <div className={"nav-group"+(!expanded?" nav-group-collapsed":"")} key={group.label}>
-      {!group.plain&&<button type="button" className="nav-title" onClick={()=>{if(!isMobile)toggleGroup(group.label)}} disabled={isMobile} aria-expanded={expanded} title={group.label}>
-       <span>{group.label}</span>{!isMobile&&<span className="nav-group-chevron">{expanded?"−":"+"}</span>}
+      {!group.plain&&<button type="button" className="nav-title" onClick={()=>{if(!isMobile||useDrawer)toggleGroup(group.label)}} disabled={isMobile&&!useDrawer} aria-expanded={expanded} title={group.label}>
+       <span>{group.label}</span>{(!isMobile||useDrawer)&&<span className="nav-group-chevron">{expanded?"−":"+"}</span>}
       </button>}
       {expanded&&<nav className="nav">{group.items.map(item=><Link className={"nav-item"+(active===item.href?" active":"")} href={item.href} key={item.href} prefetch title={item.href==="/payroll"?((permissions??[]).includes("payroll.view")?"مرتبات الموظفين":"مرتباتي"):item.label}><span className="nav-icon">{item.icon}</span><span className="nav-label">{item.href==="/payroll"?((permissions??[]).includes("payroll.view")?"مرتبات الموظفين":"مرتباتي"):item.label}</span>{item.href==="/tasks"&&pendingTaskCount>0&&<span className="nav-count-badge" aria-label={`${pendingTaskCount} مهام غير مكتملة`}>{pendingTaskCount>99?"99+":pendingTaskCount}</span>}{item.href==="/payments"&&pendingPaymentCount>0&&<span className="nav-count-badge" aria-label={`${pendingPaymentCount} طلبات قبض مفتوحة`}>{pendingPaymentCount>99?"99+":pendingPaymentCount}</span>}{active===item.href&&<span className="nav-active-dot"/>}</Link>)}</nav>}
      </div>

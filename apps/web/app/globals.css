@@ -2808,7 +2808,7 @@ tr.stage-row-dropover td{box-shadow:inset 0 3px 0 #2563eb}
 /* Mobile and tablet: sidebar becomes a closed-by-default drawer opened from a top bar. */
 .mobile-bar,.sidebar-backdrop{display:none}
 @media(max-width:1100px){
-  .app-shell{display:block}
+  html[data-nav-drawer] .app-shell{display:block}
   .mobile-bar{display:flex;position:sticky;top:0;z-index:40;align-items:center;gap:12px;padding:10px 14px;background:linear-gradient(180deg,#0b1220,#0f172a);color:#fff;box-shadow:0 2px 12px rgb(15 23 42 / 25%)}
   .mobile-menu-btn{width:44px;height:44px;flex:0 0 44px;border-radius:12px;border:1px solid rgb(148 163 184 / 28%);background:rgb(255 255 255 / 7%);color:#fff;font-size:22px;line-height:1;display:grid;place-items:center;cursor:pointer}
   .mobile-bar-brand{display:flex;align-items:center;gap:10px;flex:1;min-width:0;color:#fff;text-decoration:none}
@@ -2825,7 +2825,7 @@ tr.stage-row-dropover td{box-shadow:inset 0 3px 0 #2563eb}
   .sidebar-drawer .sidebar-user{display:flex}
   .sidebar-drawer .sidebar-scroll{display:block;flex:1;min-height:0;overflow-y:auto;overflow-x:hidden;max-height:none;margin-top:0;padding-bottom:6px}
   .sidebar-drawer .nav-group{display:block;margin-bottom:10px}
-  .sidebar.sidebar-drawer .nav-title{display:flex;justify-content:flex-start;min-height:28px;padding:6px 10px;cursor:default}
+  .sidebar.sidebar-drawer .nav-title{display:flex;justify-content:space-between;align-items:center;min-height:36px;padding:6px 10px;cursor:pointer}
   .sidebar.sidebar-drawer .nav-title>span:first-child{display:inline;color:#b8ccf0;font-size:12px;font-weight:700}
   .sidebar.sidebar-drawer .nav-item{justify-content:flex-start;gap:10px;min-height:44px}
   .sidebar-drawer .nav{display:grid;gap:3px;overflow:visible}
