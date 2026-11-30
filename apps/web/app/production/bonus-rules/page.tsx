@@ -2,10 +2,13 @@
 
 import {useCallback,useEffect,useState} from "react";
 import {Sidebar,usePermissions} from "../../../components/sidebar";
+import {SearchableSelect} from "../../../components/searchable-select";
+import {stagesForBonusOrder} from "../../../lib/bonus-stage-options.mjs";
 import {api} from "../../../lib/api";
 
 type Rule={id:string;name:string;stage_id:string;stage_name:string;product_id:string|null;scope:string;min_quantity:string;bonus_amount:string;description:string;is_active:boolean};
 type Stage={id:string;name:string};
+type OrderStage={order_id:string;order_code:string;order_name:string;stage_id:string;stage_name:string;sequence_no:number;output_product_name:string|null};
 const blank={name:"",stageId:"",minQuantity:"",bonusAmount:"",description:""};
 
 export default function BonusRulesPage(){
@@ -13,6 +16,9 @@ export default function BonusRulesPage(){
  const canManage=has("production.bonus_rules.manage");
  const [rules,setRules]=useState<Rule[]>([]);
  const [stages,setStages]=useState<Stage[]>([]);
+ const [orderStages,setOrderStages]=useState<OrderStage[]>([]);
+ const [orderId,setOrderId]=useState("");
+ const [orderLoadError,setOrderLoadError]=useState("");
  const [form,setForm]=useState(blank);
  const [error,setError]=useState("");
  const [saving,setSaving]=useState(false);
@@ -23,6 +29,14 @@ export default function BonusRulesPage(){
   }catch(e){setError(e instanceof Error?e.message:"تعذر التحميل")}
  },[]);
  useEffect(()=>{void load()},[load]);
+ const canViewOrders=has("orders.view");
+ useEffect(()=>{
+  if(!canViewOrders)return;
+  api<{data:OrderStage[]}>("/api/order-stages").then(r=>{setOrderStages(r.data);setOrderLoadError("")}).catch(()=>setOrderLoadError("تعذر تحميل مراحل الطلبيات. تقدر تختار من كل المراحل."));
+ },[canViewOrders]);
+ const orders=Array.from(new Map(orderStages.map(s=>[s.order_id,{value:s.order_id,label:s.order_name||s.order_code,meta:s.order_code}])).values());
+ const stageOptions=stagesForBonusOrder(stages,orderStages,orderId);
+
  async function create(){
   setError("");setSaving(true);
   try{
@@ -48,7 +62,17 @@ export default function BonusRulesPage(){
    {canManage&&<section className="card"><div className="card-header"><h2 className="card-title">قاعدة جديدة</h2></div>
     <div className="form-grid">
      <label>اسم القاعدة<input value={form.name} onChange={e=>setForm({...form,name:e.target.value})} placeholder="مثال: بونص ١٥٠٠ قطعة"/></label>
-     <label>المرحلة<select value={form.stageId} onChange={e=>setForm({...form,stageId:e.target.value})}><option value="">اختر المرحلة</option>{stages.map(s=><option key={s.id} value={s.id}>{s.name}</option>)}</select></label>
+     <div style={{gridColumn:"1/-1",padding:16,border:"1px solid #dbe4f0",borderRadius:12,background:"#f8faff"}}>
+      <div style={{fontWeight:700,marginBottom:12}}>اختيار المرحلة حسب الطلبية</div>
+      <div className="form-grid" style={{padding:0}}>
+       <div><div className="form-hint" style={{marginBottom:6}}>١. الطلبية (لتصفية المراحل فقط)</div><SearchableSelect ariaLabel="الطلبية لتصفية المراحل" value={orderId} onChange={v=>{setOrderId(v);setForm(f=>({...f,stageId:""}))}} options={[{value:"",label:"كل المراحل، بدون تصفية بطلبية"},...orders]} disabled={!canViewOrders} placeholder="كل المراحل، بدون تصفية بطلبية" searchPlaceholder="ابحث باسم الطلبية أو كودها"/></div>
+       <div><div className="form-hint" style={{marginBottom:6}}>٢. {orderId?"مرحلة من الطلبية المختارة":"المرحلة"}</div><SearchableSelect ariaLabel="مرحلة قاعدة البونص" value={form.stageId} onChange={v=>setForm(f=>({...f,stageId:v}))} options={stageOptions} placeholder="اختر المرحلة" searchPlaceholder="ابحث عن مرحلة أو منتج"/></div>
+      </div>
+      <p className="form-hint" style={{marginBottom:0}}>الطلبية لتنظيم الاختيار فقط. القاعدة هتطبق على نفس المرحلة في كل الطلبيات، مش الطلبية المختارة بس.</p>
+      {!canViewOrders&&<p className="form-hint">عرض الطلبيات يحتاج صلاحية عرض الطلبيات. كل المراحل متاحة للاختيار.</p>}
+      {orderLoadError&&<p role="alert" className="form-hint">{orderLoadError}</p>}
+      {orderId&&stageOptions.length===0&&<p className="form-hint">لا توجد مراحل متاحة لهذه الطلبية.</p>}
+     </div>
      <label>الكمية في السجل الواحد (على الأقل)<input dir="ltr" inputMode="decimal" value={form.minQuantity} onChange={e=>setForm({...form,minQuantity:e.target.value})} placeholder="1500"/></label>
      <label>مبلغ البونص (جنيه)<input dir="ltr" inputMode="decimal" value={form.bonusAmount} onChange={e=>setForm({...form,bonusAmount:e.target.value})} placeholder="50"/></label>
      <label style={{gridColumn:"1/-1"}}>البيان (يظهر في تسويات العامل)<input value={form.description} onChange={e=>setForm({...form,description:e.target.value})} placeholder="مثال: بونص إنتاج ١٥٠٠ قطعة"/></label>
