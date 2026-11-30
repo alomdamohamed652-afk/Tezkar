@@ -600,6 +600,20 @@ test("order -> staged production -> approval -> inventory lot and order dashboar
       }
     });
     assert.equal(withdrawal.statusCode, 201, withdrawal.body);
+    // Shift and responsible employee default from the signed-in account.
+    const autoWithdrawal = await app.inject({
+      method: "POST", url: "/api/shift-withdrawals", headers: { cookie: submitter.cookie },
+      payload: {
+        withdrawalDate: "2099-01-03", orderId, orderStageId: finalStage.id, notes: "Auto shift and employee",
+        lines: [{ productId: wipStage.output_product_id, warehouseId: expectedWip.id, quantity: 1 }]
+      }
+    });
+    assert.equal(autoWithdrawal.statusCode, 201, autoWithdrawal.body);
+    assert.equal(autoWithdrawal.json().data.employee_id, submitterEmployee);
+    assert.equal(autoWithdrawal.json().data.shift_id, shift.rows[0].id);
+    const withdrawalContext = await app.inject({ method: "GET", url: "/api/shift-withdrawals/context", headers: { cookie: submitter.cookie } });
+    assert.equal(withdrawalContext.statusCode, 200, withdrawalContext.body);
+    assert.equal(withdrawalContext.json().data.employee.id, submitterEmployee);
     // Scrap linked to an approved production entry can be reversed when its
     // dedicated scrap stock and source output lots are still fully available.
     const reverseScrappedProduction = await app.inject({
