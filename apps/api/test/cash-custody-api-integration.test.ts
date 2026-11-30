@@ -693,6 +693,13 @@ test("cash custody API enforces employee scope, duplicate confirmation, balance 
       assert.equal(savedReport.json().data.integrityVerified,true,"saved report hash must verify against exact stored JSON");
       assert.equal(savedReport.json().data.snapshot_no,1);
       assert.ok(Array.isArray(savedReport.json().data.report.cashCustody));
+      const csv=await app.inject({method:"GET",url:"/api/accounting/periods/"+period.json().data.id+"/report.csv",headers:{cookie:managerCookie}});
+      assert.equal(csv.statusCode,200,csv.body);
+      assert.match(String(csv.headers["content-type"]),/text\/csv/);
+      assert.match(String(csv.headers["content-disposition"]),/attachment; filename="period-close-/);
+      assert.ok(csv.body.startsWith("\uFEFFتقرير إقفال فترة"),"BOM + title");
+      assert.ok(csv.body.includes("أرصدة العهدة النقدية")&&csv.body.includes("إجمالي المصروفات"));
+      assert.equal((await app.inject({method:"GET",url:"/api/accounting/periods/"+period.json().data.id+"/report.csv"})).statusCode,401,"export needs a session");
       const blockedSnapshotUpdate=await apiPool.query(
         "UPDATE accounting_period_close_snapshots SET report_json='{}' WHERE period_id=$1 AND snapshot_no=1",
         [period.json().data.id]
