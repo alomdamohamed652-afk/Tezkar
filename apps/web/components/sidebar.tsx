@@ -34,6 +34,7 @@ const groups:NavGroup[]=[
  {label:"المالية",items:[
   {icon:"₤",label:"المالية",href:"/accounting",permissions:["finance.profitability.view","finance.expenses.view","finance.worker_settlement_differences.view"]},
   {icon:"☰",label:"دفتر التسويات",href:"/settlements-ledger",permissions:["worker_payments.view"]},
+  {icon:"⚙",label:"وضع الصيانة",href:"/system-maintenance",permissions:["system.maintenance.manage"]}
   {icon:"⇄",label:"تصحيح مصروفات الطلبيات القديمة",href:"/finance/worker-settlements",permissions:["finance.expenses.create"]},
   {icon:"◍",label:"القبض ومستحقات العمال",href:"/payments",permissions:["payment_requests.view","payment_requests.view_own","worker_payments.view","worker_payments.pay"]},
   {icon:"₤",label:"مرتبات الموظفين",href:"/payroll",permissions:["payroll.view","payroll.view_own"]},
