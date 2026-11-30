@@ -64,6 +64,18 @@ function cairoIso(date: string, time: string): string {
   const sign = offsetMin >= 0 ? "+" : "-"; const abs = Math.abs(offsetMin);
   return date + "T" + time + ":00" + sign + String(Math.floor(abs / 60)).padStart(2, "0") + ":" + String(abs % 60).padStart(2, "0");
 }
+// Native time inputs show 04:23 PM in English browsers, so Arabic selects (hour, minute, ص/م) are used instead. Value stays "HH:MM" (24h).
+function ArabicTimeSelect({ value, onChange }: { value: string; onChange: (v: string) => void }) {
+  const [h24, m] = value.split(":").map(Number);
+  const pm = h24 >= 12, h12 = h24 % 12 === 0 ? 12 : h24 % 12;
+  const emit = (hh12: number, mm: number, isPm: boolean) => onChange(String((hh12 % 12) + (isPm ? 12 : 0)).padStart(2, "0") + ":" + String(mm).padStart(2, "0"));
+  const ar = (n: number, pad = false) => (pad ? String(n).padStart(2, "0") : String(n)).replace(/\d/g, d => "٠١٢٣٤٥٦٧٨٩"[Number(d)]);
+  return <span style={{ display: "inline-flex", gap: 6 }} role="group" aria-label="وقت البصمة">
+    <select value={h12} onChange={e => emit(Number(e.target.value), m, pm)} aria-label="الساعة">{Array.from({ length: 12 }, (_, i) => i + 1).map(n => <option key={n} value={n}>{ar(n)}</option>)}</select>
+    <select value={m} onChange={e => emit(h12, Number(e.target.value), pm)} aria-label="الدقيقة">{Array.from({ length: 60 }, (_, i) => i).map(n => <option key={n} value={n}>{ar(n, true)}</option>)}</select>
+    <select value={pm ? "pm" : "am"} onChange={e => emit(h12, m, e.target.value === "pm")} aria-label="ص أو م"><option value="am">ص</option><option value="pm">م</option></select>
+  </span>;
+}
 const fmtTime = (iso: string | null) => iso ? new Date(iso).toLocaleTimeString("ar-EG", { hour: "2-digit", minute: "2-digit", timeZone: "Africa/Cairo" }) : "—";
 
 export default function AttendanceMonthlyPage() {
@@ -414,7 +426,7 @@ export default function AttendanceMonthlyPage() {
                 {canReviewPunch && punchEdit?.id === p.id && <div style={{ display: "grid", gap: 6, background: "#f8fafc", padding: 10, borderRadius: 10 }}>
                   <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
                     <select value={punchEdit.status} onChange={e => setPunchEdit({ ...punchEdit, status: e.target.value })}>{Object.entries(punchLabels).filter(([k]) => k !== "UNKNOWN").map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select>
-                    <input type="time" value={punchEdit.time} onChange={e => setPunchEdit({ ...punchEdit, time: e.target.value })} aria-label="وقت البصمة" />
+                    <ArabicTimeSelect value={punchEdit.time} onChange={v => setPunchEdit({ ...punchEdit, time: v })} />
                   </div>
                   <input type="text" maxLength={500} placeholder="سبب التعديل (إجباري)" value={punchEdit.reason} onChange={e => setPunchEdit({ ...punchEdit, reason: e.target.value })} />
                   <small className="form-hint">البصمة الأصلية ({fmtTime(p.originalPunchAt)} · {punchLabels[p.originalStatus] ?? p.originalStatus}) تفضل محفوظة. التعديل يتسجل باسمك وسببه، ولا يغيّر مسيرًا معتمدًا أو مصروفًا.</small>
