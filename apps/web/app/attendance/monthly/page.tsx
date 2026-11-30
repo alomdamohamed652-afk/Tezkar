@@ -52,6 +52,18 @@ function classify(row: DayRow): CellKind {
   return "ok";
 }
 
+const cairoDateOf = (iso: string) => new Intl.DateTimeFormat("en-CA", { timeZone: "Africa/Cairo", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date(iso));
+const cairoTimeOf = (iso: string) => new Intl.DateTimeFormat("en-GB", { timeZone: "Africa/Cairo", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(new Date(iso));
+// Builds an ISO timestamp with the real Cairo offset for that date (handles daylight saving).
+function cairoIso(date: string, time: string): string {
+  const guess = new Date(date + "T" + time + ":00Z");
+  const parts = new Intl.DateTimeFormat("en-CA", { timeZone: "Africa/Cairo", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23" }).formatToParts(guess);
+  const g = (t: string) => Number(parts.find(x => x.type === t)?.value);
+  const asUtc = Date.UTC(g("year"), g("month") - 1, g("day"), g("hour"), g("minute"), g("second"));
+  const offsetMin = Math.round((asUtc - guess.getTime()) / 60000);
+  const sign = offsetMin >= 0 ? "+" : "-"; const abs = Math.abs(offsetMin);
+  return date + "T" + time + ":00" + sign + String(Math.floor(abs / 60)).padStart(2, "0") + ":" + String(abs % 60).padStart(2, "0");
+}
 const fmtTime = (iso: string | null) => iso ? new Date(iso).toLocaleTimeString("ar-EG", { hour: "2-digit", minute: "2-digit", timeZone: "Africa/Cairo" }) : "—";
 
 export default function AttendanceMonthlyPage() {
@@ -74,6 +86,10 @@ export default function AttendanceMonthlyPage() {
   const [editNote, setEditNote] = useState("");
   const [editError, setEditError] = useState("");
   const [savingDay, setSavingDay] = useState(false);
+  const canReviewPunch = has("attendance.review");
+  const [punchEdit, setPunchEdit] = useState<{ id: string; status: string; time: string; reason: string } | null>(null);
+  const [punchBusy, setPunchBusy] = useState("");
+  const [punchError, setPunchError] = useState("");
   useEffect(() => { setEditChoice(null); setEditNote(""); setEditError(""); }, [selected]);
 
   const daysInMonth = useMemo(() => {
@@ -81,13 +97,14 @@ export default function AttendanceMonthlyPage() {
     return y && m ? new Date(Date.UTC(y, m, 0)).getUTCDate() : 30;
   }, [month]);
 
-  async function load() {
+  async function load(reopen?: { employeeId: string; date: string }) {
     setLoading(true); setError(""); setNotice(""); setSelected(null);
     const from = month + "-01";
     const to = month + "-" + String(daysInMonth).padStart(2, "0");
     try {
       const result = await api<{ data: DayRow[] }>("/api/attendance/report?from=" + from + "&to=" + to);
       setRows(result.data);
+      if (reopen) setSelected(result.data.find(r => r.employeeId === reopen.employeeId && r.date === reopen.date) ?? null);
     } catch (e) { setError(e instanceof Error ? e.message : "تعذر تحميل سجلات الشهر."); setRows([]); }
     finally { setLoading(false); }
   }
@@ -157,6 +174,36 @@ export default function AttendanceMonthlyPage() {
     for (const r of rows) if (r.manualOverride && r.status === "DAY_OFF" && !r.isDayOff) map.set(r.employeeId, (map.get(r.employeeId) ?? 0) + 1);
     return map;
   }, [rows]);
+
+  async function reviewPunch(p: Punch, decision: "APPROVED" | "REJECTED") {
+    if (!selected) return;
+    setPunchBusy(p.id); setPunchError("");
+    try {
+      await api("/api/attendance/punches/" + p.id + "/review", { method: "POST", body: JSON.stringify({ decision }) });
+      await load({ employeeId: selected.employeeId, date: selected.date });
+      setNotice(decision === "APPROVED" ? "تم اعتماد البصمة. الأصل محفوظ وتم تسجيل اسمك." : "تم رفض البصمة. الأصل محفوظ وتم تسجيل اسمك.");
+    } catch (e) { setPunchError(e instanceof Error ? e.message : "تعذر حفظ قرار البصمة."); }
+    finally { setPunchBusy(""); }
+  }
+
+  async function savePunchCorrection(p: Punch) {
+    if (!selected || !punchEdit) return;
+    const reason = punchEdit.reason.trim();
+    if (reason.length < 2) { setPunchError("اكتب سبب التعديل (إجباري، يُحفظ مع اسمك)."); return; }
+    if (!/^\d{2}:\d{2}$/.test(punchEdit.time)) { setPunchError("اكتب وقتًا صحيحًا."); return; }
+    setPunchBusy(p.id); setPunchError("");
+    try {
+      const day = cairoDateOf(p.originalPunchAt);
+      await api("/api/attendance/punches/" + p.id + "/correction", {
+        method: "POST",
+        body: JSON.stringify({ decision: "APPLY_MANUAL", correctedStatus: punchEdit.status, correctedPunchAt: cairoIso(day, punchEdit.time), reason })
+      });
+      setPunchEdit(null);
+      await load({ employeeId: selected.employeeId, date: selected.date });
+      setNotice("تم تعديل البصمة. البصمة الأصلية محفوظة والتعديل مسجل باسمك وسببه.");
+    } catch (e) { setPunchError(e instanceof Error ? e.message : "تعذر تعديل البصمة."); }
+    finally { setPunchBusy(""); }
+  }
 
   async function saveDayClassification() {
     if (!selected || !editChoice) return;
@@ -357,7 +404,27 @@ export default function AttendanceMonthlyPage() {
               {!punchGroups.good.length ? <div className="empty">لا توجد بصمات مظبوطة.</div> : punchGroups.good.map((p, i) => <div key={p.id} className="month-punch-row"><strong>{i + 1}.</strong><span>{fmtTime(p.punchAt)}</span><span className="status success">{punchLabels[p.effectiveStatus] ?? p.effectiveStatus}</span><small>{reviewLabels[p.reviewStatus] ?? p.reviewStatus}</small>{p.correctionDecision === "APPLIED" && <small>· بعد تصحيح معتمد</small>}</div>)}
             </section>
             <section><h3 className="card-title" style={{ fontSize: 14, margin: "0 0 8px" }}>البصمات المشكوك فيها ({punchGroups.flagged.length})</h3>
-              {!punchGroups.flagged.length ? <div className="empty">لا توجد بصمات مشكوك فيها.</div> : punchGroups.flagged.map((p, i) => <div key={p.id} className="month-punch-row"><strong>{i + 1}.</strong><span>{fmtTime(p.punchAt)}</span><span className="status warning">{punchLabels[p.effectiveStatus] ?? p.effectiveStatus}</span><small>{p.suspicious ? "مشتبه فيها" : p.isNearDuplicate ? "مكررة قريبة" : "بانتظار المراجعة"}</small>{p.originalStatus !== p.effectiveStatus && <small>· الأصل: {punchLabels[p.originalStatus] ?? p.originalStatus}</small>}</div>)}
+              {!punchGroups.flagged.length ? <div className="empty">لا توجد بصمات مشكوك فيها.</div> : punchGroups.flagged.map((p, i) => <div key={p.id} style={{ display: "grid", gap: 6, padding: "6px 0", borderBottom: "1px solid #eef1f6" }}>
+                <div className="month-punch-row"><strong>{i + 1}.</strong><span>{fmtTime(p.punchAt)}</span><span className="status warning">{punchLabels[p.effectiveStatus] ?? p.effectiveStatus}</span><small>{p.suspicious ? "مشتبه فيها" : p.isNearDuplicate ? "مكررة قريبة" : "بانتظار المراجعة"}</small>{p.originalStatus !== p.effectiveStatus && <small>· الأصل: {punchLabels[p.originalStatus] ?? p.originalStatus}</small>}{p.correctionDecision === "MANUAL_APPLIED" && <small>· معدلة يدويًا{p.correctionNote ? ": " + p.correctionNote : ""}</small>}</div>
+                {canReviewPunch && punchEdit?.id !== p.id && <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                  <button type="button" className="secondary-btn" disabled={!!punchBusy} onClick={() => void reviewPunch(p, "APPROVED")}>اعتماد كما هي</button>
+                  <button type="button" className="secondary-btn" disabled={!!punchBusy} onClick={() => { setPunchError(""); setPunchEdit({ id: p.id, status: p.effectiveStatus === "OUT" ? "OUT" : p.effectiveStatus === "IN" ? "IN" : p.effectiveStatus, time: cairoTimeOf(p.punchAt), reason: "" }); }}>تعديل</button>
+                  <button type="button" className="secondary-btn" disabled={!!punchBusy} onClick={() => void reviewPunch(p, "REJECTED")}>رفض البصمة</button>
+                </div>}
+                {canReviewPunch && punchEdit?.id === p.id && <div style={{ display: "grid", gap: 6, background: "#f8fafc", padding: 10, borderRadius: 10 }}>
+                  <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+                    <select value={punchEdit.status} onChange={e => setPunchEdit({ ...punchEdit, status: e.target.value })}>{Object.entries(punchLabels).filter(([k]) => k !== "UNKNOWN").map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select>
+                    <input type="time" value={punchEdit.time} onChange={e => setPunchEdit({ ...punchEdit, time: e.target.value })} aria-label="وقت البصمة" />
+                  </div>
+                  <input type="text" maxLength={500} placeholder="سبب التعديل (إجباري)" value={punchEdit.reason} onChange={e => setPunchEdit({ ...punchEdit, reason: e.target.value })} />
+                  <small className="form-hint">البصمة الأصلية ({fmtTime(p.originalPunchAt)} · {punchLabels[p.originalStatus] ?? p.originalStatus}) تفضل محفوظة. التعديل يتسجل باسمك وسببه، ولا يغيّر مسيرًا معتمدًا أو مصروفًا.</small>
+                  <div style={{ display: "flex", gap: 6 }}>
+                    <button type="button" className="primary-button" disabled={!!punchBusy || punchEdit.reason.trim().length < 2} onClick={() => void savePunchCorrection(p)}>{punchBusy === p.id ? "جارٍ الحفظ..." : "حفظ التعديل"}</button>
+                    <button type="button" className="secondary-btn" disabled={!!punchBusy} onClick={() => setPunchEdit(null)}>إلغاء</button>
+                  </div>
+                </div>}
+              </div>)}
+              {punchError && <div className="alert" style={{ marginTop: 8 }}>{punchError}</div>}
             </section>
             <section><h3 className="card-title" style={{ fontSize: 14, margin: "0 0 8px" }}>مشاكل تحتاج تصحيحًا</h3>
               {selected.status === "MISSING_PUNCH" && <div className="alert">بصمة ناقصة: لا يوجد زوج دخول/خروج مكتمل لهذا اليوم.</div>}
@@ -367,7 +434,7 @@ export default function AttendanceMonthlyPage() {
               {selected.status !== "MISSING_PUNCH" && !(selected.duplicatePunchCount ?? 0) && !punchGroups.rejected.length && !(selected.correctionSuggestions ?? []).length && <div className="empty">لا توجد مشاكل تحتاج تصحيحًا في هذا اليوم.</div>}
             </section>
             {!selected.punchTimeline?.length && selected.status !== "ABSENT" && <div className="month-note warn">لا توجد بصمات مسجلة في هذا اليوم. غياب البصمة لا يعني بالضرورة غيابًا فعليًا. راجع سبب العطل قبل الاعتماد.</div>}
-            <p className="form-hint" style={{ margin: 0 }}>تصحيح البصمات واعتماد التصحيحات يتم من شاشة «الحضور والبصمة». تسوية اليوم من هنا يدوية وتوثق باسم المنفذ وسببها، وتُحتسب في المسير عند الاعتماد.</p>
+            <p className="form-hint" style={{ margin: 0 }}>تصحيح البصمات المشكوك فيها يتم من هنا لمن لديه صلاحية مراجعة البصمات، أو من شاشة «الحضور والبصمة». تسوية اليوم من هنا يدوية وتوثق باسم المنفذ وسببها، وتُحتسب في المسير عند الاعتماد.</p>
           </div>
         </div></div>
       )}
