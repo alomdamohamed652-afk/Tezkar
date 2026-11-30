@@ -100,6 +100,7 @@ export default function AttendanceMonthlyPage() {
   const [editError, setEditError] = useState("");
   const [savingDay, setSavingDay] = useState(false);
   const canReviewPunch = has("attendance.review");
+  const [punchAdd, setPunchAdd] = useState<{ status: string; time: string; reason: string } | null>(null);
   const [punchEdit, setPunchEdit] = useState<{ id: string; status: string; time: string; reason: string } | null>(null);
   const [punchBusy, setPunchBusy] = useState("");
   const [punchError, setPunchError] = useState("");
@@ -111,7 +112,7 @@ export default function AttendanceMonthlyPage() {
   }, [month]);
 
   async function load(reopen?: { employeeId: string; date: string }) {
-    setLoading(true); setError(""); setNotice(""); setSelected(null);
+    setLoading(true); setError(""); setNotice(""); setSelected(null); setPunchAdd(null);
     const from = month + "-01";
     const to = month + "-" + String(daysInMonth).padStart(2, "0");
     try {
@@ -215,6 +216,24 @@ export default function AttendanceMonthlyPage() {
       await load({ employeeId: selected.employeeId, date: selected.date });
       setNotice("تم تعديل البصمة. البصمة الأصلية محفوظة والتعديل مسجل باسمك وسببه.");
     } catch (e) { setPunchError(e instanceof Error ? e.message : "تعذر تعديل البصمة."); }
+    finally { setPunchBusy(""); }
+  }
+
+  async function saveManualPunch() {
+    if (!selected || !punchAdd) return;
+    const reason = punchAdd.reason.trim();
+    if (reason.length < 2) { setPunchError("اكتب سبب الإضافة (إجباري، يُحفظ مع اسمك)."); return; }
+    if (!/^\d{2}:\d{2}$/.test(punchAdd.time)) { setPunchError("اكتب وقتًا صحيحًا."); return; }
+    setPunchBusy("add"); setPunchError("");
+    try {
+      await api("/api/attendance/punches/manual", {
+        method: "POST",
+        body: JSON.stringify({ employeeId: selected.employeeId, status: punchAdd.status, punchAt: cairoIso(selected.date, punchAdd.time), reason })
+      });
+      setPunchAdd(null);
+      await load({ employeeId: selected.employeeId, date: selected.date });
+      setNotice("تمت إضافة البصمة. تم تسجيلها باسمك وسببها في سجل العمليات.");
+    } catch (e) { setPunchError(e instanceof Error ? e.message : "تعذرت إضافة البصمة."); }
     finally { setPunchBusy(""); }
   }
 
@@ -447,6 +466,25 @@ export default function AttendanceMonthlyPage() {
             </section>
             <section><h3 className="card-title" style={{ fontSize: 14, margin: "0 0 8px" }}>مشاكل تحتاج تصحيحًا</h3>
               {selected.status === "MISSING_PUNCH" && <div className="alert">بصمة ناقصة: لا يوجد زوج دخول/خروج مكتمل لهذا اليوم.</div>}
+              {canReviewPunch && !punchAdd && <div><button type="button" className="secondary-btn" disabled={!!punchBusy} onClick={() => { setPunchError(""); setPunchAdd({ status: (selected.punchTimeline?.length ?? 0) > 0 ? "OUT" : "IN", time: "08:00", reason: "" }); }}>+ إضافة بصمة</button></div>}
+              {canReviewPunch && punchAdd && <div style={{ display: "grid", gap: 14, background: "#fff", border: "1px solid #d5deee", borderRadius: 14, padding: 18, marginTop: 4, boxShadow: "0 1px 3px rgba(16,24,40,.06)" }}>
+                <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 14 }}>
+                  <label style={{ display: "grid", gap: 6, fontSize: 13, fontWeight: 600, color: "#344054" }}>نوع البصمة
+                    <select style={{ minHeight: 42, padding: "0 12px", border: "1px solid #cbd5e1", borderRadius: 10, background: "#fff", fontSize: 14 }} value={punchAdd.status} onChange={e => setPunchAdd({ ...punchAdd, status: e.target.value })}>{Object.entries(punchLabels).filter(([k]) => k !== "UNKNOWN").map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select>
+                  </label>
+                  <div style={{ display: "grid", gap: 6, fontSize: 13, fontWeight: 600, color: "#344054" }}>وقت البصمة
+                    <ArabicTimeSelect value={punchAdd.time} onChange={v => setPunchAdd({ ...punchAdd, time: v })} />
+                  </div>
+                </div>
+                <label style={{ display: "grid", gap: 6, fontSize: 13, fontWeight: 600, color: "#344054" }}>سبب الإضافة (إجباري)
+                  <textarea rows={3} maxLength={500} placeholder="مثال: نسي البصمة عند الخروج وأكد المشرف أنه خرج 4:30 م" value={punchAdd.reason} onChange={e => setPunchAdd({ ...punchAdd, reason: e.target.value })} style={{ padding: "10px 12px", border: "1px solid #cbd5e1", borderRadius: 10, fontSize: 14, resize: "vertical" }} />
+                </label>
+                <div style={{ background: "#f2f6fd", borderRadius: 10, padding: "10px 12px", fontSize: 12, color: "#475467", lineHeight: 1.7 }}>البصمات الأصلية لا تتغير. الإضافة تتسجل باسمك وسببها في سجل العمليات.</div>
+                <div style={{ display: "flex", gap: 10, justifyContent: "flex-start" }}>
+                  <button type="button" className="primary-button" style={{ minWidth: 130 }} disabled={!!punchBusy || punchAdd.reason.trim().length < 2} onClick={() => void saveManualPunch()}>{punchBusy === "add" ? "جارٍ الحفظ..." : "حفظ البصمة"}</button>
+                  <button type="button" className="secondary-btn" style={{ minWidth: 90 }} disabled={!!punchBusy} onClick={() => setPunchAdd(null)}>إلغاء</button>
+                </div>
+              </div>}
               {(selected.duplicatePunchCount ?? 0) > 0 && <div className="alert">{selected.duplicatePunchCount} بصمة مكررة في هذا اليوم تحتاج مراجعة.</div>}
               {punchGroups.rejected.map((p, i) => <div key={p.id} className="month-punch-row"><strong>{i + 1}.</strong><span>{fmtTime(p.punchAt)}</span><span className="status danger">مرفوضة</span><small>{punchLabels[p.effectiveStatus] ?? p.effectiveStatus}</small></div>)}
               {(selected.correctionSuggestions ?? []).map(s => <div key={s.id} className="month-punch-row"><span>{fmtTime(s.punchAt)}</span><span className="status warning">تصحيح مقترح</span><small>{punchLabels[s.originalStatus] ?? s.originalStatus} ← المقترح {punchLabels[s.suggestedStatus] ?? s.suggestedStatus} — {s.reason}</small></div>)}
