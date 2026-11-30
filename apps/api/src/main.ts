@@ -1,6 +1,7 @@
 import Fastify from "fastify";
 import type { SessionUser } from "./modules/auth/auth.types.js";
 import { pool, getPoolStats } from "./db/pool.js";
+import { maintenanceRoutes } from "./modules/maintenance/maintenance.routes.js";
 import { writeAudit } from "./modules/audit/audit.service.js";
 import cors from "@fastify/cors";
 import cookie from "@fastify/cookie";
@@ -138,6 +139,7 @@ app.setErrorHandler((error, request, reply) => {
 await app.register(backupRoutes);
 await app.register(backupSystemRoutes);
 startBackupScheduler();
+await app.register(maintenanceRoutes);
 await app.register(accountHealthRoutes);
 await app.register(administrativeSettlementRoutes);
 await app.register(productionBonusRuleRoutes);
