@@ -111,7 +111,7 @@ function activeDifferencePaymentProductionAllocationSql(paymentIdExpr:string,set
   END`;
 }
 
-async function getAvailableEarnings(client:import("pg").PoolClient,employeeId:string) {
+export async function getAvailableEarnings(client:import("pg").PoolClient,employeeId:string) {
   // An explicit employee closure freezes only production approved at closure time.
   // Earnings approved afterwards remain payable and are calculated independently.
   const closure=await client.query(
@@ -350,6 +350,49 @@ async function recordCashCustodyOut(client:import("pg").PoolClient,userId:string
   return row.rows[0];
 }
 
+export async function allocateSettlementToProduction(client:import("pg").PoolClient,employeeId:string,settlementId:string,grossAmount:number,selectedIds:string[]|null){
+
+    let allocationRemaining=grossAmount;
+    const productions=await client.query(
+      `SELECT pe.id,
+        GREATEST(0,COALESCE(pe.total_earning_amount,pe.earning_amount,0)
+          -COALESCE((SELECT SUM(a.amount-COALESCE((SELECT SUM(r.amount) FROM worker_payment_allocation_reversals r WHERE r.allocation_source='EMPLOYEE_EARNINGS_SETTLEMENT' AND r.source_allocation_id=a.id),0)) FROM employee_earnings_settlement_allocations a WHERE a.production_entry_id=pe.id),0)
+          -COALESCE((SELECT SUM(a.amount-COALESCE((SELECT SUM(r.amount) FROM worker_payment_allocation_reversals r WHERE r.allocation_source='WORKER_PAYMENT_ORDER' AND r.source_allocation_id=a.id),0)) FROM worker_payment_order_allocations a
+            JOIN worker_payments awp ON awp.id=a.worker_payment_id
+            WHERE a.production_entry_id=pe.id
+              AND NOT EXISTS(SELECT 1 FROM employee_earnings_settlements aes
+                JOIN employee_earnings_settlement_allocations aesa ON aesa.settlement_id=aes.id
+                WHERE aes.worker_payment_id=awp.id)),0)
+          -COALESCE((SELECT SUM(wpa.amount-COALESCE((SELECT SUM(r.amount) FROM worker_payment_allocation_reversals r WHERE r.allocation_source='WORKER_PAYMENT_LEGACY' AND r.source_allocation_id=wpa.id),0)) FROM worker_payment_allocations wpa
+            JOIN worker_payments wp ON wp.id=wpa.worker_payment_id
+            WHERE wpa.production_entry_id=pe.id
+              AND NOT EXISTS(SELECT 1 FROM employee_earnings_settlements es
+                JOIN employee_earnings_settlement_allocations esa ON esa.settlement_id=es.id
+                WHERE es.worker_payment_id=wp.id)
+              AND NOT EXISTS(SELECT 1 FROM worker_payment_order_allocations woa WHERE woa.worker_payment_id=wp.id)),0)
+          -COALESCE((SELECT SUM(hm.amount_snapshot) FROM historical_production_settlement_marks hm
+            WHERE hm.production_entry_id=pe.id AND hm.status='PAID_PREVIOUSLY'),0)
+        ) AS remaining
+        FROM production_entries pe
+       WHERE pe.employee_id=$1 AND pe.status='APPROVED'
+         AND ($2::uuid[] IS NULL OR pe.id=ANY($2::uuid[]))
+       ORDER BY pe.work_date ASC,pe.created_at ASC,pe.id ASC
+       FOR UPDATE`,
+      [employeeId,selectedIds]);
+    if(selectedIds && productions.rowCount!==new Set(selectedIds).size){
+      throw new AppError("PRODUCTION_SELECTION_INVALID","بعض سجلات الإنتاج المختارة لا تخص العامل أو لم تعد معتمدة",409);
+    }
+    for(const production of productions.rows){
+      if(allocationRemaining<=0.009)break;
+      const take=Math.round(Math.min(allocationRemaining,Number(production.remaining))*100)/100;
+      if(take<=0.009)continue;
+      await client.query(
+        "INSERT INTO employee_earnings_settlement_allocations(settlement_id,production_entry_id,amount) VALUES($1,$2,$3)",
+        [settlementId,production.id,take]);
+      allocationRemaining=Math.round((allocationRemaining-take)*100)/100;
+    }
+  }
+
 async function executeWorkerPayment(
   client:import("pg").PoolClient,
   input:{userId:string;actorEmployeeId:string|null;ipAddress:string|null;userAgent:string|null;custodyEmployeeId:string;employeeId:string;requestId:string|null;requestCode:string;grossAmount:number;method:string;transferReference:string|null;manualRepaymentAmount:number;settlementSource?:"CURRENT_CUSTODY"|"PREVIOUS_CUSTODY";idempotencyKey?:string|null;idempotencyFingerprint?:string|null;skipCashCustodyOut?:boolean;allowOverpayment?:boolean;carryForwardOverpayment?:boolean;skipProductionAllocations?:boolean;productionEntryIds?:string[]|null;availableBalanceOverride?:number|null}
@@ -397,48 +440,7 @@ async function executeWorkerPayment(
        carryForwardAmount>0?`زيادة مرحّلة ${carryForwardAmount.toFixed(2)} ج.م`:null].filter(Boolean).join("؛ ")]);
   if(!input.skipCashCustodyOut) await recordCashCustodyOut(client,input.userId,input.custodyEmployeeId,planned.cashPaid,input.requestCode,payment.rows[0].id,input.grossAmount,planned.total);
 
-  if(!input.skipProductionAllocations){
-    let allocationRemaining=input.grossAmount;
-    const selectedIds=input.productionEntryIds??null;
-    const productions=await client.query(
-      `SELECT pe.id,
-        GREATEST(0,COALESCE(pe.total_earning_amount,pe.earning_amount,0)
-          -COALESCE((SELECT SUM(a.amount-COALESCE((SELECT SUM(r.amount) FROM worker_payment_allocation_reversals r WHERE r.allocation_source='EMPLOYEE_EARNINGS_SETTLEMENT' AND r.source_allocation_id=a.id),0)) FROM employee_earnings_settlement_allocations a WHERE a.production_entry_id=pe.id),0)
-          -COALESCE((SELECT SUM(a.amount-COALESCE((SELECT SUM(r.amount) FROM worker_payment_allocation_reversals r WHERE r.allocation_source='WORKER_PAYMENT_ORDER' AND r.source_allocation_id=a.id),0)) FROM worker_payment_order_allocations a
-            JOIN worker_payments awp ON awp.id=a.worker_payment_id
-            WHERE a.production_entry_id=pe.id
-              AND NOT EXISTS(SELECT 1 FROM employee_earnings_settlements aes
-                JOIN employee_earnings_settlement_allocations aesa ON aesa.settlement_id=aes.id
-                WHERE aes.worker_payment_id=awp.id)),0)
-          -COALESCE((SELECT SUM(wpa.amount-COALESCE((SELECT SUM(r.amount) FROM worker_payment_allocation_reversals r WHERE r.allocation_source='WORKER_PAYMENT_LEGACY' AND r.source_allocation_id=wpa.id),0)) FROM worker_payment_allocations wpa
-            JOIN worker_payments wp ON wp.id=wpa.worker_payment_id
-            WHERE wpa.production_entry_id=pe.id
-              AND NOT EXISTS(SELECT 1 FROM employee_earnings_settlements es
-                JOIN employee_earnings_settlement_allocations esa ON esa.settlement_id=es.id
-                WHERE es.worker_payment_id=wp.id)
-              AND NOT EXISTS(SELECT 1 FROM worker_payment_order_allocations woa WHERE woa.worker_payment_id=wp.id)),0)
-          -COALESCE((SELECT SUM(hm.amount_snapshot) FROM historical_production_settlement_marks hm
-            WHERE hm.production_entry_id=pe.id AND hm.status='PAID_PREVIOUSLY'),0)
-        ) AS remaining
-        FROM production_entries pe
-       WHERE pe.employee_id=$1 AND pe.status='APPROVED'
-         AND ($2::uuid[] IS NULL OR pe.id=ANY($2::uuid[]))
-       ORDER BY pe.work_date ASC,pe.created_at ASC,pe.id ASC
-       FOR UPDATE`,
-      [input.employeeId,selectedIds]);
-    if(selectedIds && productions.rowCount!==new Set(selectedIds).size){
-      throw new AppError("PRODUCTION_SELECTION_INVALID","بعض سجلات الإنتاج المختارة لا تخص العامل أو لم تعد معتمدة",409);
-    }
-    for(const production of productions.rows){
-      if(allocationRemaining<=0.009)break;
-      const take=Math.round(Math.min(allocationRemaining,Number(production.remaining))*100)/100;
-      if(take<=0.009)continue;
-      await client.query(
-        "INSERT INTO employee_earnings_settlement_allocations(settlement_id,production_entry_id,amount) VALUES($1,$2,$3)",
-        [settlement.rows[0].id,production.id,take]);
-      allocationRemaining=Math.round((allocationRemaining-take)*100)/100;
-    }
-  }
+  if(!input.skipProductionAllocations)await allocateSettlementToProduction(client,input.employeeId,settlement.rows[0].id,input.grossAmount,input.productionEntryIds??null);
 
   return {payment:payment.rows[0],grossAmount:input.grossAmount,advanceRepaymentAmount:planned.total,cashPaid:planned.cashPaid,carryForwardAmount,repayments:planned.plan.map(x=>({advanceCode:x.advance.code,amount:x.amount,remaining:Math.max(0,Number(x.advance.outstanding)-x.amount)}))};
 }
