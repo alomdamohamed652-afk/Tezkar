@@ -3,6 +3,8 @@ import type { SessionUser } from "./modules/auth/auth.types.js";
 import { pool, getPoolStats } from "./db/pool.js";
 import { maintenanceRoutes } from "./modules/maintenance/maintenance.routes.js";
 import { writeAudit } from "./modules/audit/audit.service.js";
+import { auditRoutes } from "./modules/audit/audit.routes.js";
+import { previewAuditCleanup, runAuditCleanup } from "./modules/audit/audit-retention.js";
 import cors from "@fastify/cors";
 import cookie from "@fastify/cookie";
 import { env } from "./config.js";
@@ -76,6 +78,8 @@ app.addHook("onResponse", async (request, reply) => {
   const route = request.routeOptions.url ?? request.url.split("?")[0] ?? request.url;
   // These inspection GETs must never create audit_log writes.
   if (route.startsWith("/api/admin/data-transfer/")) return;
+  // Login/logout write their own auth audit rows; the generic row would be a duplicate.
+  if (route === "/api/auth/login" || route === "/api/auth/logout") return;
   // Backup endpoints write their own domain-specific audit records; avoid a duplicate generic entry.
   if (route.startsWith("/api/system-backups/")) return;
   const isRead = ["GET", "HEAD", "OPTIONS"].includes(request.method);
@@ -169,6 +173,7 @@ await app.register(historicalProductionSettlementRoutes);
 await app.register(earningsRoutes);
 await app.register(warehouseRoutes);
 await app.register(stockCountRoutes);
+await app.register(auditRoutes);
   await app.register(shiftWithdrawalRoutes);
 await app.register(advanceRoutes);
 await app.register(advanceDuesRepaymentRoutes);
@@ -199,6 +204,22 @@ const workerDifferenceSweep = async () => {
     app.log.error({ err: error }, "Failed to process matured worker settlement differences");
   }
 };
-const workerDifferenceSweepTimer = setInterval(() => { void workerDifferenceSweep(); }, 24 * 60 * 60 * 1000);
+const workerDifferenceSweepTimer = setInterval(() => { void workerDifferenceSweep();
+
+// Weekly audit retention. OFF by default: set AUDIT_CLEANUP_ENABLED=true to delete. Otherwise it only logs what it would remove.
+const auditCleanupJob = async () => {
+  try {
+    if (process.env.AUDIT_CLEANUP_ENABLED === "true") {
+      const removed = await runAuditCleanup(pool);
+      app.log.info({ removed }, "Audit cleanup removed technical rows");
+    } else {
+      app.log.info({ preview: await previewAuditCleanup(pool) }, "Audit cleanup is disabled (dry run only)");
+    }
+  } catch (error) {
+    app.log.error({ err: error }, "Audit cleanup failed");
+  }
+};
+const auditCleanupTimer = setInterval(() => { void auditCleanupJob(); }, 7 * 24 * 60 * 60 * 1000);
+auditCleanupTimer.unref(); }, 24 * 60 * 60 * 1000);
 workerDifferenceSweepTimer.unref();
 void workerDifferenceSweep();
