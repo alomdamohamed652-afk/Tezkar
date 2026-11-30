@@ -81,6 +81,7 @@ export function Sidebar({active}:{active:string}){
  const [sidebarPreferences,setSidebarPreferences]=useState<SidebarPreferences>(defaultSidebarPreferences);
  const [preferencesReady,setPreferencesReady]=useState(false);
  const [isMobile,setIsMobile]=useState(false);
+ const [mobileOpen,setMobileOpen]=useState(false);
  useEffect(()=>{
   const media=window.matchMedia("(max-width: 1100px)");
   const sync=()=>setIsMobile(media.matches);
@@ -88,6 +89,14 @@ export function Sidebar({active}:{active:string}){
   media.addEventListener("change",sync);
   return()=>media.removeEventListener("change",sync);
  },[]);
+ useEffect(()=>{if(!isMobile)setMobileOpen(false);},[isMobile]);
+ useEffect(()=>{
+  if(!mobileOpen)return;
+  const prev=document.body.style.overflow;document.body.style.overflow="hidden";
+  const onKey=(e:KeyboardEvent)=>{if(e.key==="Escape")setMobileOpen(false)};
+  window.addEventListener("keydown",onKey);
+  return()=>{document.body.style.overflow=prev;window.removeEventListener("keydown",onKey)};
+ },[mobileOpen]);
  const preferenceIdentity=session?.username?.trim().toLowerCase()||session?.employeeId||"account";
  const preferenceKey=session? `tezkar_sidebar_state_${preferenceIdentity}`:null;
  useEffect(()=>{
@@ -159,8 +168,16 @@ export function Sidebar({active}:{active:string}){
    return Boolean(session?.activeRecords?.[item.conditional]);
  })})).filter(group=>group.items.length),[permissions,session]);
  async function logout(){notifyApiSessionChanged("logout");await api("/api/auth/logout",{method:"POST"}).catch(()=>{});window.location.replace("/login");}
- return <aside className={"sidebar"+(!isMobile&&sidebarPreferences.collapsed?" sidebar-collapsed":"")+(preferencesReady?" sidebar-ready":" sidebar-restoring")}>
+ return <>
+ {isMobile&&<div className="mobile-bar">
+  <button type="button" className="mobile-menu-btn" onClick={()=>setMobileOpen(v=>!v)} aria-label={mobileOpen?"إغلاق القائمة":"فتح القائمة"} aria-expanded={mobileOpen} aria-controls="app-sidebar">{mobileOpen?"✕":"☰"}</button>
+  <Link className="mobile-bar-brand" href="/"><img src="https://raw.githubusercontent.com/alomdamohamed652-afk/Tezkar/main/tezkar%20logo.png" alt="شعار تذكار" /><b>تذكار</b></Link>
+  <Link className="mobile-bell" href="/notifications" aria-label="الإشعارات">♧{unreadNotificationCount>0&&<span className="nav-count-badge">{unreadNotificationCount>99?"99+":unreadNotificationCount}</span>}</Link>
+ </div>}
+ {isMobile&&<div className={"sidebar-backdrop"+(mobileOpen?" open":"")} onClick={()=>setMobileOpen(false)} aria-hidden="true"></div>}
+ <aside id="app-sidebar" onClick={e=>{if(isMobile&&(e.target as HTMLElement).closest("a"))setMobileOpen(false)}} className={"sidebar"+(!isMobile&&sidebarPreferences.collapsed?" sidebar-collapsed":"")+(preferencesReady?" sidebar-ready":" sidebar-restoring")+(isMobile?" sidebar-drawer"+(mobileOpen?" open":""):"")}>
    <div className="brand">
+   {isMobile&&<button type="button" className="drawer-close-btn" onClick={()=>setMobileOpen(false)} aria-label="إغلاق القائمة">✕</button>}
     <div className="brand-mark"><img src="https://raw.githubusercontent.com/alomdamohamed652-afk/Tezkar/main/tezkar%20logo.png" alt="شعار تذكار" /></div>
     <div className="brand-copy"><div className="brand-name">تذكار</div><div className="brand-sub">إدارة وتشغيل المصنع</div></div>
     {!isMobile&&<button type="button" className="sidebar-collapse-toggle" onClick={toggleSidebar} aria-label={sidebarPreferences.collapsed?"توسيع القائمة":"تصغير القائمة"} title={sidebarPreferences.collapsed?"توسيع القائمة":"تصغير القائمة"}>{sidebarPreferences.collapsed?"‹":"›"}</button>}
@@ -186,5 +203,6 @@ export function Sidebar({active}:{active:string}){
     <Link className={"nav-item"+(active==="/account"?" active":"")} href="/account" prefetch><span className="nav-icon">◉</span><span className="nav-label">حسابي</span></Link>
     <button className="nav-item logout-item" onClick={logout}><span className="nav-icon">↪</span><span className="nav-label">تسجيل الخروج</span></button>
    </div>
- </aside>;
+ </aside>
+ </>;
 }
