@@ -6,6 +6,7 @@ import { AppError } from "../../http/errors.js";
 import { authenticateRequest } from "../auth/auth.middleware.js";
 import { requirePermission } from "../rbac/permission.guard.js";
 import { assertSafeBackupTarget, maskedTarget } from "./backup-guard.js";
+import { requireAdminGate } from "./admin-gate.routes.js";
 import { setPin, verifyPin } from "./backup-pin.service.js";
 import { requestPinReset, completePinReset } from "./backup-pin-reset.js";
 import { restoreFromSnapshot, type RestoreMode } from "./backup-snapshot-restore.service.js";
@@ -60,9 +61,10 @@ const pinBody = z.object({ pin: z.string(), confirm: z.string().optional() });
 
 export async function backupSystemRoutes(app: FastifyInstance): Promise<void> {
   const pre = [authenticateRequest, requirePermission("system.backup.restore")];
+  const gated = [...pre, requireAdminGate];
   const uid = (r: FastifyRequest) => r.user!.userId;
 
-  app.get("/api/backup-system/status", { preHandler: pre }, async request => {
+  app.get("/api/backup-system/status", { preHandler: gated }, async request => {
     let target: string | null = null; let configured = true; let problem: string | null = null;
     try { target = maskedTarget(assertSafeBackupTarget(process.env.DATABASE_URL, process.env.BACKUP_DATABASE_URL)); } catch (e) { configured = false; problem = e instanceof Error ? e.message : String(e); }
     const pin = await pool.query("SELECT locked_until, reset_requested_at FROM backup_pins WHERE user_id=$1", [uid(request)]);
@@ -97,7 +99,7 @@ export async function backupSystemRoutes(app: FastifyInstance): Promise<void> {
     return { ok: true };
   });
 
-  app.post("/api/backup-system/snapshots", { preHandler: pre }, async request => {
+  app.post("/api/backup-system/snapshots", { preHandler: gated }, async request => {
     const b = pinBody.parse(request.body);
     await requirePin(uid(request), b.pin, "SNAPSHOT_CREATE", request.ip);
     needConfirm(b.confirm, CONFIRM.snapshot);
@@ -114,7 +116,7 @@ export async function backupSystemRoutes(app: FastifyInstance): Promise<void> {
     }
   });
 
-  app.post("/api/backup-system/snapshots/:id/compare", { preHandler: pre }, async request => {
+  app.post("/api/backup-system/snapshots/:id/compare", { preHandler: gated }, async request => {
     const { id } = z.object({ id: z.string().uuid() }).parse(request.params);
     const b = pinBody.parse(request.body);
     await requirePin(uid(request), b.pin, "SNAPSHOT_COMPARE", request.ip);
@@ -129,7 +131,7 @@ export async function backupSystemRoutes(app: FastifyInstance): Promise<void> {
     return { schemaName: schema, tables: rows, identicalCount: rows.filter(r => r.identical).length, differentCount: rows.filter(r => !r.identical).length };
   });
 
-  app.delete("/api/backup-system/snapshots/:id", { preHandler: pre }, async request => {
+  app.delete("/api/backup-system/snapshots/:id", { preHandler: gated }, async request => {
     const { id } = z.object({ id: z.string().uuid() }).parse(request.params);
     const b = pinBody.parse(request.body);
     await requirePin(uid(request), b.pin, "SNAPSHOT_DROP", request.ip);
@@ -148,7 +150,7 @@ export async function backupSystemRoutes(app: FastifyInstance): Promise<void> {
   // FULL (delete everything that is not in the snapshot) is disabled unless BACKUP_ALLOW_FULL_MATCH=true is set
   // on the server AND the manager types the exact snapshot name plus the full-match phrase.
   const restoreBody = z.object({ pin: z.string(), confirm: z.string().optional(), mode: z.enum(["ADD", "UPDATE", "FULL"]), apply: z.boolean().default(false), snapshotName: z.string().optional() });
-  app.post("/api/backup-system/snapshots/:id/restore", { preHandler: pre }, async request => {
+  app.post("/api/backup-system/snapshots/:id/restore", { preHandler: gated }, async request => {
     const { id } = z.object({ id: z.string().uuid() }).parse(request.params);
     const b = restoreBody.parse(request.body);
     const mode = b.mode as RestoreMode;
@@ -176,7 +178,7 @@ export async function backupSystemRoutes(app: FastifyInstance): Promise<void> {
     }
   });
 
-  app.post("/api/backup-system/scheduler", { preHandler: pre }, async request => {
+  app.post("/api/backup-system/scheduler", { preHandler: gated }, async request => {
     const b = z.object({ pin: z.string(), confirm: z.string().optional(), enabled: z.boolean() }).parse(request.body);
     await requirePin(uid(request), b.pin, "SCHEDULER_SET", request.ip);
     needConfirm(b.confirm, b.enabled ? CONFIRM.enable : CONFIRM.disable);
@@ -186,7 +188,7 @@ export async function backupSystemRoutes(app: FastifyInstance): Promise<void> {
     return { ok: true, enabled: b.enabled };
   });
 
-  app.get("/api/backup-system/logs", { preHandler: pre }, async request => {
+  app.get("/api/backup-system/logs", { preHandler: gated }, async request => {
     const q = z.object({ userId: z.string().uuid().optional(), limit: z.coerce.number().int().min(1).max(200).default(50) }).parse(request.query);
     const r = await pool.query(
       `SELECT r.id, r.operation, r.mode, r.status, r.summary, r.error, r.created_at, u.username

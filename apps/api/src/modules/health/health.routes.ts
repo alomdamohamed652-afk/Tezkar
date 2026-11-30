@@ -1,3 +1,4 @@
+import { requireAdminGate } from "../backup/admin-gate.routes.js";
 import type { FastifyInstance } from "fastify";
 import { pool } from "../../db/pool.js";
 import { AppError } from "../../http/errors.js";
@@ -40,7 +41,7 @@ export async function healthRoutes(app: FastifyInstance) {
 
   // Live system health for the system manager only: DB latency, last
   // migration, last backup, failed logins, recent server errors.
-  app.get("/api/health/admin", { preHandler: [authenticateRequest] }, async request => {
+  app.get("/api/health/admin", { preHandler: [authenticateRequest, requireAdminGate] }, async request => {
     await assertSystemManager(request.user!.userId);
     return getAdminHealth();
   });

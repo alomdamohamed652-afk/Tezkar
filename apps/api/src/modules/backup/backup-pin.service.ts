@@ -71,3 +71,15 @@ export async function notifyManagersOfLock(db: Q, lockedUserId: string): Promise
     "INSERT INTO backup_runs(operation,status,actor_user_id,summary) VALUES('PIN_LOCKED','DENIED',$1,$2::jsonb)",
     [lockedUserId, JSON.stringify({ reason: "two_wrong_pins", notified: mgrs.rows.length })]);
 }
+
+// Read-only PIN check for the page gate: never changes the failed counter or the permanent lock.
+export async function checkPinOnly(db: Q, userId: string, pin: string): Promise<PinResult> {
+  const r = await db.query("SELECT pin_hash,salt,locked_until FROM backup_pins WHERE user_id=$1", [userId]);
+  const row = r.rows[0];
+  if (!row) return { ok: false, code: "NO_PIN", message: "لم يتم تعيين رمز النسخ الاحتياطي لهذا الحساب" };
+  const lockedUntil = row.locked_until ? new Date(String(row.locked_until)) : null;
+  if (lockedUntil && lockedUntil.getTime() > Date.now()) return { ok: false, code: "LOCKED", message: "الحساب مقفول في نظام النسخ الاحتياطي", lockedUntil };
+  const derived = await derive(PIN_PATTERN.test(pin) ? pin : "000000x", Buffer.from(String(row.salt), "hex"));
+  const good = PIN_PATTERN.test(pin) && timingSafeEqual(derived, Buffer.from(String(row.pin_hash), "hex"));
+  return good ? { ok: true } : { ok: false, code: "BAD_PIN", message: "الرمز غير صحيح" };
+}

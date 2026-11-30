@@ -1,3 +1,4 @@
+import { requireAdminGate } from "../backup/admin-gate.routes.js";
 import type { FastifyInstance } from "fastify";
 import { createHash } from "node:crypto";
 import { z } from "zod";
@@ -281,7 +282,7 @@ export async function authRoutes(app: FastifyInstance) {
     return { data: { success: true, revokedSessions: revoked, message: "تم تسجيل الخروج من جميع الأجهزة" } };
   });
 
-  app.get("/api/admin/security/accounts", { preHandler: authenticateRequest }, async (request) => {
+  app.get("/api/admin/security/accounts", { preHandler: [authenticateRequest, requireAdminGate] }, async (request) => {
     const roles = request.user?.roleCodes ?? [];
     if (!roles.some((role) => ["admin", "manager", "owner"].includes(role.toLowerCase()))) {
       throw new AppError("FORBIDDEN", "هذه الصفحة متاحة للإدارة فقط", 403);
@@ -292,7 +293,7 @@ export async function authRoutes(app: FastifyInstance) {
     return { data: result.rows };
   });
 
-  app.get("/api/admin/security/audit", { preHandler: authenticateRequest }, async (request) => {
+  app.get("/api/admin/security/audit", { preHandler: [authenticateRequest, requireAdminGate] }, async (request) => {
     const roles = request.user?.roleCodes ?? [];
     if (!roles.some((role) => ["admin", "manager", "owner"].includes(role.toLowerCase()))) {
       throw new AppError("FORBIDDEN", "هذه الصفحة متاحة للإدارة فقط", 403);
