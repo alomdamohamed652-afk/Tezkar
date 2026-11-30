@@ -168,6 +168,28 @@ export default function ProductionPage(){
  const normalizeNumber=(v:string)=>v.replace(/[٠-٩]/g,d=>String("٠١٢٣٤٥٦٧٨٩".indexOf(d))).replace(/[٬،]/g,"").replace(/٫/g,".");
  const isShiftWage=resolvedMethod==="PER_DAY";
 
+ const [autoBonusPreview,setAutoBonusPreview]=useState<{key:string;amount:number;description:string}|null>(null);
+ const [autoBonusError,setAutoBonusError]=useState("");
+ const canPreviewBonus=has("production.create")&&(has("production.entry_adjust")||has("production.adjustments.create"));
+ // Match the exact quantity sent to POST, including daily-wage records (quantity 1).
+ const previewQuantity=isShiftWage?1:Number(normalizeNumber(quantity||"0"));
+ const previewEligible=canPreviewBonus&&!!stageId&&!!productId&&previewQuantity>0&&Number.isFinite(previewQuantity)&&!(Number(normalizeNumber(bonusAmount||"0"))>0)&&!bonusReason.trim();
+ const bonusPreviewKey=JSON.stringify([orderStageId,stageId,productId,previewQuantity,bonusAmount,bonusReason]);
+ const liveAutoBonus=previewEligible&&autoBonusPreview?.key===bonusPreviewKey?autoBonusPreview:null;
+ useEffect(()=>{
+  let current=true;
+  setAutoBonusError("");
+  if(!previewEligible){setAutoBonusPreview(null);return;}
+  const timer=window.setTimeout(()=>{
+   const q=new URLSearchParams({stageId,productId,quantity:String(previewQuantity)});
+   if(orderStageId)q.set("orderStageId",orderStageId);
+   api<{data:{amount:number;description:string}|null}>("/api/production/auto-bonus-preview?"+q.toString()).then(r=>{
+    if(current)setAutoBonusPreview(r.data?{key:bonusPreviewKey,...r.data}:null);
+   }).catch(()=>{if(current){setAutoBonusPreview(null);setAutoBonusError("تعذر عرض البونص التلقائي. هيتحسب من جديد عند الحفظ.");}});
+  },300);
+  return()=>{current=false;window.clearTimeout(timer)};
+ },[previewEligible,bonusPreviewKey,stageId,productId,orderStageId,previewQuantity]);
+
  const activeEmployees=useMemo(()=>employees.filter(x=>x.is_active!==false),[employees]);
  const employeeOptions=useMemo(()=>activeEmployees.filter(x=>x.full_name).map(x=>({value:x.id,label:x.full_name,meta:x.code})),[activeEmployees]);
  const productOptions=useMemo(()=>products.map(x=>({value:x.id,label:x.name})),[products]);
@@ -357,9 +379,11 @@ export default function ProductionPage(){
         <label>خصم<input inputMode="decimal" value={deductionAmount} onChange={e=>setDeductionAmount(e.target.value)} placeholder="٠"/></label>
         <label>بيان الخصم<input value={deductionReason} onChange={e=>setDeductionReason(e.target.value)} placeholder="مثال: هالك زائد"/></label>
       </div>
+      {liveAutoBonus&&<div role="status" style={{padding:12,marginTop:12,borderRadius:10,background:"#ecfdf3",color:"#067647"}}><strong>بونص تلقائي: {formatMoney(liveAutoBonus.amount)} جنيه</strong><div className="form-hint">{liveAutoBonus.description} · بيتأكد من القاعدة وقت الحفظ</div></div>}
+      {autoBonusError&&<div role="status" className="form-hint">{autoBonusError}</div>}
       {canViewProductionFinancials&&<div className="production-total-preview">
         <span>إجمالي مستحق العامل</span>
-        <strong>{formatMoney(calculatedBase + Number(normalizeNumber(bonusAmount||"0")) - Number(normalizeNumber(deductionAmount||"0")))}</strong>
+        <strong>{formatMoney(calculatedBase + (liveAutoBonus?.amount??Number(normalizeNumber(bonusAmount||"0"))) - Number(normalizeNumber(deductionAmount||"0")))}</strong>
       </div>}
     </div>}
    </div>
