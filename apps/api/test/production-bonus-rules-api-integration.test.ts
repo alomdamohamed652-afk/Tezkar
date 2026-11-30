@@ -99,14 +99,16 @@ test("production bonus rules: CRUD, audit and best-threshold selection", {
     assert.equal(created.statusCode, 201, created.body);
     const rule1 = created.json().data;
     const created2 = await server.inject({ method: "POST", url: "/api/production/bonus-rules", headers,
-      payload: { name: "3000 bonus", stageId: stage.id, minQuantity: 3000, bonusAmount: 120, description: "بونص إنتاج 3000" } });
+      payload: { name: "2000 bonus", stageId: stage.id, minQuantity: 2000, bonusAmount: 80, description: "بونص إنتاج 2000" } });
     assert.equal(created2.statusCode, 201, created2.body);
 
     const client = await apiPool.connect();
     try {
       assert.equal(await findAutoBonusRule(client, { stageId: stage.id, productId: product.id, quantity: 1499 }), null);
       assert.equal((await findAutoBonusRule(client, { stageId: stage.id, productId: product.id, quantity: 1500 }))?.bonus_amount, 50);
-      assert.equal((await findAutoBonusRule(client, { stageId: stage.id, productId: product.id, quantity: 3100 }))?.bonus_amount, 120);
+      assert.equal((await findAutoBonusRule(client, { stageId: stage.id, productId: product.id, quantity: 2100 }))?.bonus_amount, 80, "only the highest reached tier");
+      assert.equal((await findAutoBonusRule(client, { stageId: stage.id, productId: product.id, quantity: 2000 }))?.bonus_amount, 80);
+      assert.equal((await findAutoBonusRule(client, { stageId: stage.id, productId: product.id, quantity: 1999 }))?.bonus_amount, 50);
     } finally {
       client.release();
     }
