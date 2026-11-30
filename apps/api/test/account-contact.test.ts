@@ -43,7 +43,7 @@ test("Account contact: manual email/phone save, unverified email, duplicates rej
     const patch = (c: string, payload: object) => app.inject({ method: "PATCH", url: "/api/account/contact", headers: { cookie: c }, payload });
     const prof = async (c: string) => (await app.inject({ method: "GET", url: "/api/account/profile", headers: { cookie: c } })).json().data;
     assert.equal((await patch(w1, { email: "a@example.com", phone: "01012345678" })).statusCode, 200);
-    let p = await prof(w1);
+    const p = await prof(w1);
     assert.equal(p.email, "a@example.com"); assert.equal(p.phone, "01012345678"); assert.equal(p.email_verified_at, null);
     assert.equal((await patch(w2, { phone: "+20 101 234 5678" })).statusCode, 409, "same mobile on another account is rejected");
     assert.equal((await patch(w2, { email: "A@example.com" })).statusCode, 409, "same email rejected");
