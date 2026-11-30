@@ -50,6 +50,7 @@ import { accountHealthRoutes } from "./modules/account-health/account-health.rou
 import { administrativeSettlementRoutes } from "./modules/account-health/administrative-settlement.routes.js";
 import { productionBonusRuleRoutes } from "./modules/production/bonus-rules.routes.js";
 import { backupRoutes } from "./modules/backup/backup.routes.js";
+import { backupSystemRoutes, startBackupScheduler } from "./modules/backup/backup-system.routes.js";
 import { dataTransferRoutes } from "./modules/data-transfer/data-transfer.routes.js";
 
 const app = Fastify({
@@ -132,6 +133,8 @@ app.setErrorHandler((error, request, reply) => {
 });
 
 await app.register(backupRoutes);
+await app.register(backupSystemRoutes);
+startBackupScheduler();
 await app.register(accountHealthRoutes);
 await app.register(administrativeSettlementRoutes);
 await app.register(productionBonusRuleRoutes);
