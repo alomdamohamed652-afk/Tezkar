@@ -206,6 +206,15 @@ export type AuditDescription = {
   module: string; action: [string, string]; entity: [string, string]; summary: string; summaryHint: string; technical: boolean;
 };
 
+const PAST: Record<string, string> = {
+  create: "أضاف", CREATE: "أضاف", update: "عدّل", edit: "عدّل", delete: "حذف", permanent_delete: "حذف نهائيًا", restore: "استرجع",
+  approve: "اعتمد", approve_and_pay: "اعتمد وصرف", reject: "رفض", cancel: "ألغى", pay: "صرف", payout: "صرف", repay: "سدّد",
+  repay_from_dues: "سدّد من المستحقات", reverse: "عكس", reopen: "أعاد فتح", close: "أغلق", transfer: "حوّل", settle: "سوّى",
+  import: "استورد", export: "صدّر", print: "طبع", generate: "أنشأ", activate: "فعّل", deactivate: "أوقف", review: "راجع",
+  update_personal: "عدّل البيانات الشخصية لـ", update_contact: "عدّل بيانات التواصل لـ", change_password: "غيّر كلمة المرور",
+  adjust: "سوّى كمية", release: "أفرج عن"
+};
+
 const s = (v: unknown) => (v === undefined || v === null || v === "" ? "" : String(v));
 
 export function describeAudit(r: AuditRowLike): AuditDescription {
@@ -230,9 +239,9 @@ export function describeAudit(r: AuditRowLike): AuditDescription {
     ? ` بمبلغ ${Number(d.amount).toLocaleString("en-US", { maximumFractionDigits: 2 })}` : "";
   const month = s(d.period_month) ? ` شهر ${s(d.period_month).slice(0, 7)}` : "";
   let summary: string;
-  if (r.action === "login" || r.action === "logout" || r.action === "logout_all_devices") summary = action[0];
+  if (r.action === "login" || r.action === "logout" || r.action === "logout_all_devices") summary = r.action === "login" ? "سجّل دخول" : r.action === "logout" ? "سجّل خروج" : "سجّل خروج من كل الأجهزة";
   else {
-    summary = `${action[0]} ${entity[0]}${code ? " " + code : ""}${who && who !== code ? " لـ " + who : ""}${month}${amount}`;
+    summary = `${PAST[r.action] ?? action[0]} ${entity[0]}${code ? " " + code : ""}${who && who !== code ? " لـ " + who : ""}${month}${amount}`;
   }
   return { module, action, entity, summary, summaryHint: s(d.reason) ? `السبب: ${s(d.reason)}` : action[1], technical: false };
 }
