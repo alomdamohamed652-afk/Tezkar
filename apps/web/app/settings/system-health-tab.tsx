@@ -1,6 +1,7 @@
 "use client";
 import {useEffect,useState} from "react";
 import {api} from "../../lib/api";
+import {SecurityBlocks} from "./security-blocks";
 
 type Health={
  status:string;
@@ -28,6 +29,7 @@ export function SystemHealthTab(){
  return <section>
  {error&&<div className="alert error">{error}</div>}
  {loading&&<div className="card">جارٍ تحميل صحة النظام...</div>}
+ <SecurityBlocks/>
  {health&&<>
   {Object.values(health.diagnostics).some(group=>Object.values(group).some(available=>!available))&&<div className="alert error">بعض بيانات التشخيص غير متاحة بسبب فشل استعلام أو اختلاف في المخطط؛ القيم الافتراضية لا تعني عدم وجود سجلات.</div>}
   <div className="stats">
