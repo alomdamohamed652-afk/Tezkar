@@ -53,7 +53,8 @@ export function ReceiptDocument({ receipt, variant, methodLabel }: { receipt: Se
         </>}
         {receipt.unallocatedAmount > 0.009 && <div className="rt-row"><span>حساب عام / فروق</span><span><bdi>{fmtNum(receipt.unallocatedAmount)}</bdi></span></div>}
         <div className="rt-line" />
-        <div className="rt-row rt-bold rt-total"><span>الإجمالي</span><span><bdi>{fmtNum(receipt.payment.amount)}</bdi> ج.م</span></div>
+        {(receipt.payment.advanceAmount ?? 0) > 0 && <><div className="rt-row"><span>إجمالي المستحق</span><span><bdi>{fmtNum(receipt.payment.grossAmount ?? receipt.payment.amount)}</bdi></span></div><div className="rt-row"><span>خصم سلفة</span><span><bdi>{fmtNum(receipt.payment.advanceAmount ?? 0)}</bdi></span></div></>}
+        <div className="rt-row rt-bold rt-total"><span>{(receipt.payment.advanceAmount ?? 0) > 0 ? "المدفوع" : "الإجمالي"}</span><span><bdi>{fmtNum(receipt.payment.amount)}</bdi> ج.م</span></div>
         <div className="rt-line" />
         <div className="rt-center">توقيع المستلم: ____________</div>
       </div>
@@ -111,7 +112,8 @@ export function ReceiptDocument({ receipt, variant, methodLabel }: { receipt: Se
         </section>
       )}
       {receipt.unallocatedAmount > 0.009 && <p>مبلغ غير موزع على إنتاج (حساب عام / فروق): <bdi>{fmtNum(receipt.unallocatedAmount)}</bdi> ج.م</p>}
-      <div className="ra-total">إجمالي التسوية: <bdi>{fmtNum(receipt.payment.amount)}</bdi> ج.م</div>
+      {(receipt.payment.advanceAmount ?? 0) > 0 && <div className="ra-total" style={{fontSize:"inherit"}}>إجمالي المستحق: <bdi>{fmtNum(receipt.payment.grossAmount ?? receipt.payment.amount)}</bdi> ج.م · خصم سلفة: <bdi>{fmtNum(receipt.payment.advanceAmount ?? 0)}</bdi> ج.م</div>}
+      <div className="ra-total">{(receipt.payment.advanceAmount ?? 0) > 0 ? "المدفوع فعليًا" : "إجمالي التسوية"}: <bdi>{fmtNum(receipt.payment.amount)}</bdi> ج.م</div>
       <footer className="ra-sign"><div>توقيع المستلم: ______________________</div><div>توقيع المحاسب: ______________________</div></footer>
     </div>
   );
