@@ -9,6 +9,8 @@ type Item={id:string;code:string;name:string};
 type Group={id:string;name:string;packaging_type:string;total_quantity:number;pieces_per_code:number;code_count:number;generated_codes:number;printed_codes:number;product_name?:string|null;order_code?:string|null;created_at:string;notes?:string|null;codes?:Code[]};
 type Code={id:string;code:string;quantity:number;weight_grams:string|number|null;status:string;first_printed_at:string|null;notes?:string|null;employees?:{id:string;name:string;code:string}[];print_snapshot?:any};
 type Account={id:string;username:string;name:string};
+type Source={id:string;code:string;name:string|null;type?:string;productIds:string[]};
+const WAREHOUSE_TYPE_LABELS:Record<string,string>={RAW_MATERIAL:"مواد خام",WIP:"تحت التشغيل",FINISHED_GOODS:"منتجات جاهزة"};
 type Company={companyName?:string;address?:string|null;phone?:string|null;logoUrl?:string|null;complaintsPhone?:string|null};
 type LabelLayout={width:number;height:number;margin:number};
 type ScanResult={value:string;result:string;code:(Code&{id:string;product_id?:string;name?:string;packaging_type?:string;product_name?:string;display_product_name?:string|null;order_code?:string;weight_min_kg?:string|null;weight_max_kg?:string|null})|null;carton?:any};
@@ -32,6 +34,7 @@ function SearchableEmployeeSelect({employees,value,onChange,placeholder,disabled
 export default function ReverseCodingPage(){
  const {has}=usePermissions();
  const [groups,setGroups]=useState<Group[]>([]),[products,setProducts]=useState<Item[]>([]),[employees,setEmployees]=useState<Item[]>([]),[accounts,setAccounts]=useState<Account[]>([]),[currentUserId,setCurrentUserId]=useState("");
+ const [sourceKind,setSourceKind]=useState<"warehouse"|"order">("warehouse"),[sourceId,setSourceId]=useState(""),[warehouseSources,setWarehouseSources]=useState<Source[]>([]),[orderSources,setOrderSources]=useState<Source[]>([]);
  const [company,setCompany]=useState<Company>({}),[search,setSearch]=useState(""),[selected,setSelected]=useState<Group|null>(null);
  const [packaging,setPackaging]=useState("كرتونة"),[productId,setProductId]=useState(""),[perCode,setPerCode]=useState("600"),[codeCount,setCodeCount]=useState("1"),[weightMinKg,setWeightMinKg]=useState(""),[weightMaxKg,setWeightMaxKg]=useState(""),[displayProductName,setDisplayProductName]=useState("");
  const [busy,setBusy]=useState(false),[error,setError]=useState(""),[selectedCodes,setSelectedCodes]=useState<string[]>([]);
@@ -46,14 +49,18 @@ export default function ReverseCodingPage(){
  const [labelSaved,setLabelSaved]=useState(false);
  const videoRef=useRef<HTMLVideoElement|null>(null),streamRef=useRef<MediaStream|null>(null),frameRef=useRef<number>(0),detectorRef=useRef<any>(null),scanBusyRef=useRef(false),lastDetectedRef=useRef("");
  async function load(){
-  try{const [g,b,logs]=await Promise.all([api<{data:Group[]}>("/api/reverse-coding/groups"),api<{data:{products:Item[];employees:Item[];users:Account[];currentUserId:string;company:Company;labelSettings:LabelLayout}}>("/api/reverse-coding/bootstrap"),api<{data:ScanLog[]}>("/api/reverse-coding/scans")]);
-   setGroups(g.data);setRecentScans(logs.data);setProducts(b.data.products);setEmployees(b.data.employees);setAccounts(b.data.users??[]);setCurrentUserId(b.data.currentUserId);setCodedById(b.data.currentUserId);setReceivedById(b.data.currentUserId);setCompany(b.data.company??{});
+  try{const [g,b,logs]=await Promise.all([api<{data:Group[]}>("/api/reverse-coding/groups"),api<{data:{products:Item[];sources?:{warehouses:Source[];orders:Source[]};employees:Item[];users:Account[];currentUserId:string;company:Company;labelSettings:LabelLayout}}>("/api/reverse-coding/bootstrap"),api<{data:ScanLog[]}>("/api/reverse-coding/scans")]);
+   setGroups(g.data);setRecentScans(logs.data);setProducts(b.data.products);setWarehouseSources(b.data.sources?.warehouses??[]);setOrderSources(b.data.sources?.orders??[]);setEmployees(b.data.employees);setAccounts(b.data.users??[]);setCurrentUserId(b.data.currentUserId);setCodedById(b.data.currentUserId);setReceivedById(b.data.currentUserId);setCompany(b.data.company??{});
    setCompanyName(b.data.company?.companyName??"");setAddress(b.data.company?.address??"");setPhone(b.data.company?.phone??"");setLogoUrl(b.data.company?.logoUrl??"");setComplaintsPhone(b.data.company?.complaintsPhone??"");
    const layout=b.data.labelSettings??{width:80,height:50,margin:2};setLabelSize(layout);setLabelPreset(["80x50","100x150","100x100","60x40","50x30","40x30"].includes(`${layout.width}x${layout.height}`)?`${layout.width}x${layout.height}`:"custom");
   }catch(e){setError(e instanceof Error?e.message:"تعذر تحميل نظام التكويد العكسي");}
  }
  useEffect(()=>{if(has("reverse_coding.view"))void load();},[has]);
  const filtered=useMemo(()=>groups.filter(g=>(g.name+" "+g.packaging_type+" "+(g.order_code??"")).toLowerCase().includes(search.toLowerCase())),[groups,search]);
+ const sourceList=sourceKind==="warehouse"?warehouseSources:orderSources;
+ const sourceOptions=useMemo(()=>sourceList.map(x=>({value:x.id,label:x.name||x.code,meta:sourceKind==="warehouse"?(WAREHOUSE_TYPE_LABELS[x.type??""]??x.code):x.code})),[sourceList,sourceKind]);
+ const productOptions=useMemo(()=>{const ids=new Set(sourceList.find(x=>x.id===sourceId)?.productIds??[]);return products.filter(x=>ids.has(x.id)).map(x=>({value:x.id,label:x.name,meta:x.code}));},[sourceList,sourceId,products]);
+ function changeSourceKind(kind:"warehouse"|"order"){setSourceKind(kind);setSourceId("");setProductId("");setDisplayProductName("");}
  async function createGroup(e:FormEvent){
   e.preventDefault();setBusy(true);setError("");
   try{const r=await api<{data:Group}>("/api/reverse-coding/groups",{method:"POST",body:JSON.stringify({packagingType:packaging,productId,displayProductName:displayProductName.trim()||null,codeCount:Number(codeCount),piecesPerCode:Number(perCode),weightMinKg:weightMinKg===""?null:Number(weightMinKg),weightMaxKg:weightMaxKg===""?null:Number(weightMaxKg)})});
@@ -130,7 +137,11 @@ export default function ReverseCodingPage(){
    {has("reverse_coding.manage")&&<form onSubmit={createGroup} style={panel}>
     <h2 style={{fontSize:20,fontWeight:900,margin:"0 0 14px"}}>تجهيز أكواد الكراتين</h2>
     <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(min(100%,300px),1fr))",gap:"16px 20px",maxWidth:960}}>
-     <label style={field}>المادة (المنتج الرئيسي)<SearchableSelect value={productId} onChange={v=>{setProductId(v);setDisplayProductName("");}} options={products.map(x=>({value:x.id,label:x.name,meta:x.code}))} placeholder="اختر المنتج" searchPlaceholder="ابحث باسم المنتج أو كوده"/></label>
+     <div style={{...field,gridColumn:"1/-1"}}>مصدر المنتج
+      <div role="group" aria-label="مصدر المنتج" style={{display:"inline-flex",gap:6}}>{(["warehouse","order"] as const).map(k=><button key={k} type="button" aria-pressed={sourceKind===k} onClick={()=>changeSourceKind(k)} style={{border:"1px solid var(--border,#d1d5db)",borderRadius:9,padding:"8px 18px",fontWeight:750,cursor:"pointer",background:sourceKind===k?"#1d4ed8":"transparent",color:sourceKind===k?"#fff":"inherit"}}>{k==="warehouse"?"من مخزن":"من طلبية"}</button>)}</div>
+     </div>
+     <label style={field}>{sourceKind==="warehouse"?"المخزن":"الطلبية"}<SearchableSelect value={sourceId} onChange={v=>{setSourceId(v);setProductId("");setDisplayProductName("");}} options={sourceOptions} placeholder={sourceKind==="warehouse"?"اختر المخزن":"اختر الطلبية"} searchPlaceholder={sourceKind==="warehouse"?"ابحث باسم المخزن":"ابحث بكود الطلبية أو اسمها"}/></label>
+     <label style={field}>المنتج الرئيسي<SearchableSelect value={productId} onChange={v=>{setProductId(v);setDisplayProductName("");}} options={productOptions} disabled={!sourceId} placeholder={!sourceId?(sourceKind==="warehouse"?"اختر المخزن أولًا":"اختر الطلبية أولًا"):productOptions.length?"اختر المنتج":"لا توجد أصناف هنا"} searchPlaceholder="ابحث باسم المنتج أو كوده"/>{sourceId&&!productOptions.length&&<span className="form-hint">لا توجد أصناف في {sourceKind==="warehouse"?"هذا المخزن":"هذه الطلبية"}.</span>}</label>
      <label style={field}>نوع العبوة<input style={input} value={packaging} onChange={e=>setPackaging(e.target.value)} required/></label>
      <label style={field}>عدد الأكواد المطلوب تجهيزها<input style={input} type="number" min="1" max="5000" value={codeCount} onChange={e=>setCodeCount(e.target.value)} required/></label>
      <label style={field}>عدد القطع في كل كود<input style={input} type="number" min="1" value={perCode} onChange={e=>setPerCode(e.target.value)} required/></label>
