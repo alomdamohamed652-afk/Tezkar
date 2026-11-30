@@ -8,7 +8,6 @@ import {DuesRepaymentApprovals,DuesRepaymentWorkerCard} from "../../components/a
 
 type Advance={id:string;code:string;employee_id:string;employee_name:string;amount:number;reason:string;status:string;created_at:string;rejection_reason:string|null;repayment_method:string;installment_amount:number|null;salary_percentage:number|null;production_percentage:number|null;production_period_days?:number;production_minimum_earning?:number|null;production_installment_amount?:number|null;repaid_amount:number;remaining_amount:number;account_balance?:number;repayment_status:string};
 type SettlementResult={employee:{full_name:string};grossAmount:number;cashPaid:number;advanceRepaymentAmount:number;availableBefore:number;repayments:Array<{advanceCode:string;amount:number;remaining:number}>};
-type MyAccount={employee:{full_name:string;code:string};accountBalance:number;advances:Advance[];scheduledDeductions:Array<{period_month:string;amount:number;advance_code:string;repayment_type:string}>;ledger:Array<{id:string;code:string;entry_type:string;credit_amount:number;debit_amount:number;notes:string|null;created_at:string}>};
 type Employee={id:string;full_name:string;code:string};
 const normalizeNumber=(v:string)=>v.replace(/[٠-٩]/g,d=>String("٠١٢٣٤٥٦٧٨٩".indexOf(d))).replace(/[٬،]/g,"").replace(/٫/g,".");
 const labels:Record<string,string>={PENDING:"قيد الاعتماد",APPROVED:"معتمدة",REJECTED:"مرفوضة",PAID:"مصروفة",CANCELLED:"ملغاة"};
@@ -17,7 +16,7 @@ const repaymentLabels:Record<string,string>={FIXED_INSTALLMENT:"قسط شهري 
 export default function AdvancesPage(){
  const {has,permissions}=usePermissions();
  const [items,setItems]=useState<Advance[]>([]),[employees,setEmployees]=useState<Employee[]>([]),[employeeId,setEmployeeId]=useState(""),[amount,setAmount]=useState(""),[reason,setReason]=useState(""),[method,setMethod]=useState("CUSTOM"),[installment,setInstallment]=useState(""),[salaryPercentage,setSalaryPercentage]=useState(""),[percentage,setPercentage]=useState(""),[productionPeriodDays,setProductionPeriodDays]=useState("15"),[productionMinimumEarning,setProductionMinimumEarning]=useState(""),[productionInstallmentAmount,setProductionInstallmentAmount]=useState(""),[error,setError]=useState(""),[saving,setSaving]=useState(false);
- const [settleEmployeeId,setSettleEmployeeId]=useState(""),[settleGrossAmount,setSettleGrossAmount]=useState(""),[settleAdvanceId,setSettleAdvanceId]=useState(""),[settleRepaymentAmount,setSettleRepaymentAmount]=useState(""),[settleNotes,setSettleNotes]=useState(""),[settleAdvances,setSettleAdvances]=useState<Advance[]>([]),[settling,setSettling]=useState(false),[settlementResult,setSettlementResult]=useState<SettlementResult|null>(null),[myAccount,setMyAccount]=useState<MyAccount|null>(null);
+ const [settleEmployeeId,setSettleEmployeeId]=useState(""),[settleGrossAmount,setSettleGrossAmount]=useState(""),[settleNotes,setSettleNotes]=useState(""),[settling,setSettling]=useState(false),[settlementResult,setSettlementResult]=useState<SettlementResult|null>(null);
  const [repaymentHistoryTarget,setRepaymentHistoryTarget]=useState<Advance|null>(null);
  const [repaymentHistory,setRepaymentHistory]=useState<Array<{id:string;amount:string|number;payment_date:string;notes:string|null;created_by_username:string;source_payroll_item_id:string|null;source_payroll_payment_id?:string|null}>>([]);
  const [repaymentHistoryLoading,setRepaymentHistoryLoading]=useState(false);
@@ -29,24 +28,6 @@ export default function AdvancesPage(){
   }catch(e){setError(e instanceof Error?e.message:"تعذر تحميل السلف")}
  }
  useEffect(()=>{void load()},[employeeId]);
- useEffect(()=>{
-  if(!settleEmployeeId){setSettleAdvances([]);setSettleAdvanceId("");return}
-  let active=true;
-  api<{data:Advance[]}>("/api/advances?employeeId="+encodeURIComponent(settleEmployeeId))
-   .then(r=>{if(active){setSettleAdvances(r.data.filter(x=>x.status==="PAID"&&x.repayment_status==="OPEN"&&x.repayment_method!=="PRODUCTION_PERCENTAGE"&&Number(x.remaining_amount)>0));setSettleAdvanceId("");}})
-   .catch(e=>{if(active)setError(e instanceof Error?e.message:"تعذر تحميل سلف العامل")});
-  return()=>{active=false};
- },[settleEmployeeId]);
- // Load the picker independently from the advances ledger. The session permissions arrive
- // asynchronously, and creating an advance must not depend on permission to view the ledger.
- useEffect(()=>{
-  if(!permissions?.includes("advances.view_own")&&!permissions?.includes("advances.view"))return;
-  let active=true;
-  api<{data:MyAccount}>("/api/advances/my-account")
-   .then(r=>{if(active)setMyAccount(r.data)})
-   .catch(()=>{if(active)setMyAccount(null)});
-  return()=>{active=false};
- },[permissions,items]);
  useEffect(()=>{
   if(!permissions?.includes("advances.create"))return;
   let active=true;
@@ -91,30 +72,18 @@ export default function AdvancesPage(){
  async function settleProduction(e:FormEvent){
   e.preventDefault();setSettling(true);setError("");setSettlementResult(null);
   try{
-   const repaymentValue=settleRepaymentAmount.trim()===""?0:Number(normalizeNumber(settleRepaymentAmount));
-   const repayments=settleAdvanceId&&repaymentValue>0?[{advanceId:settleAdvanceId,amount:repaymentValue}]:[];
    const r=await api<{data:SettlementResult}>("/api/production/earnings/settlements",{method:"POST",body:JSON.stringify({
-    employeeId:settleEmployeeId,grossAmount:Number(normalizeNumber(settleGrossAmount)),notes:settleNotes.trim()||undefined,repayments
+    employeeId:settleEmployeeId,grossAmount:Number(normalizeNumber(settleGrossAmount)),notes:settleNotes.trim()||undefined,repayments:[]
    })});
-   setSettlementResult(r.data);setSettleGrossAmount("");setSettleRepaymentAmount("");setSettleAdvanceId("");setSettleNotes("");
+   setSettlementResult(r.data);setSettleGrossAmount("");setSettleNotes("");
    await load();
   }catch(e){setError(e instanceof Error?e.message:"تعذر صرف مستحقات العامل")}finally{setSettling(false)}
  }
- return <div className="app-shell"><Sidebar active="/advances"/><main className="main"><header className="topbar"><div><h1 className="page-title">السلف</h1><p className="page-subtitle">سلف الموظفين تُسجّل إداريًا فقط، مع صرف واعتماد وسجل سداد كامل.</p></div></header><section className="content">
+ return <div className="app-shell"><Sidebar active="/advances"/><main className="main"><header className="topbar"><div><h1 className="page-title">السلف</h1></div></header><section className="content">
  {error&&<div className="alert error">{error}</div>}
  {permissions?.includes("advances.dues_repay.decide")&&<DuesRepaymentApprovals/>}
  {permissions?.includes("advances.dues_repay.request_own")&&<DuesRepaymentWorkerCard/>}
- {myAccount&&<section className="card">
-  <div className="card-header"><div><h2 className="card-title">حسابي ومستحقاتي</h2><div className="form-hint">{myAccount.employee.full_name} — رصيد الحساب يشمل المستحقات المعتمدة والسلف والتسويات.</div></div></div>
-  <div className="stats-grid">
-   <div className="stat-card"><div className="stat-label">صافي رصيد الحساب</div><div className="stat-value" style={{color:Number(myAccount.accountBalance)<0?"#dc2626":"#15803d"}}>{formatMoney(myAccount.accountBalance)} ج.م</div><div className="form-hint">{Number(myAccount.accountBalance)<0?"الرصيد بالسالب يعني عليك مستحقات/سلف لم تتم تسويتها بعد.":"ده صافي رصيد حسابك الحالي."}</div></div>
-   <div className="stat-card"><div className="stat-label">السلف المفتوحة</div><div className="stat-value">{myAccount.advances.length}</div><div className="form-hint">المتبقي الإجمالي: {formatMoney(myAccount.advances.reduce((sum,a)=>sum+Number(a.remaining_amount),0))} ج.م</div></div>
-  </div>
-  {myAccount.advances.length>0&&<div className="table-wrap"><table><thead><tr><th>السلفة</th><th>الأصل</th><th>المسدّد</th><th>الباقي</th><th>طريقة السداد</th></tr></thead><tbody>{myAccount.advances.map(a=><tr key={a.id}><td>{a.code}</td><td className="money">{formatMoney(a.amount)}</td><td className="money">{formatMoney(a.repaid_amount)}</td><td className="money">{formatMoney(a.remaining_amount)}</td><td>{repaymentLabels[a.repayment_method]||a.repayment_method}</td></tr>)}</tbody></table></div>}
-  {myAccount.scheduledDeductions.length>0&&<div className="table-wrap"><h3 className="card-title" style={{margin:"12px 0"}}>استقطاعات سلف مستحقة من مرتبات لم تُصرف بعد</h3><table><thead><tr><th>الشهر</th><th>السلفة</th><th>القسط المستحق</th></tr></thead><tbody>{myAccount.scheduledDeductions.map((d,i)=><tr key={i}><td>{String(d.period_month).slice(0,7)}</td><td>{d.advance_code}</td><td className="money">{formatMoney(d.amount)} ج.م</td></tr>)}</tbody></table></div>}
-  <div className="table-wrap"><table><thead><tr><th>التاريخ</th><th>البيان</th><th>دائن</th><th>مدين</th></tr></thead><tbody>{myAccount.ledger.slice(0,8).map(x=><tr key={x.id}><td>{new Date(x.created_at).toLocaleDateString("ar-EG")}</td><td>{x.notes||x.entry_type}</td><td className="money">{formatMoney(x.credit_amount)}</td><td className="money">{formatMoney(x.debit_amount)}</td></tr>)}{!myAccount.ledger.length&&<tr><td colSpan={4}>لا توجد حركات مسجلة.</td></tr>}</tbody></table></div>
- </section>}
- {has("advances.create")&&<form className="card form-card" onSubmit={submit}><div className="card-header"><div><h2 className="card-title">إضافة سلفة لموظف</h2><div className="form-hint">العامل لا ينشئ السلفة؛ الإدارة/الحسابات تسجلها على حساب الموظف.</div></div></div>
+ {has("advances.create")&&<form className="card form-card" onSubmit={submit}><div className="card-header"><div><h2 className="card-title">إضافة سلفة لموظف</h2></div></div>
   <div className="form-grid">
    <label>الموظف<SearchableSelect value={employeeId} onChange={setEmployeeId} options={employees.filter(x=>x.id).map(x=>({value:x.id,label:x.full_name,meta:x.code}))} placeholder="اختر الموظف"/></label>
    <label>المبلغ<input type="text" inputMode="decimal" value={amount} onChange={e=>setAmount(e.target.value)} placeholder="مثال: ٥٠٠ أو 500.50" required/></label>
@@ -132,12 +101,10 @@ export default function AdvancesPage(){
   <div className="form-actions"><button className="primary-button" disabled={saving||!employeeId}>{saving?"جارٍ الحفظ...":"حفظ السلفة"}</button></div>
  </form>}
  {has("production.adjustments.create")&&<form className="card form-card" onSubmit={settleProduction}>
-  <div className="card-header"><div><h2 className="card-title">صرف مستحقات الإنتاج وتسوية السلف</h2><div className="form-hint">تكلفة الإنتاج تظل بالقيمة الإجمالية. النظام يسجل إجمالي التسوية خارجًا، واسترداد السلفة داخلًا، وصافي النقد المدفوع للعامل.</div></div></div>
+  <div className="card-header"><div><h2 className="card-title">صرف مستحقات الإنتاج وتسوية السلف</h2></div></div>
   <div className="form-grid">
    <label>العامل<SearchableSelect value={settleEmployeeId} onChange={setSettleEmployeeId} options={employees.map(x=>({value:x.id,label:x.full_name,meta:x.code}))} placeholder="اختر العامل"/></label>
    <label>إجمالي مستحقات الإنتاج المراد تسويتها (ج.م)<input type="text" inputMode="decimal" value={settleGrossAmount} onChange={e=>setSettleGrossAmount(e.target.value)} required placeholder="مثال: ٢٠٠٠"/></label>
-   <label>سلفة للخصم اليدوي (اختياري)<select value={settleAdvanceId} onChange={e=>setSettleAdvanceId(e.target.value)}><option value="">الاستقطاع الدوري فقط / بدون سلفة يدوية</option>{settleAdvances.map(a=><option key={a.id} value={a.id}>{a.code} — متبقي {formatMoney(a.remaining_amount)} ج.م</option>)}</select></label>
-   <label>مبلغ الخصم اليدوي (ج.م)<input type="text" inputMode="decimal" value={settleRepaymentAmount} onChange={e=>setSettleRepaymentAmount(e.target.value)} placeholder="مثال: ٥٠٠"/></label>
    <label style={{gridColumn:"1/-1"}}>ملاحظات (اختياري)<input value={settleNotes} onChange={e=>setSettleNotes(e.target.value)} placeholder="مثال: صرف إنتاج آخر ١٥ يومًا"/></label>
   </div>
   <div className="form-actions"><button className="primary-button" disabled={settling||!settleEmployeeId||!settleGrossAmount}>{settling?"جارٍ تسجيل التسوية...":"تأكيد الصرف والتسوية"}</button></div>
@@ -150,15 +117,15 @@ export default function AdvancesPage(){
   </div>}
  </form>}
  <section className="card"><div className="card-header"><div><h2 className="card-title">سجل السلف</h2><div className="form-hint">كل سلفة لها مبلغ أصلي، مدفوع، متبقي، وطريقة سداد.</div></div><span className="count-badge">{items.length}</span></div>
-  <div className="table-wrap"><table><thead><tr><th>الكود</th><th>الموظف</th><th>المبلغ</th><th>المدفوع</th><th>المتبقي</th><th>رصيد حساب العامل</th><th>طريقة السداد</th><th>التاريخ</th><th>الحالة</th><th>إجراء</th></tr></thead><tbody>
-  {items.map(x=><tr key={x.id}><td className="mono">{x.code}</td><td className="strong">{x.employee_name}</td><td className="money">{formatMoney(x.amount)}</td><td className="money">{formatMoney(x.repaid_amount||0)}</td><td className="money">{formatMoney(x.remaining_amount||0)}</td><td className="money" style={{color:Number(x.account_balance??0)<0?"#dc2626":undefined}}>{formatMoney(x.account_balance??0)}</td><td>{repaymentLabels[x.repayment_method]||x.repayment_method}{x.repayment_method==="FIXED_INSTALLMENT"&&x.installment_amount? <div className="form-hint">{formatMoney(x.installment_amount)} ج.م شهريًا</div>:null}{x.repayment_method==="SALARY_PERCENTAGE"&&x.salary_percentage? <div className="form-hint">{formatQuantity(x.salary_percentage,2)}% من الراتب الأساسي</div>:null}{x.repayment_method==="PRODUCTION_PERCENTAGE"? <div className="form-hint">{x.production_installment_amount?formatMoney(x.production_installment_amount)+" ج.م":formatQuantity(x.production_percentage??0,2)+"%"} كل {x.production_period_days??15} يومًا{x.production_minimum_earning? " عند بلوغ "+formatMoney(x.production_minimum_earning)+" ج.م إنتاج":""}</div>:null}{["FIXED_INSTALLMENT","SALARY_PERCENTAGE","PRODUCTION_PERCENTAGE"].includes(x.repayment_method)?<div className="form-hint">السداد يُسجل آليًا</div>:null}</td><td>{new Date(x.created_at).toLocaleString("ar-EG")}</td><td><span className={"status "+x.status.toLowerCase()}>{labels[x.status]||x.status}{x.repayment_status==="SETTLED"?" · مسددة":""}</span></td><td>
+  <div className="table-wrap"><table><thead><tr><th>الكود</th><th>الموظف</th><th>المبلغ</th><th>المتبقي</th><th>طريقة السداد</th><th>الحالة</th><th>إجراء</th></tr></thead><tbody>
+  {items.map(x=><tr key={x.id}><td className="mono">{x.code}</td><td className="strong">{x.employee_name}</td><td className="money">{formatMoney(x.amount)}</td><td className="money">{formatMoney(x.remaining_amount||0)}</td><td>{repaymentLabels[x.repayment_method]||x.repayment_method}{x.repayment_method==="FIXED_INSTALLMENT"&&x.installment_amount? <div className="form-hint">{formatMoney(x.installment_amount)} ج.م شهريًا</div>:null}{x.repayment_method==="SALARY_PERCENTAGE"&&x.salary_percentage? <div className="form-hint">{formatQuantity(x.salary_percentage,2)}% من الراتب الأساسي</div>:null}{x.repayment_method==="PRODUCTION_PERCENTAGE"? <div className="form-hint">{x.production_installment_amount?formatMoney(x.production_installment_amount)+" ج.م":formatQuantity(x.production_percentage??0,2)+"%"} كل {x.production_period_days??15} يومًا{x.production_minimum_earning? " عند بلوغ "+formatMoney(x.production_minimum_earning)+" ج.م إنتاج":""}</div>:null}{["FIXED_INSTALLMENT","SALARY_PERCENTAGE","PRODUCTION_PERCENTAGE"].includes(x.repayment_method)?<div className="form-hint">السداد يُسجل آليًا</div>:null}</td><td><span className={"status "+x.status.toLowerCase()}>{labels[x.status]||x.status}{x.repayment_status==="SETTLED"?" · مسددة":""}</span></td><td>
    {x.status==="PENDING"&&<div className="row-actions">{has("advances.approve")&&<button className="approve-button" onClick={()=>action(x.id,"approve")}>اعتماد</button>}{has("advances.reject")&&<button className="reject-button" onClick={()=>action(x.id,"reject")}>رفض</button>}</div>}
    {x.status==="APPROVED"&&has("advances.pay")&&<button className="approve-button" onClick={()=>action(x.id,"pay")}>صرف السلفة</button>}
    {x.status==="PAID"&&x.repayment_status==="OPEN"&&has("advances.repay")&&<button className="secondary-btn" onClick={()=>repay(x.id,Number(x.remaining_amount))}>تسجيل سداد</button>}
    {has("advances.view")&&x.status==="PAID"&&<button className="secondary-btn" onClick={()=>void openRepaymentHistory(x)}>سجل السداد</button>}
   </td></tr>)}
   {!items.length&&<tr><td colSpan={10}>لا توجد سلف.</td></tr>}</tbody></table></div>
-  {repaymentHistoryTarget&&<div className="modal-backdrop" onClick={()=>setRepaymentHistoryTarget(null)}><div className="modal-card" onClick={e=>e.stopPropagation()}><div className="card-header"><div><h2 className="card-title">سجل سداد السلفة</h2><div className="form-hint">{repaymentHistoryTarget.code} · {repaymentHistoryTarget.employee_name}</div></div><button className="secondary-btn" onClick={()=>setRepaymentHistoryTarget(null)}>إغلاق</button></div>{repaymentHistoryLoading?<div className="empty">جارٍ تحميل السجل...</div>:!repaymentHistory.length?<div className="empty">لا توجد عمليات سداد.</div>:<div className="table-wrap"><table><thead><tr><th>التاريخ</th><th>المبلغ</th><th>معرّف السداد (للعكس)</th><th>نوع السداد</th><th>المسجل</th><th>ملاحظات</th></tr></thead><tbody>{repaymentHistory.map(x=><tr key={x.id}><td>{String(x.payment_date).slice(0,10)}</td><td>{formatMoney(Number(x.amount))} ج.م</td><td><code>{x.id}</code></td><td>{x.source_payroll_payment_id?"خصم من الراتب":x.source_payroll_item_id?"تسوية راتب":"سداد يدوي"}</td><td>{x.created_by_username}</td><td>{x.notes||"—"}</td></tr>)}</tbody></table></div>}</div></div>}
+  {repaymentHistoryTarget&&<div className="modal-backdrop" onClick={()=>setRepaymentHistoryTarget(null)}><div className="modal-card" onClick={e=>e.stopPropagation()}><div className="card-header"><div><h2 className="card-title">سجل سداد السلفة</h2><div className="form-hint">{repaymentHistoryTarget.code} · {repaymentHistoryTarget.employee_name}</div></div><button className="secondary-btn" onClick={()=>setRepaymentHistoryTarget(null)}>إغلاق</button></div>{repaymentHistoryLoading?<div className="empty">جارٍ تحميل السجل...</div>:!repaymentHistory.length?<div className="empty">لا توجد عمليات سداد.</div>:<div className="table-wrap"><table><thead><tr><th>المبلغ</th><th>معرّف السداد (للعكس)</th><th>نوع السداد</th><th>المسجل</th><th>ملاحظات</th></tr></thead><tbody>{repaymentHistory.map(x=><tr key={x.id}><td>{String(x.payment_date).slice(0,10)}</td><td>{formatMoney(Number(x.amount))} ج.م</td><td><code>{x.id}</code></td><td>{x.source_payroll_payment_id?"خصم من الراتب":x.source_payroll_item_id?"تسوية راتب":"سداد يدوي"}</td><td>{x.created_by_username}</td><td>{x.notes||"—"}</td></tr>)}</tbody></table></div>}</div></div>}
 
  </section>
  </section></main></div>
