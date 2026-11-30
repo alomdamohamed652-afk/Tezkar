@@ -912,6 +912,8 @@ test("payroll HTTP routes enforce approval, partial/full payment, overpayment an
         [period.rows[0].id]
       );
       assert.equal(linkedPayroll.rowCount, 2);
+      const salaryTypes = await apiPool.query("SELECT DISTINCT e.expense_type,e.order_id FROM payroll_items i JOIN accounting_expenses e ON e.id=i.accounting_expense_id WHERE i.period_id=$1",[period.rows[0].id]);
+      assert.deepEqual(salaryTypes.rows.map((r:{expense_type:string;order_id:string|null})=>[r.expense_type,r.order_id]),[["ADMINISTRATIVE",null]]);
       assert.ok(linkedPayroll.rows.every((row: {accounting_expense_id:string|null;category:string|null}) =>
         row.accounting_expense_id && row.category === "SALARIES"));
       assert.ok(linkedPayroll.rows.every((row: {amount:string;net_amount:string;payment_method:string;expense_date:string}) =>
