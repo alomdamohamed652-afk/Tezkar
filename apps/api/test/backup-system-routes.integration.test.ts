@@ -51,7 +51,10 @@ test("Backup system routes: PIN + typed confirmation, snapshot, compare, lock af
     };
     const mgr = await mk("Backup Manager", "manager");
     const other = await mk("Backup Manager Two", "manager");
-    const call = (m: "GET" | "POST" | "DELETE", url: string, who: { cookie: string }, payload?: object) => app!.inject({ method: m, url, headers: { cookie: who.cookie }, payload });
+    const { signGate } = await import("../src/modules/backup/admin-gate.service.js");
+    const call = (m: "GET" | "POST" | "DELETE", url: string, who: { cookie: string; id?: string }, payload?: object) => app!.inject({ method: m, url, headers: { cookie: who.id ? who.cookie + "; tezkar_admin_gate=" + signGate(who.id).value : who.cookie }, payload });
+    const noGate = await call("GET", "/api/backup-system/status", { cookie: mgr.cookie });
+    assert.equal(noGate.statusCode, 423, noGate.body);
 
     // no PIN yet
     let r = await call("POST", "/api/backup-system/snapshots", mgr, { pin: "493817", confirm: "نسخ" });
