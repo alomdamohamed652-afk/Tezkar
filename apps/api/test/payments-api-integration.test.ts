@@ -3793,20 +3793,21 @@ test("approving a worker payout atomically marks it paid and debits the availabl
       }
       const adminCostA=await createAdminCostOrder("Admin allocation basis A");
       const adminCostB=await createAdminCostOrder("Admin allocation basis B");
-      async function insertAdminCostProduction(employeeId:string,stage:any){
+      async function insertAdminCostProduction(employeeId:string,stage:any,workDate:string|null=null){
         return (await apiPool.query(
           `INSERT INTO production_entries(
              employee_id,order_stage_id,product_id,stage_id,shift_id,work_date,quantity,unit_id,rate_id,rate_snapshot,
              wage_type_id,wage_type_code_snapshot,wage_type_method_snapshot,earning_amount,bonus_amount,deduction_amount,
              status,submitted_by,approved_by,approved_at
-           ) VALUES($1,$2,$3,$4,$5,CURRENT_DATE,1,$6,$7,100,$8,'PER_PIECE','PER_PIECE',100,0,0,'APPROVED',$9,$9,now())
+           ) VALUES($1,$2,$3,$4,$5,COALESCE($10::date,CURRENT_DATE),1,$6,$7,100,$8,'PER_PIECE','PER_PIECE',100,0,0,'APPROVED',$9,$9,now())
            RETURNING id`,
           [employeeId,stage.id,stage.output_product_id,stage.stage_id,bonusShift.id,
-           stage.unit_id,bonusRate.id,perPieceWageType.id,manager.id]
+           stage.unit_id,bonusRate.id,perPieceWageType.id,manager.id,workDate]
         )).rows[0];
       }
-      await insertAdminCostProduction(adminCostWorkerA,adminCostA.stage);
-      await insertAdminCostProduction(adminCostWorkerB,adminCostB.stage);
+      // The allocation basis is cost executed inside the period, so this fixture lives inside the 2099-12 period.
+      await insertAdminCostProduction(adminCostWorkerA,adminCostA.stage,"2099-12-10");
+      await insertAdminCostProduction(adminCostWorkerB,adminCostB.stage,"2099-12-10");
       const adminCostPaymentA=(await apiPool.query(
         `INSERT INTO worker_payments(employee_id,amount,gross_amount,advance_repayment_amount,method,paid_by,idempotency_key,idempotency_fingerprint)
          VALUES($1,100,100,0,'CASH',$2,$3,'admin-cost-worker-payment-a') RETURNING id`,
@@ -3840,9 +3841,9 @@ test("approving a worker payout atomically marks it paid and debits the availabl
       await apiPool.query(
         `INSERT INTO worker_payment_settlement_difference_events(
            difference_id,worker_payment_id,source_expense_id,event_type,amount,source_order_id,target_order_id,
-           target_order_stage_id,actor_type,actor_user_id,reason,idempotency_key
+           target_order_stage_id,actor_type,actor_user_id,reason,idempotency_key,created_at
          ) VALUES($1,$2,$3,'TRANSFERRED_TO_SOURCE_ORDER',50,$4,$4,$5,'USER',$6,
-           'مراجعة أساس توزيع المصروفات الإدارية',$7)`,
+           'مراجعة أساس توزيع المصروفات الإدارية',$7,'2099-12-10')`,
         [adminCostDifference,adminCostPaymentB,adminCostSourceExpense,adminCostB.orderId,adminCostB.stage.id,manager.id,randomUUID()]
       );
       const adminCostPeriod=await app.inject({
