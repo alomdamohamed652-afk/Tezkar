@@ -4,7 +4,6 @@ import {api} from "../../lib/api";
 import {Sidebar,usePermissions} from "../../components/sidebar";
 import {formatMoney,formatQuantity} from "../../lib/format";
 import {SearchableSelect} from "../../components/searchable-select";
-import {AdvanceDirectDeduct} from "../../components/advance-direct-deduct";
 import {DuesRepaymentApprovals,DuesRepaymentWorkerCard} from "../../components/advance-dues-repayment";
 
 type Advance={id:string;code:string;employee_id:string;employee_name:string;amount:number;reason:string;status:string;created_at:string;rejection_reason:string|null;repayment_method:string;installment_amount:number|null;salary_percentage:number|null;production_percentage:number|null;production_period_days?:number;production_minimum_earning?:number|null;production_installment_amount?:number|null;repaid_amount:number;remaining_amount:number;account_balance?:number;repayment_status:string};
@@ -126,7 +125,6 @@ export default function AdvancesPage(){
   <div className="card-header"><div><h2 className="card-title">صرف مستحقات الإنتاج وتسوية السلف</h2></div></div>
   <div className="form-grid">
    <label>العامل<SearchableSelect value={settleEmployeeId} onChange={setSettleEmployeeId} options={employees.map(x=>({value:x.id,label:x.full_name,meta:x.code}))} placeholder="اختر العامل"/></label>
-   {permissions?.includes("advances.dues_repay.decide")&&settleEmployeeId&&<AdvanceDirectDeduct employeeId={settleEmployeeId} onDone={()=>void load()}/>}
    <label>إجمالي مستحقات الإنتاج المراد تسويتها (ج.م)<input type="text" inputMode="decimal" value={settleGrossAmount} onChange={e=>setSettleGrossAmount(e.target.value)} required placeholder="مثال: ٢٠٠٠"/></label>
    <label style={{gridColumn:"1/-1"}}>ملاحظات (اختياري)<input value={settleNotes} onChange={e=>setSettleNotes(e.target.value)} placeholder="مثال: صرف إنتاج آخر ١٥ يومًا"/></label>
   </div>
