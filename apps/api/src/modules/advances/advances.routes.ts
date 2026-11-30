@@ -43,6 +43,17 @@ const repaySchema=z.object({
   idempotencyKey:z.string().uuid()
 });
 
+
+// Repayment path follows how the person is paid: people with an active salary profile repay from salary,
+// everyone else (production workers) repays from production. CUSTOM (manual) is allowed for both.
+async function assertRepaymentFitsPerson(client:import("pg").PoolClient,employeeId:string,method:string){
+  if(method==="CUSTOM")return;
+  const r=await client.query("SELECT EXISTS(SELECT 1 FROM employee_salary_profiles WHERE employee_id=$1 AND effective_from<=CURRENT_DATE AND (effective_to IS NULL OR effective_to>=CURRENT_DATE)) AS by_salary",[employeeId]);
+  const bySalary=Boolean(r.rows[0]?.by_salary);
+  if(bySalary&&method==="PRODUCTION_PERCENTAGE")throw new AppError("REPAYMENT_METHOD_MISMATCH","هذا موظف بمرتب: يتم السداد من الراتب (قسط ثابت أو نسبة) وليس من الإنتاج",422);
+  // A salary-based method for someone without a salary profile is still refused at payout (SALARY_PROFILE_REQUIRED).
+}
+
 async function lockAdvanceEmployees(client:import("pg").PoolClient, employeeIds:string[]) {
   const ids=[...new Set(employeeIds)].sort();
   const locked=await client.query(
@@ -58,7 +69,7 @@ export async function advanceRoutes(app:FastifyInstance){
   // Dedicated employee picker for the advances workflow. Do not depend on employees.view,
   // which is a separate permission and may not be granted to finance/advances operators.
   app.get("/api/advances/eligible-employees",{preHandler:[authenticateRequest,requireAnyPermission(["advances.create","all"],["advances.view","all"])]},async()=>{
-    const result=await pool.query("SELECT id,code,full_name FROM employees WHERE is_active=TRUE ORDER BY full_name,code");
+    const result=await pool.query("SELECT e.id,e.code,e.full_name,EXISTS(SELECT 1 FROM employee_salary_profiles sp WHERE sp.employee_id=e.id AND sp.effective_from<=CURRENT_DATE AND (sp.effective_to IS NULL OR sp.effective_to>=CURRENT_DATE)) AS pays_by_salary FROM employees e WHERE e.is_active=TRUE ORDER BY e.full_name,e.code");
     return {data:result.rows};
   });
   app.get("/api/advances",{preHandler:[authenticateRequest,requireAnyPermission(["advances.view","all"],["advances.view_own","own"])]},async(request)=>{
@@ -120,6 +131,7 @@ export async function advanceRoutes(app:FastifyInstance){
     const r=await withTransaction(async client=>{
       const employee=await client.query("SELECT id FROM employees WHERE id=$1 AND is_active=TRUE FOR UPDATE",[p.data.employeeId]);
       if(!employee.rowCount)throw new AppError("EMPLOYEE_NOT_FOUND","الموظف غير موجود أو غير نشط",422);
+      await assertRepaymentFitsPerson(client,p.data.employeeId,p.data.repaymentMethod);
       const open=await client.query("SELECT id FROM advance_requests WHERE employee_id=$1 AND status IN ('PENDING','APPROVED') AND repayment_status='OPEN' LIMIT 1 FOR UPDATE",[p.data.employeeId]);
       if(open.rowCount)throw new AppError("OPEN_ADVANCE_EXISTS","يوجد طلب سلفة قيد الاعتماد بالفعل لهذا الموظف",409);
       const x=await client.query(
@@ -185,6 +197,7 @@ export async function advanceRoutes(app:FastifyInstance){
       let updated;
       if(rawBody.repaymentMethod!==undefined){
         const t=approveTermsSchema.safeParse(rawBody);if(!t.success)throw new AppError("VALIDATION_ERROR","شروط السداد غير صحيحة",422);
+        await assertRepaymentFitsPerson(client,current.rows[0].employee_id,t.data.repaymentMethod);
         updated=await client.query("UPDATE advance_requests SET status='APPROVED',reviewed_by=$1,reviewed_at=now(),updated_at=now(),repayment_method=$3,installment_amount=$4,salary_percentage=$5,production_percentage=$6,production_period_days=$7,production_minimum_earning=$8,production_installment_amount=$9 WHERE id=$2 RETURNING *",
           [request.user!.userId,id,t.data.repaymentMethod,t.data.installmentAmount??null,t.data.salaryPercentage??null,t.data.productionPercentage??null,t.data.productionPeriodDays,t.data.productionMinimumEarning??null,t.data.productionInstallmentAmount??null]);
       }else{
