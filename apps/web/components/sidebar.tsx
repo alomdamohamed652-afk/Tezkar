@@ -52,6 +52,7 @@ const groups:NavGroup[]=[
   {icon:"▨",label:"سجلات الحضور الشهرية",href:"/attendance/monthly",permissions:["attendance.view"]},
   {icon:"◈",label:"البيانات الأساسية",href:"/master-data",permissions:["products.view","rates.view","stages.view"]},
   {icon:"★",label:"قواعد البونص التلقائي",href:"/production/bonus-rules",permissions:["production.bonus_rules.view"]},
+  {icon:"☷",label:"سجل العمليات",href:"/audit-log",permissions:["audit.view"]},
   {icon:"⛁",label:"النسخ الاحتياطي",href:"/system-backup",permissions:["system.backup.restore"]},
   {icon:"⚙",label:"الإعدادات",href:"/settings",permissions:["users.view","payment_methods.manage"]}
  ]}
