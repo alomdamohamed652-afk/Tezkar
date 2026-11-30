@@ -1,3 +1,4 @@
+import { requireAdminGate } from "../backup/admin-gate.routes.js";
 import type { FastifyInstance } from "fastify";
 import { env } from "../../config.js";
 import { authenticateRequest } from "../auth/auth.middleware.js";
@@ -9,7 +10,7 @@ import { buildTransferPlan } from "./data-transfer-plan.service.js";
 
 export async function dataTransferRoutes(app: FastifyInstance): Promise<void> {
   app.get("/api/admin/data-transfer/inspection", {
-    preHandler: [authenticateRequest, requirePermission("system.backup.export")]
+    preHandler: [authenticateRequest, requirePermission("system.backup.export"), requireAdminGate]
   }, async (request, reply) => {
     if (!env.TARGET_DATABASE_URL) {
       return reply.code(503).header("cache-control", "no-store, private").send({
@@ -47,7 +48,7 @@ export async function dataTransferRoutes(app: FastifyInstance): Promise<void> {
     }
   });
   app.get("/api/admin/data-transfer/counts", {
-    preHandler: [authenticateRequest, requirePermission("system.backup.export")]
+    preHandler: [authenticateRequest, requirePermission("system.backup.export"), requireAdminGate]
   }, async (request, reply) => {
     if (!env.TARGET_DATABASE_URL) {
       return reply.code(503).header("cache-control", "no-store, private").send({
@@ -86,7 +87,7 @@ export async function dataTransferRoutes(app: FastifyInstance): Promise<void> {
   });
 
   app.get("/api/admin/data-transfer/plan", {
-    preHandler: [authenticateRequest, requirePermission("system.backup.export")]
+    preHandler: [authenticateRequest, requirePermission("system.backup.export"), requireAdminGate]
   }, async (request, reply) => {
     if (!env.TARGET_DATABASE_URL) {
       return reply.code(503).header("cache-control", "no-store, private").send({

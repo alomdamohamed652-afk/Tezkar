@@ -1,3 +1,4 @@
+import { requireAdminGate } from "./admin-gate.routes.js";
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 import { pool } from "../../db/pool.js";
@@ -26,7 +27,7 @@ export async function backupRoutes(app: FastifyInstance): Promise<void> {
   });
 
   app.post("/api/system-backups/export", {
-    preHandler: [authenticateRequest, requirePermission("system.backup.export")]
+    preHandler: [authenticateRequest, requirePermission("system.backup.export"), requireAdminGate]
   }, async (request, reply) => {
     const parsed = exportSchema.safeParse(request.body);
     if (!parsed.success) throw new AppError("VALIDATION_ERROR", "كلمة مرور النسخة يجب أن تكون 12 حرفًا على الأقل", 422);
@@ -100,11 +101,11 @@ export async function backupRoutes(app: FastifyInstance): Promise<void> {
 
   app.post("/api/system-backups/restore/preview", {
     bodyLimit: MAX_ARCHIVE_BYTES + 4096,
-    preHandler: [authenticateRequest, requirePermission("system.backup.restore")]
+    preHandler: [authenticateRequest, requirePermission("system.backup.restore"), requireAdminGate]
   }, restoreHandler(true));
 
   app.post("/api/system-backups/restore", {
     bodyLimit: MAX_ARCHIVE_BYTES + 4096,
-    preHandler: [authenticateRequest, requirePermission("system.backup.restore")]
+    preHandler: [authenticateRequest, requirePermission("system.backup.restore"), requireAdminGate]
   }, restoreHandler(false));
 }
