@@ -2804,3 +2804,33 @@ tr.stage-row-dropover td{box-shadow:inset 0 3px 0 #2563eb}
 .sw-chip>small{font-size:11px;color:#8a5a00}
 .sw-warn{color:#b42318!important}
 .sw-context .secondary-btn{align-self:center}
+
+/* Mobile and tablet: sidebar becomes a closed-by-default drawer opened from a top bar. */
+.mobile-bar,.sidebar-backdrop{display:none}
+@media(max-width:1100px){
+  .app-shell{display:block}
+  .mobile-bar{display:flex;position:sticky;top:0;z-index:40;align-items:center;gap:12px;padding:10px 14px;background:linear-gradient(180deg,#0b1220,#0f172a);color:#fff;box-shadow:0 2px 12px rgb(15 23 42 / 25%)}
+  .mobile-menu-btn{width:44px;height:44px;flex:0 0 44px;border-radius:12px;border:1px solid rgb(148 163 184 / 28%);background:rgb(255 255 255 / 7%);color:#fff;font-size:22px;line-height:1;display:grid;place-items:center;cursor:pointer}
+  .mobile-bar-brand{display:flex;align-items:center;gap:10px;flex:1;min-width:0;color:#fff;text-decoration:none}
+  .mobile-bar-brand img{width:34px;height:34px;border-radius:9px;background:#fff;padding:2px;object-fit:contain}
+  .mobile-bar-brand b{font-size:18px;font-weight:800}
+  .mobile-bell{position:relative;width:44px;height:44px;flex:0 0 44px;border-radius:12px;border:1px solid rgb(148 163 184 / 28%);background:rgb(255 255 255 / 7%);color:#fff;font-size:20px;display:grid;place-items:center;text-decoration:none}
+  .mobile-bell .nav-count-badge{position:absolute;top:-5px;inset-inline-end:-5px}
+  .sidebar-backdrop.open{display:block;position:fixed;inset:0;z-index:55;background:rgb(2 6 23 / 55%)}
+  .sidebar.sidebar-drawer{position:fixed;top:0;bottom:0;right:0;left:auto;width:min(86vw,330px);max-width:330px;height:100dvh;min-height:0;z-index:60;display:flex;flex-direction:column;padding:14px 12px 12px;border:0;border-left:1px solid #1e293b;overflow:hidden;transform:translateX(105%);visibility:hidden;transition:transform .25s ease,visibility 0s linear .25s;box-shadow:-12px 0 32px rgb(2 6 23 / 40%)}
+  .sidebar.sidebar-drawer.open{transform:none;visibility:visible;transition:transform .25s ease,visibility 0s}
+  .sidebar-drawer .brand{padding:4px 8px 12px;margin-bottom:8px}
+  .sidebar-drawer .sidebar-user{display:flex}
+  .sidebar-drawer .sidebar-scroll{display:block;flex:1;min-height:0;overflow-y:auto;overflow-x:hidden;max-height:none;margin-top:0;padding-bottom:6px}
+  .sidebar-drawer .nav-group{display:block;margin-bottom:10px}
+  .sidebar-drawer .nav-title{display:flex;cursor:default}
+  .sidebar-drawer .nav{display:grid;gap:3px;overflow:visible}
+  .sidebar-drawer .nav-item{width:100%;flex:none;justify-content:flex-start;padding:10px 11px}
+  .sidebar-drawer .nav-item span:not(.nav-icon){display:block}
+  .sidebar-drawer .sidebar-footer{position:static;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;margin-top:8px;padding:9px 0 max(6px,env(safe-area-inset-bottom));border-top:1px solid rgb(191 219 254 / 28%);background:transparent}
+  .sidebar-drawer .sidebar-footer .nav-item{min-width:0;min-height:44px;justify-content:center;gap:6px;padding:8px 5px;border:1px solid rgb(148 163 184 / 15%);border-radius:10px;background:rgb(255 255 255 / 5%);font-size:11px;white-space:normal}
+  .sidebar-drawer .sidebar-footer .nav-label{display:block!important;overflow:visible;text-overflow:clip;white-space:normal;text-align:center;line-height:1.35}
+  .sidebar-drawer .sidebar-footer .logout-item{color:#fecaca;border-color:rgb(248 113 113 / 28%);background:rgb(127 29 29 / 18%)}
+  .main{min-width:0}
+  .table-wrap{overflow-x:auto;-webkit-overflow-scrolling:touch}
+}
