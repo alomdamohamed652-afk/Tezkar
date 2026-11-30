@@ -592,6 +592,17 @@ test("payroll HTTP routes enforce approval, partial/full payment, overpayment an
       });
       assert.equal(salaryAdvanceCreated.statusCode, 201, salaryAdvanceCreated.body);
       const salaryAdvanceId = salaryAdvanceCreated.json().data.id as string;
+      // Self-service advance request: employee comes from the session, request stays PENDING, one open request per person.
+      const selfRequested = await app.inject({ method: "POST", url: "/api/advances/request", headers: { cookie: cookieHeader }, payload: { amount: 100, reason: "Self request integration test" } });
+      assert.equal(selfRequested.statusCode, 201, selfRequested.body);
+      assert.equal(selfRequested.json().data.status, "PENDING");
+      assert.equal(selfRequested.json().data.repayment_method, "CUSTOM");
+      const selfRequestedAgain = await app.inject({ method: "POST", url: "/api/advances/request", headers: { cookie: cookieHeader }, payload: { amount: 50, reason: "Second open request" } });
+      assert.equal(selfRequestedAgain.statusCode, 409, selfRequestedAgain.body);
+      const selfApproved = await app.inject({ method: "POST", url: "/api/advances/" + selfRequested.json().data.id + "/approve", headers: { cookie: secondCookieHeader }, payload: { repaymentMethod: "FIXED_INSTALLMENT", installmentAmount: 25 } });
+      assert.equal(selfApproved.statusCode, 200, selfApproved.body);
+      assert.equal(selfApproved.json().data.repayment_method, "FIXED_INSTALLMENT");
+      assert.equal(Number(selfApproved.json().data.installment_amount), 25);
       const salaryAdvanceApproved = await app.inject({
         method: "POST", url: "/api/advances/" + salaryAdvanceId + "/approve", headers: { cookie: secondCookieHeader }
       });
