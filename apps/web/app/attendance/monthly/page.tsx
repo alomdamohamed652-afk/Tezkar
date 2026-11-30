@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import { api } from "../../../lib/api";
 import { Sidebar, usePermissions } from "../../../components/sidebar";
 import { SearchableSelect } from "../../../components/searchable-select";
@@ -52,6 +52,31 @@ function classify(row: DayRow): CellKind {
   return "ok";
 }
 
+const cairoDateOf = (iso: string) => new Intl.DateTimeFormat("en-CA", { timeZone: "Africa/Cairo", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date(iso));
+const cairoTimeOf = (iso: string) => new Intl.DateTimeFormat("en-GB", { timeZone: "Africa/Cairo", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(new Date(iso));
+// Builds an ISO timestamp with the real Cairo offset for that date (handles daylight saving).
+function cairoIso(date: string, time: string): string {
+  const guess = new Date(date + "T" + time + ":00Z");
+  const parts = new Intl.DateTimeFormat("en-CA", { timeZone: "Africa/Cairo", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23" }).formatToParts(guess);
+  const g = (t: string) => Number(parts.find(x => x.type === t)?.value);
+  const asUtc = Date.UTC(g("year"), g("month") - 1, g("day"), g("hour"), g("minute"), g("second"));
+  const offsetMin = Math.round((asUtc - guess.getTime()) / 60000);
+  const sign = offsetMin >= 0 ? "+" : "-"; const abs = Math.abs(offsetMin);
+  return date + "T" + time + ":00" + sign + String(Math.floor(abs / 60)).padStart(2, "0") + ":" + String(abs % 60).padStart(2, "0");
+}
+// Native time inputs show 04:23 PM in English browsers, so Arabic selects (hour, minute, ص/م) are used instead. Value stays "HH:MM" (24h).
+const tsel: React.CSSProperties = { minHeight: 42, padding: "0 10px", border: "1px solid #cbd5e1", borderRadius: 10, background: "#fff", fontSize: 14 };
+function ArabicTimeSelect({ value, onChange }: { value: string; onChange: (v: string) => void }) {
+  const [h24, m] = value.split(":").map(Number);
+  const pm = h24 >= 12, h12 = h24 % 12 === 0 ? 12 : h24 % 12;
+  const emit = (hh12: number, mm: number, isPm: boolean) => onChange(String((hh12 % 12) + (isPm ? 12 : 0)).padStart(2, "0") + ":" + String(mm).padStart(2, "0"));
+  const ar = (n: number, pad = false) => (pad ? String(n).padStart(2, "0") : String(n)).replace(/\d/g, d => "٠١٢٣٤٥٦٧٨٩"[Number(d)]);
+  return <span style={{ display: "inline-flex", gap: 8, direction: "rtl" }} role="group" aria-label="وقت البصمة">
+    <select style={tsel} value={h12} onChange={e => emit(Number(e.target.value), m, pm)} aria-label="الساعة">{Array.from({ length: 12 }, (_, i) => i + 1).map(n => <option key={n} value={n}>{ar(n)}</option>)}</select>
+    <select style={tsel} value={m} onChange={e => emit(h12, Number(e.target.value), pm)} aria-label="الدقيقة">{Array.from({ length: 60 }, (_, i) => i).map(n => <option key={n} value={n}>{ar(n, true)}</option>)}</select>
+    <select style={tsel} value={pm ? "pm" : "am"} onChange={e => emit(h12, m, e.target.value === "pm")} aria-label="ص أو م"><option value="am">ص</option><option value="pm">م</option></select>
+  </span>;
+}
 const fmtTime = (iso: string | null) => iso ? new Date(iso).toLocaleTimeString("ar-EG", { hour: "2-digit", minute: "2-digit", timeZone: "Africa/Cairo" }) : "—";
 
 export default function AttendanceMonthlyPage() {
@@ -74,6 +99,10 @@ export default function AttendanceMonthlyPage() {
   const [editNote, setEditNote] = useState("");
   const [editError, setEditError] = useState("");
   const [savingDay, setSavingDay] = useState(false);
+  const canReviewPunch = has("attendance.review");
+  const [punchEdit, setPunchEdit] = useState<{ id: string; status: string; time: string; reason: string } | null>(null);
+  const [punchBusy, setPunchBusy] = useState("");
+  const [punchError, setPunchError] = useState("");
   useEffect(() => { setEditChoice(null); setEditNote(""); setEditError(""); }, [selected]);
 
   const daysInMonth = useMemo(() => {
@@ -81,13 +110,14 @@ export default function AttendanceMonthlyPage() {
     return y && m ? new Date(Date.UTC(y, m, 0)).getUTCDate() : 30;
   }, [month]);
 
-  async function load() {
+  async function load(reopen?: { employeeId: string; date: string }) {
     setLoading(true); setError(""); setNotice(""); setSelected(null);
     const from = month + "-01";
     const to = month + "-" + String(daysInMonth).padStart(2, "0");
     try {
       const result = await api<{ data: DayRow[] }>("/api/attendance/report?from=" + from + "&to=" + to);
       setRows(result.data);
+      if (reopen) setSelected(result.data.find(r => r.employeeId === reopen.employeeId && r.date === reopen.date) ?? null);
     } catch (e) { setError(e instanceof Error ? e.message : "تعذر تحميل سجلات الشهر."); setRows([]); }
     finally { setLoading(false); }
   }
@@ -157,6 +187,36 @@ export default function AttendanceMonthlyPage() {
     for (const r of rows) if (r.manualOverride && r.status === "DAY_OFF" && !r.isDayOff) map.set(r.employeeId, (map.get(r.employeeId) ?? 0) + 1);
     return map;
   }, [rows]);
+
+  async function reviewPunch(p: Punch, decision: "APPROVED" | "REJECTED") {
+    if (!selected) return;
+    setPunchBusy(p.id); setPunchError("");
+    try {
+      await api("/api/attendance/punches/" + p.id + "/review", { method: "POST", body: JSON.stringify({ decision }) });
+      await load({ employeeId: selected.employeeId, date: selected.date });
+      setNotice(decision === "APPROVED" ? "تم اعتماد البصمة. الأصل محفوظ وتم تسجيل اسمك." : "تم رفض البصمة. الأصل محفوظ وتم تسجيل اسمك.");
+    } catch (e) { setPunchError(e instanceof Error ? e.message : "تعذر حفظ قرار البصمة."); }
+    finally { setPunchBusy(""); }
+  }
+
+  async function savePunchCorrection(p: Punch) {
+    if (!selected || !punchEdit) return;
+    const reason = punchEdit.reason.trim();
+    if (reason.length < 2) { setPunchError("اكتب سبب التعديل (إجباري، يُحفظ مع اسمك)."); return; }
+    if (!/^\d{2}:\d{2}$/.test(punchEdit.time)) { setPunchError("اكتب وقتًا صحيحًا."); return; }
+    setPunchBusy(p.id); setPunchError("");
+    try {
+      const day = cairoDateOf(p.originalPunchAt);
+      await api("/api/attendance/punches/" + p.id + "/correction", {
+        method: "POST",
+        body: JSON.stringify({ decision: "APPLY_MANUAL", correctedStatus: punchEdit.status, correctedPunchAt: cairoIso(day, punchEdit.time), reason })
+      });
+      setPunchEdit(null);
+      await load({ employeeId: selected.employeeId, date: selected.date });
+      setNotice("تم تعديل البصمة. البصمة الأصلية محفوظة والتعديل مسجل باسمك وسببه.");
+    } catch (e) { setPunchError(e instanceof Error ? e.message : "تعذر تعديل البصمة."); }
+    finally { setPunchBusy(""); }
+  }
 
   async function saveDayClassification() {
     if (!selected || !editChoice) return;
@@ -357,7 +417,33 @@ export default function AttendanceMonthlyPage() {
               {!punchGroups.good.length ? <div className="empty">لا توجد بصمات مظبوطة.</div> : punchGroups.good.map((p, i) => <div key={p.id} className="month-punch-row"><strong>{i + 1}.</strong><span>{fmtTime(p.punchAt)}</span><span className="status success">{punchLabels[p.effectiveStatus] ?? p.effectiveStatus}</span><small>{reviewLabels[p.reviewStatus] ?? p.reviewStatus}</small>{p.correctionDecision === "APPLIED" && <small>· بعد تصحيح معتمد</small>}</div>)}
             </section>
             <section><h3 className="card-title" style={{ fontSize: 14, margin: "0 0 8px" }}>البصمات المشكوك فيها ({punchGroups.flagged.length})</h3>
-              {!punchGroups.flagged.length ? <div className="empty">لا توجد بصمات مشكوك فيها.</div> : punchGroups.flagged.map((p, i) => <div key={p.id} className="month-punch-row"><strong>{i + 1}.</strong><span>{fmtTime(p.punchAt)}</span><span className="status warning">{punchLabels[p.effectiveStatus] ?? p.effectiveStatus}</span><small>{p.suspicious ? "مشتبه فيها" : p.isNearDuplicate ? "مكررة قريبة" : "بانتظار المراجعة"}</small>{p.originalStatus !== p.effectiveStatus && <small>· الأصل: {punchLabels[p.originalStatus] ?? p.originalStatus}</small>}</div>)}
+              {!punchGroups.flagged.length ? <div className="empty">لا توجد بصمات مشكوك فيها.</div> : punchGroups.flagged.map((p, i) => <div key={p.id} style={{ display: "grid", gap: 6, padding: "6px 0", borderBottom: "1px solid #eef1f6" }}>
+                <div className="month-punch-row"><strong>{i + 1}.</strong><span>{fmtTime(p.punchAt)}</span><span className="status warning">{punchLabels[p.effectiveStatus] ?? p.effectiveStatus}</span><small>{p.suspicious ? "مشتبه فيها" : p.isNearDuplicate ? "مكررة قريبة" : "بانتظار المراجعة"}</small>{p.originalStatus !== p.effectiveStatus && <small>· الأصل: {punchLabels[p.originalStatus] ?? p.originalStatus}</small>}{p.correctionDecision === "MANUAL_APPLIED" && <small>· معدلة يدويًا{p.correctionNote ? ": " + p.correctionNote : ""}</small>}</div>
+                {canReviewPunch && punchEdit?.id !== p.id && <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                  <button type="button" className="secondary-btn" disabled={!!punchBusy} onClick={() => void reviewPunch(p, "APPROVED")}>اعتماد كما هي</button>
+                  <button type="button" className="secondary-btn" disabled={!!punchBusy} onClick={() => { setPunchError(""); setPunchEdit({ id: p.id, status: p.effectiveStatus === "OUT" ? "OUT" : p.effectiveStatus === "IN" ? "IN" : p.effectiveStatus, time: cairoTimeOf(p.punchAt), reason: "" }); }}>تعديل</button>
+                  <button type="button" className="secondary-btn" disabled={!!punchBusy} onClick={() => void reviewPunch(p, "REJECTED")}>رفض البصمة</button>
+                </div>}
+                {canReviewPunch && punchEdit?.id === p.id && <div style={{ display: "grid", gap: 14, background: "#fff", border: "1px solid #d5deee", borderRadius: 14, padding: 18, marginTop: 4, boxShadow: "0 1px 3px rgba(16,24,40,.06)" }}>
+                  <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 14 }}>
+                    <label style={{ display: "grid", gap: 6, fontSize: 13, fontWeight: 600, color: "#344054" }}>نوع البصمة
+                      <select style={{ minHeight: 42, padding: "0 12px", border: "1px solid #cbd5e1", borderRadius: 10, background: "#fff", fontSize: 14 }} value={punchEdit.status} onChange={e => setPunchEdit({ ...punchEdit, status: e.target.value })}>{Object.entries(punchLabels).filter(([k]) => k !== "UNKNOWN").map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select>
+                    </label>
+                    <div style={{ display: "grid", gap: 6, fontSize: 13, fontWeight: 600, color: "#344054" }}>وقت البصمة
+                      <ArabicTimeSelect value={punchEdit.time} onChange={v => setPunchEdit({ ...punchEdit, time: v })} />
+                    </div>
+                  </div>
+                  <label style={{ display: "grid", gap: 6, fontSize: 13, fontWeight: 600, color: "#344054" }}>سبب التعديل (إجباري)
+                    <textarea rows={3} maxLength={500} placeholder="مثال: الموظف خرج 4:23 م وتم تسجيله دخول بالخطأ على الجهاز" value={punchEdit.reason} onChange={e => setPunchEdit({ ...punchEdit, reason: e.target.value })} style={{ padding: "10px 12px", border: "1px solid #cbd5e1", borderRadius: 10, fontSize: 14, resize: "vertical", fontFamily: "inherit" }} />
+                  </label>
+                  <div style={{ background: "#f2f6fd", borderRadius: 10, padding: "10px 12px", fontSize: 12, color: "#475467", lineHeight: 1.7 }}>البصمة الأصلية ({fmtTime(p.originalPunchAt)} · {punchLabels[p.originalStatus] ?? p.originalStatus}) تفضل محفوظة. التعديل يتسجل باسمك وسببه في سجل العمليات.</div>
+                  <div style={{ display: "flex", gap: 10, justifyContent: "flex-start" }}>
+                    <button type="button" className="primary-button" style={{ minWidth: 130 }} disabled={!!punchBusy || punchEdit.reason.trim().length < 2} onClick={() => void savePunchCorrection(p)}>{punchBusy === p.id ? "جارٍ الحفظ..." : "حفظ التعديل"}</button>
+                    <button type="button" className="secondary-btn" style={{ minWidth: 90 }} disabled={!!punchBusy} onClick={() => setPunchEdit(null)}>إلغاء</button>
+                  </div>
+                </div>}
+              </div>)}
+              {punchError && <div className="alert" style={{ marginTop: 8 }}>{punchError}</div>}
             </section>
             <section><h3 className="card-title" style={{ fontSize: 14, margin: "0 0 8px" }}>مشاكل تحتاج تصحيحًا</h3>
               {selected.status === "MISSING_PUNCH" && <div className="alert">بصمة ناقصة: لا يوجد زوج دخول/خروج مكتمل لهذا اليوم.</div>}
@@ -367,7 +453,7 @@ export default function AttendanceMonthlyPage() {
               {selected.status !== "MISSING_PUNCH" && !(selected.duplicatePunchCount ?? 0) && !punchGroups.rejected.length && !(selected.correctionSuggestions ?? []).length && <div className="empty">لا توجد مشاكل تحتاج تصحيحًا في هذا اليوم.</div>}
             </section>
             {!selected.punchTimeline?.length && selected.status !== "ABSENT" && <div className="month-note warn">لا توجد بصمات مسجلة في هذا اليوم. غياب البصمة لا يعني بالضرورة غيابًا فعليًا. راجع سبب العطل قبل الاعتماد.</div>}
-            <p className="form-hint" style={{ margin: 0 }}>تصحيح البصمات واعتماد التصحيحات يتم من شاشة «الحضور والبصمة». تسوية اليوم من هنا يدوية وتوثق باسم المنفذ وسببها، وتُحتسب في المسير عند الاعتماد.</p>
+            <p className="form-hint" style={{ margin: 0 }}>تصحيح البصمات المشكوك فيها يتم من هنا لمن لديه صلاحية مراجعة البصمات، أو من شاشة «الحضور والبصمة». تسوية اليوم من هنا يدوية وتوثق باسم المنفذ وسببها، وتُحتسب في المسير عند الاعتماد.</p>
           </div>
         </div></div>
       )}
