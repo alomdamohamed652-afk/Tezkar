@@ -1,3 +1,4 @@
+import { isReadOnlyReviewer, readOnlyRequestAllowed } from "./read-only-policy.js";
 import type { FastifyReply, FastifyRequest } from "fastify";
 import { pool, getPoolStats } from "../../db/pool.js";
 import type { SessionUser } from "./auth.types.js";
@@ -42,6 +43,11 @@ export async function authenticateRequest(
     reply.code(401).send({
       error: { code: "SESSION_INVALID", message: "جلسة الدخول غير صالحة أو منتهية" }
     });
+    return;
+  }
+
+  if (isReadOnlyReviewer(request.user.roleCodes) && !readOnlyRequestAllowed(request.method,request.url)) {
+    reply.code(403).send({error:{code:"READ_ONLY_ACCOUNT",message:"هذا الحساب للقراءة فقط؛ لا يمكن حفظ أو تغيير أي بيانات."}});
     return;
   }
 

@@ -38,6 +38,17 @@ test("Settlements ledger: unions payments and earnings settlements, filters, per
       const sc = r.headers["set-cookie"];
       return { uid: u.id as string, eid: e.id as string, cookie: (Array.isArray(sc) ? sc[0] : sc as string).split(";")[0]! };
     };
+    await db.query("INSERT INTO roles(code,name) VALUES('instinct_viewer','Review only')");
+    await db.query("INSERT INTO role_permissions(role_id,permission_id) SELECT r.id,p.id FROM roles r CROSS JOIN permissions p WHERE r.code='instinct_viewer'");
+    const reviewer=await mk("Readonly Reviewer","instinct_viewer");
+    const read=await app.inject({method:"GET",url:"/api/settlements-ledger",headers:{cookie:reviewer.cookie}});
+    assert.equal(read.statusCode,200,read.body);
+    // Deliberately all grants: the read-only boundary must still win before any body is used.
+    for(const [method,url] of [["POST","/api/worker-payments/direct"],["POST","/api/payment-requests/00000000-0000-0000-0000-000000000000/reject"],["POST","/api/payment-methods"]] as const){
+      const blocked=await app.inject({method,url,headers:{cookie:reviewer.cookie},payload:{}});
+      assert.equal(blocked.statusCode,403,blocked.body);
+      assert.equal(blocked.json().error.code,"READ_ONLY_ACCOUNT");
+    }
     const mgr = await mk("Ledger Manager", "manager");
     const w1 = await mk("Worker One", "warehouse_staff"); const w2 = await mk("Worker Two", "warehouse_staff");
     await db.query("INSERT INTO worker_payments(employee_id,amount,gross_amount,advance_repayment_amount,method,paid_by,paid_at) VALUES($1,150,150,0,'CASH',$2,'2026-11-10T10:00:00Z')", [w1.eid, mgr.uid]);
