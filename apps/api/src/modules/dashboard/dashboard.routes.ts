@@ -2,6 +2,7 @@ import type { FastifyInstance } from "fastify";
 import { pool } from "../../db/pool.js";
 import { authenticateRequest } from "../auth/auth.middleware.js";
 import { requirePermission } from "../rbac/permission.guard.js";
+import { hasPermission } from "../rbac/rbac.service.js";
 
 export async function dashboardRoutes(app:FastifyInstance){
  // Filter option lists for the dashboard product-analytics section (read-only).
@@ -64,7 +65,16 @@ export async function dashboardRoutes(app:FastifyInstance){
   return {data:{group,labels,series:[...byProduct.entries()].map(([id,v])=>({product_id:id,name:v.name,values:v.values}))}};
  });
 
- app.get("/api/dashboard/summary",{preHandler:[authenticateRequest,requirePermission("dashboard.view")]},async()=>{
+ app.get("/api/dashboard/summary",{preHandler:[authenticateRequest,requirePermission("dashboard.view")]},async(request)=>{
+  // Money figures only for roles with a financial permission; shift supervisors and
+  // other operational roles get the operational numbers without any prices.
+  const permClient=await pool.connect();
+  let canViewMoney=false;
+  try{
+   canViewMoney=(await hasPermission(permClient,request.user!.userId,"finance.revenues.view","all"))
+    ||(await hasPermission(permClient,request.user!.userId,"finance.profitability.view","all"))
+    ||(await hasPermission(permClient,request.user!.userId,"worker_payments.pay","all"));
+  }finally{permClient.release()}
   const [production,earnings,stock,payments,advances,revenue,expenses,receiptsToday,deliveriesToday,pendingProduction,orders,productionTrend,financeTrend,orderStatus,topProducts]=await Promise.all([
    pool.query("SELECT COALESCE(SUM(quantity),0) AS quantity,COUNT(*)::int AS entries FROM production_entries WHERE work_date=CURRENT_DATE AND status='APPROVED'"),
    pool.query("SELECT COALESCE(SUM(credit_amount-debit_amount),0) AS balance,COALESCE(SUM(credit_amount),0) AS earned,COALESCE(SUM(debit_amount),0) AS paid FROM employee_earnings_ledger"),
@@ -83,12 +93,16 @@ export async function dashboardRoutes(app:FastifyInstance){
    pool.query("SELECT p.name AS product_name,COALESCE(SUM(pe.quantity),0) AS quantity FROM production_entries pe JOIN products p ON p.id=pe.product_id WHERE pe.work_date>=CURRENT_DATE-6 AND pe.status='APPROVED' GROUP BY p.id,p.name ORDER BY quantity DESC LIMIT 5")
   ]);
   const revenueValue=Number(revenue.rows[0].value||0),expenseValue=Number(expenses.rows[0].value||0);
+  const earningsRow=earnings.rows[0],stockRow=stock.rows[0];
   return {data:{
-    production:production.rows[0],earnings:earnings.rows[0],stock:stock.rows[0],
-    finance:{revenue:revenueValue,expenses:expenseValue,net:revenueValue-expenseValue},
+    canViewMoney,
+    production:production.rows[0],
+    earnings:canViewMoney?earningsRow:{balance:"0",earned:"0",paid:"0"},
+    stock:canViewMoney?stockRow:{lines:stockRow.lines,quantity:stockRow.quantity,value:"0"},
+    finance:canViewMoney?{revenue:revenueValue,expenses:expenseValue,net:revenueValue-expenseValue}:{revenue:0,expenses:0,net:0},
     warehouse:{receiptsToday:receiptsToday.rows[0].quantity,deliveriesToday:deliveriesToday.rows[0].quantity},
     pendingProduction:pendingProduction.rows[0].count,pendingPayments:payments.rows[0].count,pendingAdvances:advances.rows[0].count,
-    orders:orders.rows[0],productionTrend:productionTrend.rows,financeTrend:financeTrend.rows,orderStatus:orderStatus.rows,topProducts:topProducts.rows
+    orders:orders.rows[0],productionTrend:productionTrend.rows,financeTrend:canViewMoney?financeTrend.rows:[],orderStatus:orderStatus.rows,topProducts:topProducts.rows
   }};
  });
 }
