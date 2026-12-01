@@ -23,6 +23,10 @@ export default function BonusRulesPage(){
  const [form,setForm]=useState(blank);
  const [error,setError]=useState("");
  const [saving,setSaving]=useState(false);
+ const [editing,setEditing]=useState<Rule|null>(null);
+ const [editForm,setEditForm]=useState({name:"",minQuantity:"",bonusAmount:"",description:""});
+ const [editError,setEditError]=useState("");
+ const [editSaving,setEditSaving]=useState(false);
  const load=useCallback(async()=>{
   try{
    const [r,s]=await Promise.all([api<{data:Rule[]}>("/api/production/bonus-rules"),api<{data:Stage[]}>("/api/stages")]);
@@ -49,6 +53,17 @@ export default function BonusRulesPage(){
  async function toggle(r:Rule){
   try{await api(`/api/production/bonus-rules/${r.id}`,{method:"PATCH",body:JSON.stringify({isActive:!r.is_active})});await load()}
   catch(e){setError(e instanceof Error?e.message:"تعذر التعديل")}
+ }
+ function startEdit(r:Rule){setEditing(r);setEditError("");setEditForm({name:r.name,minQuantity:String(Number(r.min_quantity)),bonusAmount:String(Number(r.bonus_amount)),description:r.description})}
+ const editValid=editForm.name.trim().length>=2&&Number(editForm.minQuantity)>0&&Number(editForm.bonusAmount)>0&&editForm.description.trim().length>=2;
+ async function saveEdit(){
+  if(!editing||!editValid||editSaving)return;
+  setEditSaving(true);setEditError("");
+  try{
+   await api(`/api/production/bonus-rules/${editing.id}`,{method:"PATCH",body:JSON.stringify({name:editForm.name.trim(),minQuantity:Number(editForm.minQuantity),bonusAmount:Number(editForm.bonusAmount),description:editForm.description.trim()})});
+   setEditing(null);await load();
+  }catch(e){setEditError(e instanceof Error?e.message:"تعذر التعديل")}
+  finally{setEditSaving(false)}
  }
  async function remove(r:Rule){
   if(!await confirmAction(`حذف قاعدة "${r.name}"؟ البونص اللي اتضاف قبل كده مش هيتأثر.`))return;
@@ -82,8 +97,21 @@ export default function BonusRulesPage(){
    </section>}
    <section className="card"><div className="table-wrap"><table><thead><tr><th>القاعدة</th><th>المرحلة</th><th>الكمية</th><th>البونص</th><th>البيان</th><th>الحالة</th>{canManage&&<th></th>}</tr></thead><tbody>
     {rules.map(r=><tr key={r.id}><td>{r.name}</td><td>{r.stage_name}</td><td className="mono" dir="ltr">≥ {Number(r.min_quantity)}</td><td className="mono" dir="ltr">{Number(r.bonus_amount)}</td><td>{r.description}</td><td>{r.is_active?"مفعّلة":"موقوفة"}</td>
-     {canManage&&<td><button className="secondary-button" onClick={()=>toggle(r)}>{r.is_active?"إيقاف":"تفعيل"}</button> <button className="secondary-button" onClick={()=>remove(r)}>حذف</button></td>}</tr>)}
+     {canManage&&<td><button className="secondary-button" onClick={()=>startEdit(r)}>تعديل</button> <button className="secondary-button" onClick={()=>toggle(r)}>{r.is_active?"إيقاف":"تفعيل"}</button> <button className="secondary-button" onClick={()=>remove(r)}>حذف</button></td>}</tr>)}
     {!rules.length&&<tr><td colSpan={7}>لا توجد قواعد بعد</td></tr>}
    </tbody></table></div></section>
-  </section></main></div>;
+  </section>
+  {editing&&<div className="modal-backdrop" onClick={()=>{if(!editSaving)setEditing(null)}}><div className="modal-card" style={{maxWidth:560}} onClick={e=>e.stopPropagation()} role="dialog" aria-label="تعديل قاعدة البونص">
+   <div className="card-header"><h2 className="card-title">تعديل قاعدة البونص</h2></div>
+   <div className="form-grid" style={{gridTemplateColumns:"minmax(0,1fr)"}}>
+    <div className="form-hint">المرحلة: {editing.stage_name}. التعديل بيسري على التسجيلات الجديدة بس، والبونص اللي اتضاف قبل كده مش بيتغير.</div>
+    <label>اسم القاعدة<input value={editForm.name} onChange={e=>setEditForm({...editForm,name:e.target.value})}/></label>
+    <label>الكمية في السجل الواحد (على الأقل)<input dir="ltr" inputMode="decimal" value={editForm.minQuantity} onChange={e=>setEditForm({...editForm,minQuantity:e.target.value})}/></label>
+    <label>مبلغ البونص (جنيه)<input dir="ltr" inputMode="decimal" value={editForm.bonusAmount} onChange={e=>setEditForm({...editForm,bonusAmount:e.target.value})}/></label>
+    <label>البيان<input value={editForm.description} onChange={e=>setEditForm({...editForm,description:e.target.value})}/></label>
+    {editError&&<div className="alert error">{editError}</div>}
+   </div>
+   <div className="form-actions"><button type="button" className="primary-button" disabled={!editValid||editSaving} onClick={()=>void saveEdit()}>{editSaving?"جارٍ الحفظ...":"حفظ التعديل"}</button><button type="button" className="secondary-btn" disabled={editSaving} onClick={()=>setEditing(null)}>إلغاء</button></div>
+  </div></div>}
+  </main></div>;
 }
