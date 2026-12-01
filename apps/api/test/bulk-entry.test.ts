@@ -48,3 +48,52 @@ test("worker below 80% is not auto matched",()=>{
 كريم عادل - طباعة - 10 - طلبية مكتبة النور`,lookup);
  assert.equal(r.rows[0].employeeId,null);
 });
+
+test("preferred format: worker - طلبية order - stage - count - bonus - deduction",()=>{
+ const r=parseBulkMessage(`30/11/2026
+مسؤول الوردية عبدالرحمن أيمن
+محمد علي حسن - طلبية خالد صقر - سلفنة بين بوكس - 1950 - بونص ٥٠ مبكبسش كويس - خصم ٣٠
+احمد سعيد-طلبية مكتبة النور-طباعة-900-خصم 20 تأخير`,lookup);
+ assert.equal(r.workDate,"2026-11-30");
+ assert.equal(r.rows.length,2);
+ const a=r.rows[0];
+ assert.equal(a.employeeId,"e1");
+ assert.equal(a.orderId,"o1");
+ assert.equal(a.orderStageId,"s1");
+ assert.equal(a.quantity,1950);
+ assert.equal(a.bonusAmount,50);assert.equal(a.bonusReason,"مبكبسش كويس");
+ assert.equal(a.deductionAmount,30);assert.equal(a.deductionReason,null);
+ assert.deepEqual(a.problems,[]);
+ const b=r.rows[1];
+ assert.equal(b.orderId,"o2");assert.equal(b.orderStageId,"s3");assert.equal(b.quantity,900);
+ assert.equal(b.deductionAmount,20);assert.equal(b.deductionReason,"تأخير");
+ assert.equal(b.bonusAmount,null);
+ assert.deepEqual(b.problems,[]);
+});
+
+test("stage typed with extra words matches the stage inside the order",()=>{
+ const r=parseBulkMessage(`30/11/2026
+محمد علي حسن - طلبية خالد صقر - سلفنة بين بوكس اكسترا - 100`,lookup);
+ assert.equal(r.rows[0].orderStageId,"s1");
+ assert.deepEqual(r.rows[0].problems,[]);
+});
+
+test("old format still parses, and missing count is flagged",()=>{
+ const r=parseBulkMessage(`26/11/2026
+محمد علي حسن - طباعة - 250 - طلبية مكتبة النور
+احمد سعيد - طباعة - طلبية مكتبة النور`,lookup);
+ assert.equal(r.rows[0].orderId,"o2");assert.equal(r.rows[0].quantity,250);assert.deepEqual(r.rows[0].problems,[]);
+ assert.ok(r.rows[1].problems.includes("العدد مش مفهوم"));
+});
+
+test("count may close the stage segment after a space, typo in stage word still matches",()=>{
+ const r=parseBulkMessage(`30/11/2026
+محمد علي حسن - طلبية خالد صقر - سلفنة بين بوكس 1500 - بونص 100`,lookup);
+ assert.equal(r.rows[0].orderStageId,"s1");assert.equal(r.rows[0].quantity,1500);
+ assert.equal(r.rows[0].bonusAmount,100);assert.equal(r.rows[0].bonusReason,null);
+ assert.deepEqual(r.rows[0].problems,[]);
+ const r2=parseBulkMessage(`30/11/2026
+محمد علي حسن - طلبية خالد صقر - سلفني بين بوكس - 700`,lookup);
+ assert.equal(r2.rows[0].orderStageId,"s1");
+ assert.deepEqual(r2.rows[0].problems,[]);
+});

@@ -4,7 +4,9 @@
 // Message shape:
 //   line 1: date (d/m/yyyy or yyyy-mm-dd, Arabic or Latin digits)
 //   line 2: shift supervisor (optional label, e.g. "مسؤول الوردية: اسم")
-//   next lines: الاسم - المرحلة - العدد - الطلبية
+//   next lines (preferred): الاسم - طلبية <الطلبية> - المرحلة - العدد - بونص 50 سبب - خصم 30 سبب
+//   also accepted (older):  الاسم - المرحلة - العدد - الطلبية
+//   bonus/deduction segments are optional, dashes with or without spaces, Arabic or Latin digits.
 
 export const WORKER_MATCH_THRESHOLD = 0.8;
 export const FUZZY_THRESHOLD = 0.8;
@@ -107,6 +109,8 @@ export type DraftRow = {
   raw: string;
   workerText: string; stageText: string; orderText: string;
   quantity: number | null;
+  bonusAmount: number | null; bonusReason: string | null;
+  deductionAmount: number | null; deductionReason: string | null;
   employeeId: string | null; employeeName: string | null; employeeScore: number;
   employeeCandidates: Candidate[];
   orderId: string | null; orderName: string | null; orderScore: number;
@@ -151,6 +155,46 @@ export function parseQuantity(text: string): number | null {
 
 const SUPERVISOR_LABEL = /^\s*(?:مسؤول|مسئول|مشرف|ليدر|مسؤل)\s*(?:ال)?(?:وردي[ةه])?\s*[:：-]?\s*/u;
 
+const BONUS_LABEL = /^\s*(?:بونص|بونس|مكافأ[ةه]|مكافا[ةه])\s*[:：-]?\s*/u;
+const DEDUCTION_LABEL = /^\s*(?:خصم|جزاء|غرام[ةه])\s*[:：-]?\s*/u;
+const ORDER_LABEL = /^\s*(?:طلبي[ةه]|الطلبي[ةه]|[أا]وردر|طلب)\s*[/:\\-]?\s*/u;
+const NUMERIC_SEGMENT = /^[\d٠-٩۰-۹,٬.٫\s]+$/u;
+
+// A number at the start of a segment; westernDigits keeps string length so the reason
+// can be sliced off the original text.
+function leadingAmount(text: string): { amount: number | null; rest: string } {
+  const w = westernDigits(text);
+  const m = w.match(/^\s*([\d,٬\s.٫]+)/u);
+  if (!m) return { amount: null, rest: text.trim() };
+  const amount = parseQuantity(m[1] ?? "");
+  return { amount, rest: text.slice(m[0].length).trim() };
+}
+
+// Stage names typed with extra words ("تكبيس موبايل هولدر") still match the stage
+// they contain ("تكبيس"); a typo inside one word ("تكييس") still fuzzy-matches it.
+// Ambiguity between close stages is flagged as before.
+function stageSimilarity(typed: string, stage: string): number {
+  const direct = similarity(typed, stage);
+  const x = normalizeArabic(typed);
+  const y = normalizeArabic(stage);
+  const contained = (x.includes(y) || y.includes(x)) && Math.min(x.length, y.length) >= 3 ? 0.9 : 0;
+  let wordScore = 0;
+  const tw = westernDigits(typed).split(/\s+/).filter(Boolean);
+  const sw = westernDigits(stage).split(/\s+/).filter(Boolean);
+  if (tw.length && sw.length) {
+    const used = new Set<number>();
+    let ok = true, total = 0;
+    for (const s of sw) {
+      let best = 0, bi = -1;
+      tw.forEach((t, i) => { if (used.has(i)) return; const sc = similarity(t, s); if (sc > best) { best = sc; bi = i; } });
+      if (best < 0.8) { ok = false; break; }
+      used.add(bi); total += best;
+    }
+    if (ok) wordScore = Math.min(0.95, total / sw.length);
+  }
+  return Math.max(direct, contained, wordScore);
+}
+
 export function parseBulkMessage(message: string, lookup: BulkLookup): BulkParseResult {
   const lines = message.replace(/\r/g, "").split("\n").map(l => l.trim());
   const result: BulkParseResult = {
@@ -188,16 +232,60 @@ export function parseBulkMessage(message: string, lookup: BulkLookup): BulkParse
     const raw = lines[i];
     if (!raw) continue;
     const parts = splitRow(raw);
+    // Classify each segment after the worker name instead of trusting fixed positions:
+    // "طلبية ..." is the order, "بونص/خصم ..." carry an amount plus an optional reason,
+    // a pure number is the quantity, a remaining word segment is the stage. An order
+    // without the "طلبية" label is still accepted in the old tail position (stage - count - order).
+    let stageText = "";
+    const orderParts: string[] = [];
+    let quantity: number | null = null;
+    let bonusAmount: number | null = null, bonusReason: string | null = null;
+    let deductionAmount: number | null = null, deductionReason: string | null = null;
+    for (let k = 1; k < parts.length; k++) {
+      const seg = parts[k] ?? "";
+      if (BONUS_LABEL.test(seg)) {
+        const { amount, rest } = leadingAmount(seg.replace(BONUS_LABEL, ""));
+        bonusAmount = amount; bonusReason = rest || null;
+      } else if (DEDUCTION_LABEL.test(seg)) {
+        const { amount, rest } = leadingAmount(seg.replace(DEDUCTION_LABEL, ""));
+        deductionAmount = amount; deductionReason = rest || null;
+      } else if (NUMERIC_SEGMENT.test(seg) && quantity === null) {
+        quantity = parseQuantity(seg);
+      } else if (ORDER_LABEL.test(seg)) {
+        orderParts.unshift(seg);
+      } else if (quantity === null) {
+        // "تكييس موبايل هولدر 1600": the count may close the stage segment after a space.
+        // westernDigits preserves string length, so the stage is sliced off the original text.
+        const w = westernDigits(seg);
+        const tm = w.match(/^(.*\D)?[\s,٬]*([\d][\d,٬.\s٫]*)$/u);
+        const n = tm ? parseQuantity(tm[2] ?? "") : null;
+        const head = tm && tm[1] ? seg.slice(0, tm[1].length).trim() : "";
+        if (n !== null && head.length >= 2 && !stageText) {
+          quantity = n; stageText = head;
+        } else if (!stageText) {
+          stageText = seg;
+        } else {
+          orderParts.push(seg);
+        }
+      } else if (!stageText) {
+        stageText = seg;
+      } else {
+        orderParts.push(seg);
+      }
+    }
     const row: DraftRow = {
-      line: i + 1, raw, workerText: parts[0] ?? "", stageText: parts[1] ?? "", orderText: parts.slice(3).join(" - "),
-      quantity: parts.length >= 3 ? parseQuantity(parts[2] ?? "") : null,
+      line: i + 1, raw, workerText: parts[0] ?? "", stageText, orderText: orderParts.join(" - "),
+      quantity,
+      bonusAmount, bonusReason, deductionAmount, deductionReason,
       employeeId: null, employeeName: null, employeeScore: 0, employeeCandidates: [],
       orderId: null, orderName: null, orderScore: 0, orderCandidates: [],
       orderStageId: null, stageId: null, stageName: null, stageScore: 0, stageCandidates: [],
       outputProductId: null, problems: []
     };
-    if (parts.length < 4) row.problems.push("السطر ناقص: لازم الاسم - المرحلة - العدد - الطلبية");
-    if (parts.length >= 3 && row.quantity === null) row.problems.push("العدد مش مفهوم");
+    if (!row.orderText || !row.stageText) row.problems.push("السطر ناقص: لازم الاسم - طلبية <الطلبية> - المرحلة - العدد");
+    if (row.quantity === null && parts.length >= 3) row.problems.push("العدد مش مفهوم");
+    if (bonusReason && bonusAmount === null) row.problems.push("مبلغ البونص مش مفهوم");
+    if (deductionReason && deductionAmount === null) row.problems.push("مبلغ الخصم مش مفهوم");
 
     // worker
     const emp = lookup.employees.map(e => ({ e, s: nameSimilarity(row.workerText, e.full_name) })).sort((a, b) => b.s - a.s);
@@ -224,7 +312,7 @@ export function parseBulkMessage(message: string, lookup: BulkLookup): BulkParse
     // stage inside the matched order
     if (row.orderId) {
       const stages = lookup.orderStages.filter(s => s.order_id === row.orderId);
-      const st = stages.map(s => ({ s, sc: similarity(row.stageText, s.stage_name) })).sort((a, b) => b.sc - a.sc);
+      const st = stages.map(s => ({ s, sc: stageSimilarity(row.stageText, s.stage_name) })).sort((a, b) => b.sc - a.sc);
       row.stageCandidates = st.slice(0, 3).map(x => ({ id: x.s.id, label: x.s.stage_name, score: Math.round(x.sc * 1000) / 1000 }));
       if (st[0] && st[0].sc >= FUZZY_THRESHOLD) {
         if (st[1] && st[1].sc >= FUZZY_THRESHOLD && st[0].sc - st[1].sc < 0.04) {
