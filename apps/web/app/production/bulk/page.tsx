@@ -190,7 +190,12 @@ export default function BulkProductionPage(){
        <span className={"status "+(r.status==="done"?"success":r.status==="failed"?"danger":invalid(r)?"warning":"muted")}>{r.status==="done"?"اتسجل":r.status==="saving"?"جارٍ...":r.status==="failed"?"فشل":invalid(r)?"ناقص":"جاهز"}</span>
        {r.status==="draft"&&rows.length>1&&<button type="button" className="danger-button" style={{minHeight:42}} onClick={()=>setRows(rs=>rs.filter(x=>x.key!==r.key))}>حذف</button>}
       </div>
-      {autoBonus[r.key]&&<div style={{gridColumn:"1 / -1"}}><span className="status success">بونص تلقائي: {autoBonus[r.key]!.amount.toLocaleString("ar-EG")} ج — {autoBonus[r.key]!.description}</span></div>}
+      {autoBonus[r.key]&&(()=>{const a=autoBonus[r.key]!;const removed=r.bonusAmount==="0";const edited=!removed&&money(r.bonusAmount)>0;return <div style={{gridColumn:"1 / -1",display:"flex",flexWrap:"wrap",gap:8,alignItems:"center"}}>
+       <span className={"status "+(removed?"muted":"success")}>{removed?"البونص التلقائي اتشال":edited?"بونص تلقائي معدّل":"بونص تلقائي"}: {a.description}</span>
+       {!removed&&<input inputMode="decimal" style={{maxWidth:120}} aria-label="تعديل البونص التلقائي" value={edited?r.bonusAmount:String(a.amount)} onChange={e=>{const v=e.target.value;patch(r.key,{bonusAmount:v,bonusReason:r.bonusReason||a.description})}}/>}
+       {!removed&&<button type="button" className="secondary-btn" style={{minHeight:42}} onClick={()=>patch(r.key,{bonusAmount:"0",bonusReason:"بدون بونص تلقائي"})}>شيل البونص</button>}
+       {(removed||edited)&&<button type="button" className="secondary-btn" style={{minHeight:42}} onClick={()=>patch(r.key,{bonusAmount:"",bonusReason:""})}>رجوع للتلقائي</button>}
+      </div>})()}
       {(money(r.bonusAmount)>0||money(r.deductionAmount)>0)&&<div style={{gridColumn:"1 / -1",display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(220px,1fr))",gap:10}}>
        {money(r.bonusAmount)>0&&<input value={r.bonusReason} onChange={e=>patch(r.key,{bonusReason:e.target.value})} placeholder="سبب البونص" aria-label="سبب البونص"/>}
        {money(r.deductionAmount)>0&&<input value={r.deductionReason} onChange={e=>patch(r.key,{deductionReason:e.target.value})} placeholder="سبب الخصم" aria-label="سبب الخصم"/>}
@@ -217,7 +222,7 @@ export default function BulkProductionPage(){
       <td>{orderName(r.orderId)}</td>
       <td>{stageOf(r.orderStageId)?.stage_name??""}</td>
       <td>{r.quantity}</td>
-      <td>{autoBonus[r.key]?(`${autoBonus[r.key]!.amount.toLocaleString("ar-EG")} ج`):"—"}</td>
+      <td>{autoBonus[r.key]?(r.bonusAmount==="0"?"اتشال":money(r.bonusAmount)>0?"معدّل":`${autoBonus[r.key]!.amount.toLocaleString("ar-EG")} ج`):"—"}</td>
       <td>{money(r.bonusAmount)>0?(`${r.bonusAmount}${r.bonusReason?" — "+r.bonusReason:""}`):"—"}</td>
       <td>{money(r.deductionAmount)>0?(`${r.deductionAmount}${r.deductionReason?" — "+r.deductionReason:""}`):"—"}</td>
      </tr>)}
