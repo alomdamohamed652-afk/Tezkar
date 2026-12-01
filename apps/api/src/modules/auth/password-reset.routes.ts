@@ -6,6 +6,7 @@ import { hashPassword } from "./auth.service.js";
 import { authenticateRequest } from "./auth.middleware.js";
 import { requirePermission } from "../rbac/permission.guard.js";
 import { writeAudit } from "../audit/audit.service.js";
+import { deviceIdOf, overLimit, SECURITY_LIMITS } from "../security/security.service.js";
 
 async function assertManager(userId: string) {
   const r = await pool.query(`SELECT EXISTS (
@@ -25,6 +26,14 @@ export async function passwordResetRoutes(app: FastifyInstance) {
     }).safeParse(request.body);
     if (!parsed.success) throw new AppError("VALIDATION_ERROR","اكتب اسم المستخدم أو رقم الموبايل بشكل صحيح",422);
     const login = parsed.data.login;
+    // Over the limit: answer exactly like a normal submit but create nothing, so the page gives nothing away.
+    const L = SECURITY_LIMITS;
+    const over = [
+      await overLimit(request, "reset-login-h", login, L.resetPerLoginHour),
+      await overLimit(request, "reset-login-d", login, L.resetPerLoginDay),
+      await overLimit(request, "reset-device-h", deviceIdOf(request), L.resetPerDeviceHour)
+    ].some(Boolean);
+    if (over) return reply.code(202).send({data:{submitted:true},message:"لو بيانات الحساب مطابقة، تم إرسال طلب إعادة تعيين كلمة المرور للإدارة. تابع مع المدير بعد المراجعة."});
     const digits = (parsed.data.phone || login).replace(/\D/g,"");
     const normalizedPhone = digits.length >= 10 ? digits.slice(-10) : "";
     await withTransaction(async client => {

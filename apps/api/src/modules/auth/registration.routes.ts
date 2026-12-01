@@ -14,6 +14,7 @@ import {
   safeEqualText,
   sendOtpEmail
 } from "./email-otp.service.js";
+import { deviceIdOf, overLimit, SECURITY_LIMITS } from "../security/security.service.js";
 
 const SIGNUP_OTP_MAX_ATTEMPTS = 5;
 
@@ -92,6 +93,9 @@ export async function registrationRoutes(app: FastifyInstance) {
     const parsed = z.object({ email: signupEmailSchema }).safeParse(request.body);
     if (!parsed.success) throw new AppError("VALIDATION_ERROR", "اكتب البريد الإلكتروني بشكل صحيح", 422);
     const email = parsed.data.email;
+    if (await overLimit(request, "register-email-cooldown", email, SECURITY_LIMITS.otpResendCooldown)) {
+      throw new AppError("OTP_COOLDOWN", "تم إرسال كود قبل قليل. تقدر تطلب كودًا جديدًا بعد 10 دقائق.", 429);
+    }
     await assertOtpRateAllowed("register-email", email, 3, 60, 60, "طلبات كثيرة. حاول مرة أخرى بعد ساعة.");
     const taken = await pool.query("SELECT 1 FROM users WHERE lower(email)=lower($1) LIMIT 1", [email]);
     if (taken.rowCount) throw new AppError("EMAIL_TAKEN", "هذا البريد مسجل على حساب آخر", 409);
@@ -121,6 +125,9 @@ export async function registrationRoutes(app: FastifyInstance) {
   });
 
   app.post("/api/auth/register", async (request, reply) => {
+    if (await overLimit(request, "register-device-d", deviceIdOf(request), SECURITY_LIMITS.registerPerDeviceDay)) {
+      throw new AppError("RATE_LIMITED", "تم إرسال طلبات تسجيل كثيرة من هذا الجهاز. حاول لاحقًا أو تواصل مع مسؤول النظام.", 429);
+    }
     const parsed = publicRequestSchema.safeParse(request.body);
     if (!parsed.success) throw new AppError("VALIDATION_ERROR", "راجع الاسم واسم المستخدم ورقم الموبايل الإلزامي وكلمة المرور (12 حرفًا على الأقل)", 422);
 

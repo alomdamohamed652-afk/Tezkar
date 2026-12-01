@@ -8,6 +8,8 @@ import { previewAuditCleanup, runAuditCleanup } from "./modules/audit/audit-rete
 import cors from "@fastify/cors";
 import cookie from "@fastify/cookie";
 import { env } from "./config.js";
+import { securityRoutes } from "./modules/security/security.routes.js";
+import { securityOnRequest } from "./modules/security/security.service.js";
 import { healthRoutes } from "./modules/health/health.routes.js";
 import { recordServerError } from "./modules/health/admin-health.service.js";
 import { employeeRoutes } from "./modules/employees/employees.routes.js";
@@ -60,7 +62,11 @@ import { adminGateRoutes } from "./modules/backup/admin-gate.routes.js";
 import { backupSystemRoutes, startBackupScheduler } from "./modules/backup/backup-system.routes.js";
 import { dataTransferRoutes } from "./modules/data-transfer/data-transfer.routes.js";
 
+// Behind Railway the socket peer is a private proxy address. Trusting private ranges makes
+// request.ip the first public address in X-Forwarded-For. TRUSTED_PROXIES (comma list of CIDRs) overrides it.
+const trustedProxies = (process.env.TRUSTED_PROXIES ?? "").split(",").map(x => x.trim()).filter(Boolean);
 const app = Fastify({
+  trustProxy: trustedProxies.length ? trustedProxies : ["loopback", "linklocal", "uniquelocal", "100.64.0.0/10"],
   logger: {
     level: "info",
     redact: { paths: ["req.headers.x-backup-password"], censor: "[REDACTED]" }
@@ -150,7 +156,9 @@ await app.register(accountHealthRoutes);
 await app.register(administrativeSettlementRoutes);
 await app.register(productionBonusRuleRoutes);
 await app.register(dataTransferRoutes);
+app.addHook("onRequest", securityOnRequest);
 await app.register(healthRoutes);
+await app.register(securityRoutes);
 await app.register(authRoutes);
 await app.register(registrationRoutes);
 await app.register(passwordResetRoutes);
