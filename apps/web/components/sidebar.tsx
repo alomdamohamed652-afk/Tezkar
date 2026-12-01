@@ -2,6 +2,7 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ThemeToggle } from "./theme-toggle";
+import { CommandPalette, PaletteButton } from "./command-palette";
 import Link from "next/link";
 import { api, notifyApiSessionChanged } from "../lib/api";
 import { usePermissions } from "./session-provider";
@@ -168,6 +169,11 @@ export function Sidebar({active}:{active:string}){
    if(item.conditional==="advance"&&permissions.includes("advances.view"))return true;
    return Boolean(session?.activeRecords?.[item.conditional]);
  })})).filter(group=>group.items.length),[permissions,session]);
+ const paletteItems=useMemo(()=>[
+  ...visibleGroups.flatMap(g=>g.items.map(i=>({icon:i.icon,label:i.href==="/payroll"?((permissions??[]).includes("payroll.view")?"مرتبات الموظفين":"مرتباتي"):i.label,href:i.href,group:g.label}))),
+  {icon:"♧",label:"الإشعارات",href:"/notifications",group:"عام"},
+  {icon:"◉",label:"حسابي",href:"/account",group:"عام"},
+ ],[visibleGroups,permissions]);
  const navSections=visibleGroups.filter(g=>!g.plain).length;
  const useDrawer=isMobile&&permissions!==null&&navSections>4;
  useEffect(()=>{if(!useDrawer)setMobileOpen(false);},[useDrawer]);
@@ -197,6 +203,8 @@ export function Sidebar({active}:{active:string}){
     <div className="sidebar-user-copy"><strong>{session?.fullName||session?.username||"حساب المستخدم"}</strong><span>{session?.fullName&&session?.username?("@"+session.username):"نظام تذكار"}</span></div>
     <span className="sidebar-online" title="متصل"></span>
    </div>
+   <PaletteButton/>
+   <CommandPalette items={paletteItems}/>
    <div className="sidebar-scroll">
     {visibleGroups.map(group=>{
      const holdsActive=group.items.some(item=>item.href===active);
