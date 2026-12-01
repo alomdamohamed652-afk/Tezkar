@@ -9,6 +9,8 @@ type Item={id:string;code:string;name:string};
 type Group={id:string;name:string;packaging_type:string;total_quantity:number;pieces_per_code:number;code_count:number;generated_codes:number;printed_codes:number;product_name?:string|null;order_code?:string|null;created_at:string;notes?:string|null;codes?:Code[]};
 type Code={id:string;code:string;quantity:number;weight_grams:string|number|null;status:string;first_printed_at:string|null;notes?:string|null;employees?:{id:string;name:string;code:string}[];print_snapshot?:any};
 type Account={id:string;username:string;name:string};
+type Source={id:string;code:string;name:string|null;type?:string;productIds:string[]};
+const WAREHOUSE_TYPE_LABELS:Record<string,string>={RAW_MATERIAL:"مواد خام",WIP:"تحت التشغيل",FINISHED_GOODS:"منتجات جاهزة"};
 type Company={companyName?:string;address?:string|null;phone?:string|null;logoUrl?:string|null;complaintsPhone?:string|null};
 type LabelLayout={width:number;height:number;margin:number};
 type ScanResult={value:string;result:string;code:(Code&{id:string;product_id?:string;name?:string;packaging_type?:string;product_name?:string;display_product_name?:string|null;order_code?:string;weight_min_kg?:string|null;weight_max_kg?:string|null})|null;carton?:any};
@@ -32,6 +34,7 @@ function SearchableEmployeeSelect({employees,value,onChange,placeholder,disabled
 export default function ReverseCodingPage(){
  const {has}=usePermissions();
  const [groups,setGroups]=useState<Group[]>([]),[products,setProducts]=useState<Item[]>([]),[employees,setEmployees]=useState<Item[]>([]),[accounts,setAccounts]=useState<Account[]>([]),[currentUserId,setCurrentUserId]=useState("");
+ const [sourceKind,setSourceKind]=useState<"warehouse"|"order">("warehouse"),[sourceId,setSourceId]=useState(""),[warehouseSources,setWarehouseSources]=useState<Source[]>([]),[orderSources,setOrderSources]=useState<Source[]>([]);
  const [company,setCompany]=useState<Company>({}),[search,setSearch]=useState(""),[selected,setSelected]=useState<Group|null>(null);
  const [packaging,setPackaging]=useState("كرتونة"),[productId,setProductId]=useState(""),[perCode,setPerCode]=useState("600"),[codeCount,setCodeCount]=useState("1"),[weightMinKg,setWeightMinKg]=useState(""),[weightMaxKg,setWeightMaxKg]=useState(""),[displayProductName,setDisplayProductName]=useState("");
  const [busy,setBusy]=useState(false),[error,setError]=useState(""),[selectedCodes,setSelectedCodes]=useState<string[]>([]);
@@ -46,14 +49,18 @@ export default function ReverseCodingPage(){
  const [labelSaved,setLabelSaved]=useState(false);
  const videoRef=useRef<HTMLVideoElement|null>(null),streamRef=useRef<MediaStream|null>(null),frameRef=useRef<number>(0),detectorRef=useRef<any>(null),scanBusyRef=useRef(false),lastDetectedRef=useRef("");
  async function load(){
-  try{const [g,b,logs]=await Promise.all([api<{data:Group[]}>("/api/reverse-coding/groups"),api<{data:{products:Item[];employees:Item[];users:Account[];currentUserId:string;company:Company;labelSettings:LabelLayout}}>("/api/reverse-coding/bootstrap"),api<{data:ScanLog[]}>("/api/reverse-coding/scans")]);
-   setGroups(g.data);setRecentScans(logs.data);setProducts(b.data.products);setEmployees(b.data.employees);setAccounts(b.data.users??[]);setCurrentUserId(b.data.currentUserId);setCodedById(b.data.currentUserId);setReceivedById(b.data.currentUserId);setCompany(b.data.company??{});
+  try{const [g,b,logs]=await Promise.all([api<{data:Group[]}>("/api/reverse-coding/groups"),api<{data:{products:Item[];sources?:{warehouses:Source[];orders:Source[]};employees:Item[];users:Account[];currentUserId:string;company:Company;labelSettings:LabelLayout}}>("/api/reverse-coding/bootstrap"),api<{data:ScanLog[]}>("/api/reverse-coding/scans")]);
+   setGroups(g.data);setRecentScans(logs.data);setProducts(b.data.products);setWarehouseSources(b.data.sources?.warehouses??[]);setOrderSources(b.data.sources?.orders??[]);setEmployees(b.data.employees);setAccounts(b.data.users??[]);setCurrentUserId(b.data.currentUserId);setCodedById(b.data.currentUserId);setReceivedById(b.data.currentUserId);setCompany(b.data.company??{});
    setCompanyName(b.data.company?.companyName??"");setAddress(b.data.company?.address??"");setPhone(b.data.company?.phone??"");setLogoUrl(b.data.company?.logoUrl??"");setComplaintsPhone(b.data.company?.complaintsPhone??"");
    const layout=b.data.labelSettings??{width:80,height:50,margin:2};setLabelSize(layout);setLabelPreset(["80x50","100x150","100x100","60x40","50x30","40x30"].includes(`${layout.width}x${layout.height}`)?`${layout.width}x${layout.height}`:"custom");
   }catch(e){setError(e instanceof Error?e.message:"تعذر تحميل نظام التكويد العكسي");}
  }
  useEffect(()=>{if(has("reverse_coding.view"))void load();},[has]);
  const filtered=useMemo(()=>groups.filter(g=>(g.name+" "+g.packaging_type+" "+(g.order_code??"")).toLowerCase().includes(search.toLowerCase())),[groups,search]);
+ const sourceList=sourceKind==="warehouse"?warehouseSources:orderSources;
+ const sourceOptions=useMemo(()=>sourceList.map(x=>({value:x.id,label:x.name||x.code,meta:sourceKind==="warehouse"?(WAREHOUSE_TYPE_LABELS[x.type??""]??x.code):x.code})),[sourceList,sourceKind]);
+ const productOptions=useMemo(()=>{const ids=new Set(sourceList.find(x=>x.id===sourceId)?.productIds??[]);return products.filter(x=>ids.has(x.id)).map(x=>({value:x.id,label:x.name,meta:x.code}));},[sourceList,sourceId,products]);
+ function changeSourceKind(kind:"warehouse"|"order"){setSourceKind(kind);setSourceId("");setProductId("");setDisplayProductName("");}
  async function createGroup(e:FormEvent){
   e.preventDefault();setBusy(true);setError("");
   try{const r=await api<{data:Group}>("/api/reverse-coding/groups",{method:"POST",body:JSON.stringify({packagingType:packaging,productId,displayProductName:displayProductName.trim()||null,codeCount:Number(codeCount),piecesPerCode:Number(perCode),weightMinKg:weightMinKg===""?null:Number(weightMinKg),weightMaxKg:weightMaxKg===""?null:Number(weightMaxKg)})});
@@ -124,32 +131,37 @@ export default function ReverseCodingPage(){
   <header className="topbar"><div><h1 className="page-title">نظام التكويد العكسي</h1><p className="page-subtitle">إنشاء مجموعات أكواد مستقلة، وطباعة الملصقات، ومسح الأكواد وتتبعها.</p></div></header>
   <section className="content">
    {error&&<div role="alert" style={{...panel,color:"#b91c1c",borderColor:"#fecaca"}}>{error}</div>}
-   <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(145px,1fr))",gap:12,marginBottom:16}}>
+   <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(145px,230px))",gap:12,marginBottom:16}}>
     {[["عدد الأكواد المجهزة",groups.reduce((s,g)=>s+Number(g.generated_codes??g.code_count),0)],["أكواد مطبوعة",groups.reduce((s,g)=>s+Number(g.printed_codes??0),0)]].map(([label,value])=><div key={String(label)} style={{...panel,margin:0}}><div style={{fontSize:12,color:"var(--muted,#64748b)"}}>{label}</div><div style={{fontSize:26,fontWeight:850,marginTop:7}}>{number(Number(value))}</div></div>)}
    </div>
    {has("reverse_coding.manage")&&<form onSubmit={createGroup} style={panel}>
     <h2 style={{fontSize:20,fontWeight:900,margin:"0 0 14px"}}>تجهيز أكواد الكراتين</h2>
-    <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(210px,1fr))",gap:14}}>
+    <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(min(100%,300px),1fr))",gap:"16px 20px",maxWidth:960}}>
+     <div style={{...field,gridColumn:"1/-1"}}>مصدر المنتج
+      <div role="group" aria-label="مصدر المنتج" style={{display:"inline-flex",gap:6}}>{(["warehouse","order"] as const).map(k=><button key={k} type="button" aria-pressed={sourceKind===k} onClick={()=>changeSourceKind(k)} style={{border:"1px solid var(--border,#d1d5db)",borderRadius:9,padding:"8px 18px",fontWeight:750,cursor:"pointer",background:sourceKind===k?"#1d4ed8":"transparent",color:sourceKind===k?"#fff":"inherit"}}>{k==="warehouse"?"من مخزن":"من طلبية"}</button>)}</div>
+     </div>
+     <label style={field}>{sourceKind==="warehouse"?"المخزن":"الطلبية"}<SearchableSelect value={sourceId} onChange={v=>{setSourceId(v);setProductId("");setDisplayProductName("");}} options={sourceOptions} placeholder={sourceKind==="warehouse"?"اختر المخزن":"اختر الطلبية"} searchPlaceholder={sourceKind==="warehouse"?"ابحث باسم المخزن":"ابحث بكود الطلبية أو اسمها"}/></label>
+     <label style={field}>المنتج الرئيسي<SearchableSelect value={productId} onChange={v=>{setProductId(v);setDisplayProductName("");}} options={productOptions} disabled={!sourceId} placeholder={!sourceId?(sourceKind==="warehouse"?"اختر المخزن أولًا":"اختر الطلبية أولًا"):productOptions.length?"اختر المنتج":"لا توجد أصناف هنا"} searchPlaceholder="ابحث باسم المنتج أو كوده"/>{sourceId&&!productOptions.length&&<span className="form-hint">لا توجد أصناف في {sourceKind==="warehouse"?"هذا المخزن":"هذه الطلبية"}.</span>}</label>
      <label style={field}>نوع العبوة<input style={input} value={packaging} onChange={e=>setPackaging(e.target.value)} required/></label>
-     <label style={field}>المنتج الرئيسي<select style={input} value={productId} onChange={e=>{setProductId(e.target.value);setDisplayProductName("");}} required><option value="">اختر المنتج</option>{products.map(x=><option key={x.id} value={x.id}>{x.code} — {x.name}</option>)}</select></label>
-     <label style={field}>اسم المنتج الظاهر على الملصق<input style={input} value={displayProductName} onChange={e=>setDisplayProductName(e.target.value)} placeholder={products.find(x=>x.id===productId)?.name??"يظهر الاسم الأصلي تلقائيًا"} disabled={!has("reverse_coding.rename_product_label")}/><span style={{fontSize:11,color:"var(--muted,#64748b)"}}>تغيير الاسم لا يغيّر المنتج الرئيسي المرتبط.</span></label>
      <label style={field}>عدد الأكواد المطلوب تجهيزها<input style={input} type="number" min="1" max="5000" value={codeCount} onChange={e=>setCodeCount(e.target.value)} required/></label>
      <label style={field}>عدد القطع في كل كود<input style={input} type="number" min="1" value={perCode} onChange={e=>setPerCode(e.target.value)} required/></label>
-     <label style={field}>أقل وزن بالكيلو<input style={input} type="number" min="0" step="0.001" value={weightMinKg} onChange={e=>setWeightMinKg(e.target.value)} placeholder="اختياري"/></label>
-     <label style={field}>أعلى وزن بالكيلو<input style={input} type="number" min="0" step="0.001" value={weightMaxKg} onChange={e=>setWeightMaxKg(e.target.value)} placeholder="اختياري"/></label>
+     <label style={{...field,gridColumn:"1/-1"}}>اسم المنتج الظاهر على الملصق<input style={input} value={displayProductName} onChange={e=>setDisplayProductName(e.target.value)} placeholder={products.find(x=>x.id===productId)?.name??"يظهر الاسم الأصلي تلقائيًا"} disabled={!has("reverse_coding.rename_product_label")}/><span style={{fontSize:11,color:"var(--muted,#64748b)"}}>تغيير الاسم لا يغيّر المنتج الرئيسي المرتبط.</span></label>
+     <label style={field}>أقل وزن بالكيلو (اختياري)<input style={input} type="number" min="0" step="0.001" value={weightMinKg} onChange={e=>setWeightMinKg(e.target.value)} placeholder="مثال: 12.5"/></label>
+     <label style={field}>أعلى وزن بالكيلو (اختياري)<input style={input} type="number" min="0" step="0.001" value={weightMaxKg} onChange={e=>setWeightMaxKg(e.target.value)} placeholder="مثال: 13"/></label>
     </div>
-    <div style={{display:"flex",justifyContent:"flex-end",marginTop:14}}><button style={btn} disabled={busy||!productId||Number(codeCount)<1||Number(perCode)<1||(weightMinKg!==""&&weightMaxKg!==""&&Number(weightMinKg)>Number(weightMaxKg))}>{busy?"جارٍ التجهيز...":"إنشاء الأكواد"}</button></div>
-   </form>}   <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(min(100%,390px),1fr))",gap:16,alignItems:"start"}}>
+    <div style={{display:"flex",justifyContent:"flex-end",marginTop:18,maxWidth:960}}><button style={btn} disabled={busy||!productId||Number(codeCount)<1||Number(perCode)<1||(weightMinKg!==""&&weightMaxKg!==""&&Number(weightMinKg)>Number(weightMaxKg))}>{busy?"جارٍ التجهيز...":"إنشاء الأكواد"}</button></div>
+   </form>}   <div style={{display:"grid",gridTemplateColumns:selected?"repeat(auto-fit,minmax(min(100%,420px),1fr))":"minmax(0,1fr)",gap:16,alignItems:"start"}}>
     <section style={panel}>
-     <div style={{display:"flex",justifyContent:"space-between",gap:10,alignItems:"center",marginBottom:12}}><h2 style={{fontSize:16,fontWeight:800,margin:0}}>الأكواد المجهزة</h2><input style={{...input,maxWidth:190}} value={search} onChange={e=>setSearch(e.target.value)} placeholder="بحث..."/></div>
-     <div style={{display:"grid",gap:8}}>{filtered.map(g=><button key={g.id} onClick={()=>void openGroup(g)} style={{textAlign:"right",padding:12,borderRadius:10,border:selected?.id===g.id?"2px solid #2563eb":"1px solid var(--border,#e5e7eb)",background:"transparent",color:"inherit",cursor:"pointer"}}>
+     <div style={{display:"flex",justifyContent:"space-between",gap:10,alignItems:"center",marginBottom:12}}><h2 style={{fontSize:16,fontWeight:800,margin:0}}>الأكواد المجهزة <span style={{fontSize:12,fontWeight:650,color:"var(--muted,#64748b)"}}>({number(filtered.length)})</span></h2><input style={{...input,maxWidth:190}} value={search} onChange={e=>setSearch(e.target.value)} placeholder="بحث..."/></div>
+     <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fill,minmax(250px,1fr))",gap:8,maxHeight:selected?420:360,overflowY:"auto"}}>{filtered.map(g=><button key={g.id} onClick={()=>void openGroup(g)} style={{textAlign:"right",padding:12,borderRadius:10,border:selected?.id===g.id?"2px solid #2563eb":"1px solid var(--border,#e5e7eb)",background:"transparent",color:"inherit",cursor:"pointer"}}>
       <div style={{fontWeight:800}}>{g.product_name??"أكواد كراتين"}</div><div style={{fontSize:12,color:"var(--muted,#64748b)",marginTop:4}}>{g.packaging_type} · {new Date(g.created_at).toLocaleDateString("ar-EG")}</div>
       <div style={{display:"flex",gap:12,fontSize:12,marginTop:8}}><span>{number(g.generated_codes??g.code_count)} كود</span><span>{number(g.printed_codes??0)} مطبوع</span></div>
-     </button>)}{!filtered.length&&<p style={{color:"var(--muted,#64748b)"}}>لا توجد مجموعات حتى الآن.</p>}</div>
+     </button>)}{!filtered.length&&<p style={{color:"var(--muted,#64748b)",gridColumn:"1/-1"}}>لا توجد مجموعات حتى الآن.</p>}</div>
+     {!selected&&!!filtered.length&&<p style={{color:"var(--muted,#64748b)",fontSize:13,margin:"12px 0 0"}}>اختر مجموعة لعرض تفاصيلها.</p>}
     </section>
-    <section style={panel}>
+    {selected&&<section style={panel}>
      <h2 style={{fontSize:16,fontWeight:800,margin:"0 0 12px"}}>تفاصيل الأكواد</h2>
-     {!selected?<p style={{color:"var(--muted,#64748b)"}}>اختر مجموعة لعرض أكوادها وإدارة الطباعة.</p>:<>
+     {<>
       <div style={{display:"flex",justifyContent:"space-between",gap:8,flexWrap:"wrap"}}><div><strong>{selected.product_name??"تفاصيل الأكواد"}</strong><div style={{fontSize:12,color:"var(--muted,#64748b)",marginTop:4}}>{selected.packaging_type} · {selected.product_name??"—"}</div></div>
        <button style={{...btn,opacity:busy?.6:1}} disabled={busy||!has("reverse_coding.print")} onClick={()=>void printCodes(selected.codes?.map(c=>c.id)??[])}>طباعة الأكواد</button>
       </div>
@@ -161,7 +173,7 @@ export default function ReverseCodingPage(){
       </div>)}</div>
       {editingCode&&<div style={{marginTop:14,padding:12,border:"1px solid var(--border,#e5e7eb)",borderRadius:10}}><strong>تعديل بيانات {editingCode.code}</strong><label style={{...field,marginTop:10}}>ملاحظات الكود<textarea style={{...input,minHeight:65}} value={editNotes} onChange={e=>setEditNotes(e.target.value)}/></label><label style={{...field,marginTop:10}}>وزن العبوة بالجرام<input style={input} type="number" min="0" step="0.001" value={editWeight} disabled={Boolean(editingCode.first_printed_at)} onChange={e=>setEditWeight(e.target.value)}/>{editingCode.first_printed_at&&<span style={{fontSize:11,color:"#b45309"}}>الوزن مقفول لأن الكود تمت طباعته</span>}</label><div style={{fontSize:12,fontWeight:700,margin:"12px 0 7px"}}>العمال المشاركون</div><div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(150px,1fr))",gap:6,maxHeight:160,overflow:"auto"}}>{employees.map(emp=><label key={emp.id} style={{display:"flex",alignItems:"center",gap:7,fontSize:12}}><input type="checkbox" checked={editEmployees.includes(emp.id)} onChange={e=>setEditEmployees(x=>e.target.checked?[...x,emp.id]:x.filter(id=>id!==emp.id))}/>{emp.name}</label>)}</div><div style={{display:"flex",gap:8,justifyContent:"flex-end",marginTop:12}}><button type="button" style={{...btn,background:"#475569"}} onClick={()=>setEditingCode(null)}>إلغاء</button><button type="button" style={btn} disabled={busy} onClick={()=>void saveCodeMetadata()}>حفظ التعديلات</button></div></div>}
      </>}
-    </section>
+    </section>}
    </div>
    <section style={panel}>
     <h2 style={{fontSize:16,fontWeight:800,margin:"0 0 12px"}}>البحث عن كود كرتونة ومعرفة المسؤولين</h2>
