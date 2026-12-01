@@ -2857,7 +2857,7 @@ tr.stage-row-dropover td{box-shadow:inset 0 3px 0 #2563eb}
  html[data-theme="dark"] .card,html[data-theme="dark"] .tab,html[data-theme="dark"] .toast-item,html[data-theme="dark"] .user-chip{background:var(--surface);border-color:var(--border)}
  html[data-theme="dark"] th,html[data-theme="dark"] .table-wrap thead th{background:var(--surface-2)}
  html[data-theme="dark"] .count-badge{background:var(--surface-3);color:#9db8e8}
- html[data-theme="dark"] .modal-backdrop,html[data-theme="dark"] .dialog-backdrop,html[data-theme="dark"] .dn-preview-overlay{background:rgb(255 255 255 / 55%)}
+ html[data-theme="dark"] .modal-backdrop,html[data-theme="dark"] .sidebar-backdrop.open,html[data-theme="dark"] .dialog-backdrop,html[data-theme="dark"] .dn-preview-overlay{background:rgb(255 255 255 / 55%)}
 }
 .theme-toggle{font-family:inherit}
 /* Sign-in pages already have their own dark look: keep them as designed. */
@@ -2871,3 +2871,9 @@ tr.stage-row-dropover td{box-shadow:inset 0 3px 0 #2563eb}
 .theme-toggle{font-size:15px;cursor:pointer}.sidebar-drawer .brand .theme-toggle{margin-inline-start:auto}
 .sidebar .theme-toggle,.sidebar.sidebar-collapsed .theme-toggle{display:grid}
 .sidebar-drawer .brand .theme-toggle{position:absolute;top:2px;left:46px;width:36px;height:36px;margin:0;border-radius:10px;font-size:17px;z-index:2}
+
+@media screen{
+ html[data-theme="dark"] .mobile-bar{background:var(--surface-2);color:#0b1426;box-shadow:0 2px 12px rgb(255 255 255 / 20%);border-bottom:1px solid var(--border)}
+ html[data-theme="dark"] .mobile-bar .mobile-bar-brand,html[data-theme="dark"] .mobile-bar .mobile-menu-btn,html[data-theme="dark"] .mobile-bar .mobile-bell{color:#0b1426}
+ html[data-theme="dark"] .mobile-bar .mobile-menu-btn,html[data-theme="dark"] .mobile-bar .mobile-bell{background:rgb(0 0 0 / 10%);border-color:rgb(0 0 0 / 22%)}
+}
