@@ -2850,7 +2850,7 @@ tr.stage-row-dropover td{box-shadow:inset 0 3px 0 #2563eb}
 @media screen{
  html[data-theme="dark"]{filter:invert(1) hue-rotate(180deg);
   /* values are pre-inversion: after the filter they land on deep navy (bg #0b1426, cards #13203a) */
-  --bg:#e3ecfe;--surface:#d4e1fb;--surface-2:#dbe6fd;--surface-3:#c7d7f5;--border:#bacbef;--border-strong:#a4b9df;--card:#d4e1fb;--input:#d4e1fb}
+  --bg:#e3ecfe;--surface:#d4e1fb;--surface-2:#dbe6fd;--surface-3:#c7d7f5;--border:#bacbef;--border-strong:#a4b9df;--card:#d4e1fb;--input:#d4e1fb;--soft-bg:#dbe6fd;--border-color:#bacbef}
  html[data-theme="dark"] img,html[data-theme="dark"] svg,html[data-theme="dark"] video,html[data-theme="dark"] canvas,html[data-theme="dark"] .sidebar{filter:invert(1) hue-rotate(180deg)}
  html[data-theme="dark"] body{background:var(--bg)}
  html[data-theme="dark"] .sidebar{background:linear-gradient(180deg,#0f1c36,#0b1426);border-color:#1e2d4d}
