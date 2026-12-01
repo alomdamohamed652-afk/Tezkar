@@ -4,6 +4,7 @@ import { FormEvent, useEffect, useState } from "react";
 import { api } from "../../lib/api";
 import { Sidebar, usePermissions } from "../../components/sidebar";
 import { SearchableSelect } from "../../components/searchable-select";
+import { confirmAction } from "../../components/confirm-dialog";
 
 type Employee={id:string;code:string;full_name:string;phone:string|null;department_name:string|null;job_title_name:string|null;role_code:string|null;is_active:boolean;hired_at:string|null};
 type Department={id:string;code:string;name:string};
@@ -42,7 +43,7 @@ export default function EmployeesPage(){
   useEffect(()=>{void load()},[]);
 
   async function resetEmployeePassword(employee:Employee){
-    if(!window.confirm("سيتم إنشاء كلمة مرور مؤقتة لحساب الموظف وإلغاء كل جلسات دخوله الحالية. هل تريد المتابعة؟"))return;
+    if(!await confirmAction("سيتم إنشاء كلمة مرور مؤقتة لحساب الموظف وإلغاء كل جلسات دخوله الحالية. هل تريد المتابعة؟"))return;
     setResetPasswordBusy(true);setTemporaryPasswordResult(null);setError("");
     try{
       const result=await api<{data:{username:string;temporaryPassword:string}}>("/api/employees/"+employee.id+"/reset-password",{method:"POST"});

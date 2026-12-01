@@ -4,6 +4,7 @@ import {useCallback,useEffect,useMemo,useState} from "react";
 import {Sidebar,usePermissions} from "../../components/sidebar";
 import {api} from "../../lib/api";
 import {formatMoney} from "../../lib/format";
+import { confirmAction } from "../../components/confirm-dialog";
 
 type Production={production_entry_id:string;employee_id:string;employee_code:string;employee_name:string;earned_amount:number|string;actual_paid_amount:number|string;historical_paid_amount:number|string;remaining_amount:number|string;classification:string;work_date:string;order_code:string|null;order_name:string|null;stage_name:string|null};
 type Closure={id:string;employee_id:string;employee_code:string;employee_name:string;closed_at:string;notes:string;approved_production_count:number;production_amount_snapshot:number|string;status:"ACTIVE"|"REVERSED";reversal_reason:string|null};
@@ -68,7 +69,7 @@ export default function ProductionClosurePage(){
  async function closeEmployee(employee:{id:string;name:string}){
   const notes=window.prompt("سبب إقفال مستحقات الإنتاج للعامل "+employee.name+":","إقفال المستحقات القائمة حتى تاريخ التنفيذ");
   if(!notes||notes.trim().length<3)return;
-  if(!window.confirm("سيتم إقفال سجلات الإنتاج المعتمدة الحالية فقط. لن تتغير الكميات أو الأسعار أو القيود المالية، وسيظل الإنتاج الجديد مستحقًا. هل تؤكد؟"))return;
+  if(!await confirmAction("سيتم إقفال سجلات الإنتاج المعتمدة الحالية فقط. لن تتغير الكميات أو الأسعار أو القيود المالية، وسيظل الإنتاج الجديد مستحقًا. هل تؤكد؟"))return;
   setBusy(employee.id);setError("");setSuccess("");
   try{await api("/api/worker-payments/employee-production-closures",{method:"POST",headers:{"x-production-closure-password":password},body:JSON.stringify({employeeId:employee.id,notes:notes.trim()})});setSuccess("تم إقفال مستحقات "+employee.name+" بنجاح.");await load();}
   catch(e){setError(e instanceof Error?e.message:"تعذر إقفال المستحقات");}
@@ -77,7 +78,7 @@ export default function ProductionClosurePage(){
  async function reverse(closure:Closure){
   const reason=window.prompt("سبب إلغاء الإقفال:");
   if(!reason||reason.trim().length<3)return;
-  if(!window.confirm("سيتم إعادة المستحقات المشمولة إلى حالة الاستحقاق. هل تؤكد؟"))return;
+  if(!await confirmAction("سيتم إعادة المستحقات المشمولة إلى حالة الاستحقاق. هل تؤكد؟"))return;
   setBusy(closure.employee_id);setError("");setSuccess("");
   try{await api("/api/worker-payments/employee-production-closures/"+encodeURIComponent(closure.id)+"/reverse",{method:"PATCH",headers:{"x-production-closure-password":password},body:JSON.stringify({reason:reason.trim()})});setSuccess("تم إلغاء الإقفال.");await load();}
   catch(e){setError(e instanceof Error?e.message:"تعذر إلغاء الإقفال");}

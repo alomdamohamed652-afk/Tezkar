@@ -9,6 +9,7 @@ import {SearchableSelect} from "../../components/searchable-select";
 import {SettlementReceiptDialog,type SettlementReceipt} from "./settlement-receipt";
 import {AdministrativeSettlement} from "./administrative-settlement";
 import {AdvanceDirectDeduct} from "../../components/advance-direct-deduct";
+import { confirmAction } from "../../components/confirm-dialog";
 
 type Request={id:string;code:string;employee_name:string;amount:number;method:string;transfer_reference:string|null;status:string;requested_at:string;rejection_reason:string|null;outstanding_advance_amount?:number;net_paid_amount?:number|null;gross_paid_amount?:number|null;advance_repayment_amount?:number|null;due_advance_repayment_amount?:number};
 type SettlementReconciliation={orders:Array<{orderId:string;orderCode:string;orderName:string;earned:number;paid:number;remaining:number}>;orderTotal:number;generalAccount:number;total:number;allocationPolicy:string};
@@ -87,7 +88,7 @@ export default function PaymentsPage(){
   const cash=Number(payment.cash_paid_amount??0);
   const advance=Number(payment.advance_repayment_amount??0);
   if(!Number.isFinite(gross)||gross<=0||Math.abs(gross-cash-advance)>0.01){setError("مبالغ الدفعة غير متطابقة؛ أوقفنا العكس للمراجعة.");return}
-  const confirmed=window.confirm("سيتم عكس الدفعة بالكامل بمبلغ "+formatMoney(gross)+" ج.م، منها "+formatMoney(cash)+" نقدًا و"+formatMoney(advance)+" سداد سلف. ستُعاد آثارها المحاسبية وفق الروابط الموثقة. هل تريد المتابعة؟");
+  const confirmed=await confirmAction("سيتم عكس الدفعة بالكامل بمبلغ "+formatMoney(gross)+" ج.م، منها "+formatMoney(cash)+" نقدًا و"+formatMoney(advance)+" سداد سلف. ستُعاد آثارها المحاسبية وفق الروابط الموثقة. هل تريد المتابعة؟");
   if(!confirmed)return;
   setReversingPaymentId(payment.id);setError("");
   try{
@@ -111,7 +112,7 @@ export default function PaymentsPage(){
   if(needsRef&&transferReference.trim().length<3){setError("اكتب رقم التحويل أو الحساب أولًا ثم اضغط طلب كل المستحقات");return}
   if(beneficiaryName.trim().length<2){setError("اكتب اسم المستفيد أولًا");return}
   const net=Math.max(0,balance-dueAdvanceRepaymentAmount);
-  if(!window.confirm("سيتم إرسال طلب قبض بكل رصيدك المتاح: "+formatMoney(balance)+" ج.م.\nإجمالي السلف المفتوحة: "+formatMoney(outstandingAdvanceAmount)+" ج.م، القسط المستحق حاليًا: "+formatMoney(dueAdvanceRepaymentAmount)+" ج.م.\nالصافي التقديري بعد القسط: "+formatMoney(net)+" ج.م. الإدارة هي التي تقرر عند الصرف هل يُخصم قسط السلفة أم لا.\nتأكيد الإرسال؟"))return;
+  if(!await confirmAction("سيتم إرسال طلب قبض بكل رصيدك المتاح: "+formatMoney(balance)+" ج.م.\nإجمالي السلف المفتوحة: "+formatMoney(outstandingAdvanceAmount)+" ج.م، القسط المستحق حاليًا: "+formatMoney(dueAdvanceRepaymentAmount)+" ج.م.\nالصافي التقديري بعد القسط: "+formatMoney(net)+" ج.م. الإدارة هي التي تقرر عند الصرف هل يُخصم قسط السلفة أم لا.\nتأكيد الإرسال؟"))return;
   setSaving(true);setError("");
   try{await api("/api/payment-requests",{method:"POST",body:JSON.stringify({amount:balance,method,transferReference:transferReference.trim()||null,beneficiaryName:beneficiaryName.trim()})});setAmount("");setTransferReference("");await load()}catch(e){setError(e instanceof Error?e.message:"تعذر إرسال الطلب")}finally{setSaving(false)}
  }

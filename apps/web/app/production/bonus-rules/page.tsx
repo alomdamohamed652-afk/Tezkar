@@ -5,6 +5,7 @@ import {Sidebar,usePermissions} from "../../../components/sidebar";
 import {SearchableSelect} from "../../../components/searchable-select";
 import {stagesForBonusOrder} from "../../../lib/bonus-stage-options.mjs";
 import {api} from "../../../lib/api";
+import { confirmAction } from "../../../components/confirm-dialog";
 
 type Rule={id:string;name:string;stage_id:string;stage_name:string;product_id:string|null;scope:string;min_quantity:string;bonus_amount:string;description:string;is_active:boolean};
 type Stage={id:string;name:string};
@@ -50,7 +51,7 @@ export default function BonusRulesPage(){
   catch(e){setError(e instanceof Error?e.message:"تعذر التعديل")}
  }
  async function remove(r:Rule){
-  if(!confirm(`حذف قاعدة "${r.name}"؟ البونص اللي اتضاف قبل كده مش هيتأثر.`))return;
+  if(!await confirmAction(`حذف قاعدة "${r.name}"؟ البونص اللي اتضاف قبل كده مش هيتأثر.`))return;
   try{await api(`/api/production/bonus-rules/${r.id}`,{method:"DELETE"});await load()}
   catch(e){setError(e instanceof Error?e.message:"تعذر الحذف")}
  }

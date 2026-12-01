@@ -4,6 +4,7 @@ import React, { useEffect, useMemo, useState } from "react";
 import { api } from "../../../lib/api";
 import { Sidebar, usePermissions } from "../../../components/sidebar";
 import { SearchableSelect } from "../../../components/searchable-select";
+import { confirmAction } from "../../../components/confirm-dialog";
 
 type Punch = {
   id: string; punchAt: string; originalPunchAt: string; originalStatus: string; effectiveStatus: string;
@@ -265,7 +266,7 @@ export default function AttendanceMonthlyPage() {
   }
 
   async function deleteDayOverride() {
-    if (!selected || !window.confirm("حذف التسوية اليدوية لهذا اليوم والرجوع إلى حساب البصمات الأصلي؟")) return;
+    if (!selected || !await confirmAction("حذف التسوية اليدوية لهذا اليوم والرجوع إلى حساب البصمات الأصلي؟")) return;
     setSavingDay(true); setEditError("");
     try {
       await api("/api/attendance/manual-days/" + encodeURIComponent(selected.employeeId) + "/" + selected.date, { method: "DELETE" });

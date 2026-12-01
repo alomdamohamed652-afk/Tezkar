@@ -5,6 +5,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../../lib/api";
 import { Sidebar, usePermissions } from "../../components/sidebar";
 import {formatMoney} from "../../lib/format";
+import { confirmAction } from "../../components/confirm-dialog";
 
 type Order = { id: string; code: string; order_name: string; status?: string };
 type Profit = {
@@ -168,7 +169,7 @@ export default function AccountingPage() {
     const reason=window.prompt("اكتب سبب عكس حركة فرق التسوية:");
     if(reason===null)return;
     if(reason.trim().length<2){setError("سبب العكس مطلوب ويجب ألا يقل عن حرفين.");return;}
-    if(!window.confirm("سيتم عكس الحركة بالكامل من خلال دفتر العكسيات المالي، وسيُوقف الفرق للمراجعة حتى إعادة اعتماده. هل تريد المتابعة؟"))return;
+    if(!await confirmAction("سيتم عكس الحركة بالكامل من خلال دفتر العكسيات المالي، وسيُوقف الفرق للمراجعة حتى إعادة اعتماده. هل تريد المتابعة؟"))return;
     setError("");setMessage("");
     try{
       await api("/api/accounting/reversals",{method:"POST",body:JSON.stringify({
@@ -186,7 +187,7 @@ export default function AccountingPage() {
     const reason=window.prompt("اكتب سبب إعادة اعتماد فرق التسوية بعد المراجعة المحاسبية:");
     if(reason===null)return;
     if(reason.trim().length<2){setError("سبب إعادة الاعتماد مطلوب ويجب ألا يقل عن حرفين.");return;}
-    if(!window.confirm("سيعود الرصيد المتبقي إلى دورة معالجة فروق التسوية، وقد يُوزع على إنتاج لاحق أو يُرحّل عند استيفاء الشروط. هل تريد المتابعة؟"))return;
+    if(!await confirmAction("سيعود الرصيد المتبقي إلى دورة معالجة فروق التسوية، وقد يُوزع على إنتاج لاحق أو يُرحّل عند استيفاء الشروط. هل تريد المتابعة؟"))return;
     setError("");setMessage("");
     try{
       await api("/api/accounting/worker-settlement-differences/"+id+"/release",{method:"POST",body:JSON.stringify({
@@ -199,7 +200,7 @@ export default function AccountingPage() {
   }
   async function processWorkerDifferences(){
     if(!has("finance.worker_settlement_differences.manage"))return;
-    if(!window.confirm("سيتم ترحيل الفروق التي استوفت شروط الإقفال أو مدة الثلاثين يومًا فقط. هل تريد المتابعة؟"))return;
+    if(!await confirmAction("سيتم ترحيل الفروق التي استوفت شروط الإقفال أو مدة الثلاثين يومًا فقط. هل تريد المتابعة؟"))return;
     setWorkerDifferencesProcessing(true);setError("");setMessage("");
     try{
       const result=await api<{data:{transferred:number}}>("/api/accounting/worker-settlement-differences/process",{method:"POST"});
@@ -279,7 +280,7 @@ export default function AccountingPage() {
   }
   async function endToday(){
     if(!selectedPeriodId)return;
-    if(!window.confirm("تحديد نهاية الفترة بتاريخ اليوم؟ سيُمسح التوزيع الحالي للمصروفات الإدارية وتحتاج إعادة التوزيع."))return;
+    if(!await confirmAction("تحديد نهاية الفترة بتاريخ اليوم؟ سيُمسح التوزيع الحالي للمصروفات الإدارية وتحتاج إعادة التوزيع."))return;
     setPeriodSaving(true);setError("");setMessage("");
     try{await api("/api/accounting/periods/"+selectedPeriodId+"/end-today",{method:"POST",body:"{}"});await loadPeriodDetail(selectedPeriodId);await loadPeriods();setMessage("أصبحت نهاية الفترة اليوم. أعد توزيع المصروفات الإدارية.");}
     catch(e){setError(e instanceof Error?e.message:"تعذر تحديد نهاية الفترة")}finally{setPeriodSaving(false)}
@@ -296,7 +297,7 @@ export default function AccountingPage() {
     const status=periodDetail.period.status;
     const action=status==="OPEN"?"submit-review":status==="UNDER_REVIEW"?"approve-review":"close";
     const confirmText=action==="submit-review"?"إرسال الفترة للمراجعة المحاسبية؟":action==="approve-review"?"اعتماد المراجعة المحاسبية وتجهيز الفترة لاعتماد المدير؟":"تأكيد الإقفال النهائي؟";
-    if(!window.confirm(confirmText))return;
+    if(!await confirmAction(confirmText))return;
     setPeriodSaving(true);setError("");setMessage("");
     try{await api("/api/accounting/periods/"+selectedPeriodId+"/"+action,{method:"POST",body:"{}"});await loadPeriodDetail(selectedPeriodId);await loadPeriods();setMessage(action==="submit-review"?"تم إرسال الفترة للمراجعة":action==="approve-review"?"تم اعتماد المراجعة المحاسبية، وتنتظر اعتماد المدير":"تم إقفال الفترة المالية بنجاح")}
     catch(e){setError(e instanceof Error?e.message:"تعذر تنفيذ خطوة التصفية")}finally{setPeriodSaving(false)}

@@ -5,6 +5,7 @@ import {useCallback,useEffect,useMemo,useState} from "react";
 import {api} from "../../../lib/api";
 import {Sidebar,usePermissions} from "../../../components/sidebar";
 import {formatMoney,formatQuantity} from "../../../lib/format";
+import { confirmAction } from "../../../components/confirm-dialog";
 
 type Warehouse={id:string;name:string;warehouse_type?:string};
 type SheetRow={product_id:string;product_code:string;product_name:string;unit_name:string;location_id:string|null;location_code:string|null;system_qty:number;avg_unit_cost:number};
@@ -112,7 +113,7 @@ export default function StockCountPage(){
  }
  async function save(){
   if(!plan||plan.summary.problems>0)return;
-  if(!window.confirm("سيتم تسجيل الجرد وتحريك المخزن وتحميل/عكس التكلفة على الطلبيات. لا يمكن التراجع من هذه الصفحة. متابعة؟"))return;
+  if(!await confirmAction("سيتم تسجيل الجرد وتحريك المخزن وتحميل/عكس التكلفة على الطلبيات. لا يمكن التراجع من هذه الصفحة. متابعة؟"))return;
   setBusy(true);setError("");
   try{
    const r=await api<{data:{count:{code:string}}}>("/api/warehouse/stock-counts",{method:"POST",body:JSON.stringify(buildBody())});
