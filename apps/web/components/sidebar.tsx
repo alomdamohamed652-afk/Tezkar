@@ -119,8 +119,8 @@ export function Sidebar({active}:{active:string}){
   if(!preferencesReady||!preferenceKey)return;
   try{window.localStorage.setItem(preferenceKey,JSON.stringify(sidebarPreferences))}catch(error){ if (process.env.NODE_ENV !== "production") console.warn("Unable to persist sidebar preferences", error); }
  },[preferencesReady,preferenceKey,sidebarPreferences]);
- function toggleGroup(label:string){
-  setSidebarPreferences(current=>({...current,groups:{...current.groups,[label]:!(current.groups[label]??true)}}));
+ function toggleGroup(label:string,expandedNow:boolean){
+  setSidebarPreferences(current=>({...current,groups:{...current.groups,[label]:!expandedNow}}));
  }
  function toggleSidebar(){
   setSidebarPreferences(current=>({...current,collapsed:!current.collapsed}));
@@ -200,9 +200,9 @@ export function Sidebar({active}:{active:string}){
    <div className="sidebar-scroll">
     {visibleGroups.map(group=>{
      const holdsActive=group.items.some(item=>item.href===active);
-     const expanded=group.plain||(isMobile&&!useDrawer)?true:(useDrawer&&holdsActive)?true:(sidebarPreferences.groups[group.label]??true);
+     const expanded=group.plain||(isMobile&&!useDrawer)?true:(sidebarPreferences.groups[group.label]??(useDrawer?holdsActive:true));
      return <div className={"nav-group"+(!expanded?" nav-group-collapsed":"")} key={group.label}>
-      {!group.plain&&<button type="button" className="nav-title" onClick={()=>{if(!isMobile||useDrawer)toggleGroup(group.label)}} disabled={isMobile&&!useDrawer} aria-expanded={expanded} title={group.label}>
+      {!group.plain&&<button type="button" className="nav-title" onClick={()=>{if(!isMobile||useDrawer)toggleGroup(group.label,expanded)}} disabled={isMobile&&!useDrawer} aria-expanded={expanded} title={group.label}>
        <span>{group.label}</span>{(!isMobile||useDrawer)&&<span className="nav-group-chevron">{expanded?"−":"+"}</span>}
       </button>}
       {expanded&&<nav className="nav">{group.items.map(item=><Link className={"nav-item"+(active===item.href?" active":"")} href={item.href} key={item.href} prefetch title={item.href==="/payroll"?((permissions??[]).includes("payroll.view")?"مرتبات الموظفين":"مرتباتي"):item.label}><span className="nav-icon">{item.icon}</span><span className="nav-label">{item.href==="/payroll"?((permissions??[]).includes("payroll.view")?"مرتبات الموظفين":"مرتباتي"):item.label}</span>{item.href==="/tasks"&&pendingTaskCount>0&&<span className="nav-count-badge" aria-label={`${pendingTaskCount} مهام غير مكتملة`}>{pendingTaskCount>99?"99+":pendingTaskCount}</span>}{item.href==="/payments"&&pendingPaymentCount>0&&<span className="nav-count-badge" aria-label={`${pendingPaymentCount} طلبات قبض مفتوحة`}>{pendingPaymentCount>99?"99+":pendingPaymentCount}</span>}{active===item.href&&<span className="nav-active-dot"/>}</Link>)}</nav>}
