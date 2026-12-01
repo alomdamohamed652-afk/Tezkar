@@ -2877,3 +2877,22 @@ tr.stage-row-dropover td{box-shadow:inset 0 3px 0 #2563eb}
  html[data-theme="dark"] .mobile-bar .mobile-bar-brand,html[data-theme="dark"] .mobile-bar .mobile-menu-btn,html[data-theme="dark"] .mobile-bar .mobile-bell{color:#0b1426}
  html[data-theme="dark"] .mobile-bar .mobile-menu-btn,html[data-theme="dark"] .mobile-bar .mobile-bell{background:rgb(0 0 0 / 10%);border-color:rgb(0 0 0 / 22%)}
 }
+
+/* Quick page search (Ctrl+K) */
+.palette-trigger{display:flex;align-items:center;gap:8px;width:calc(100% - 4px);margin:0 2px 8px;padding:8px 10px;border:1px solid rgb(148 163 184 / 18%);border-radius:10px;background:rgb(255 255 255 / 5%);color:#cbd5e1;font:inherit;font-size:13px;cursor:pointer;text-align:start}
+.palette-trigger:hover{background:rgb(255 255 255 / 9%);color:#fff}
+.palette-trigger kbd{margin-inline-start:auto;font:inherit;font-size:11px;opacity:.7;direction:ltr}
+.sidebar-collapsed .palette-trigger .nav-label,.sidebar-collapsed .palette-trigger kbd{display:none}
+.sidebar-collapsed .palette-trigger{justify-content:center;padding:8px 0}
+@media(max-width:900px){.palette-trigger kbd{display:none}}
+.palette-backdrop{align-items:start;padding-top:12vh}
+.palette{width:min(520px,100%);background:var(--surface);border:1px solid var(--border);border-radius:16px;box-shadow:var(--shadow-md);overflow:hidden}
+.palette-input{width:100%;box-sizing:border-box;border:0;border-bottom:1px solid var(--border);padding:16px 18px;font:inherit;font-size:16px;background:transparent;color:var(--ink);outline:0}
+.palette-list{max-height:min(52vh,420px);overflow:auto;padding:6px}
+.palette-item{display:flex;align-items:center;gap:10px;width:100%;padding:10px 12px;border:0;border-radius:10px;background:transparent;color:var(--ink);font:inherit;font-size:14.5px;cursor:pointer;text-align:start}
+.palette-item.active{background:var(--surface-3)}
+.palette-icon{width:26px;text-align:center;color:var(--accent,#2563eb)}
+.palette-group{margin-inline-start:auto;font-size:12px;color:var(--muted)}
+.palette-empty{padding:18px;text-align:center;color:var(--muted);font-size:14px}
+.palette-hint{padding:8px 14px;border-top:1px solid var(--border);font-size:11.5px;color:var(--muted)}
+@media print{.palette-trigger,.palette-backdrop{display:none!important}}
