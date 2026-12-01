@@ -11,7 +11,7 @@ type NavItem={icon:string;label:string;href:string;permissions?:string[];conditi
 type NavGroup={label:string;plain?:boolean;items:NavItem[]};
 
 const groups:NavGroup[]=[
- {label:"",plain:true,items:[
+ {label:"عام",items:[
   {icon:"⌂",label:"الرئيسية",href:"/",permissions:["dashboard.view"]},
   {icon:"▤",label:"الطلبات",href:"/orders",permissions:["orders.view"]},
   {icon:"✓",label:"المهام",href:"/tasks",permissions:["tasks.view","tasks.view_own"]},
