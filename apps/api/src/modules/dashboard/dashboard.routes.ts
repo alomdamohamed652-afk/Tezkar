@@ -4,6 +4,66 @@ import { authenticateRequest } from "../auth/auth.middleware.js";
 import { requirePermission } from "../rbac/permission.guard.js";
 
 export async function dashboardRoutes(app:FastifyInstance){
+ // Filter option lists for the dashboard product-analytics section (read-only).
+ app.get("/api/dashboard/filter-options",{preHandler:[authenticateRequest,requirePermission("dashboard.view")]},async()=>{
+  const [products,orders,employees,stages]=await Promise.all([
+   pool.query("SELECT id,name FROM products WHERE is_active=TRUE ORDER BY name LIMIT 200"),
+   pool.query("SELECT id,code,order_name FROM production_orders WHERE status NOT IN ('CANCELLED') ORDER BY id DESC LIMIT 200"),
+   pool.query("SELECT id,full_name FROM employees WHERE is_active=TRUE ORDER BY full_name LIMIT 200"),
+   pool.query("SELECT id,name FROM stages WHERE is_active=TRUE ORDER BY name LIMIT 200")
+  ]);
+  return {data:{products:products.rows,orders:orders.rows,employees:employees.rows,stages:stages.rows}};
+ });
+
+ // Per-product production trends + multi-product comparison (read-only).
+ // Grouped by day (default last 7d), week (last 8w) or month (last 12m);
+ // optional from/to and employee/order/stage filters. Labels are ISO dates.
+ const TREND_ID_RE=/^[0-9a-fA-F-]{36}$/;
+ app.get("/api/dashboard/product-trends",{preHandler:[authenticateRequest,requirePermission("dashboard.view")]},async(req)=>{
+  const q=(req.query||{}) as Record<string,unknown>;
+  const str=(k:string)=>typeof q[k]==="string"?(q[k] as string).trim():"";
+  const dateRe=/^\d{4}-\d{2}-\d{2}$/;
+  const fromRaw=str("from"),toRaw=str("to");
+  const from=dateRe.test(fromRaw)?fromRaw:"",to=dateRe.test(toRaw)?toRaw:"";
+  const employeeId=TREND_ID_RE.test(str("employee_id"))?str("employee_id"):"";
+  const stageId=TREND_ID_RE.test(str("stage_id"))?str("stage_id"):"";
+  const orderId=TREND_ID_RE.test(str("order_id"))?str("order_id"):"";
+  const groupRaw=str("group");
+  const group=(["day","week","month"] as const).includes(groupRaw as "day"|"week"|"month")?groupRaw as "day"|"week"|"month":"day";
+  const ids=(str("product_ids")?str("product_ids").split(","):[]).map(x=>x.trim()).filter(x=>TREND_ID_RE.test(x)).slice(0,5);
+  if(!ids.length)return {data:{group,labels:[],series:[]}};
+
+  const trunc=group==="day"?"day":group==="week"?"week":"month";
+  const step=group==="day"?"1 day":group==="week"?"1 week":"1 month";
+  const back=group==="day"?"6 days":group==="week"?"7 weeks":"11 months";
+
+  const params:unknown[]=[];
+  params.push(...ids);
+  const idList="("+ids.map((_,i)=>"$"+(i+1)).join(",")+")";
+  let rangeSql:string;
+  if(from||to){
+   const lo=from||to;const hi=to||from;
+   params.push(lo,hi);
+   rangeSql="SELECT generate_series(date_trunc('"+trunc+"',$"+(params.length-1)+"::date)::date,date_trunc('"+trunc+"',$"+params.length+"::date)::date,INTERVAL '"+step+"')::date AS bucket";
+  }else{
+   rangeSql="SELECT generate_series(date_trunc('"+trunc+"',CURRENT_DATE-INTERVAL '"+back+"')::date,date_trunc('"+trunc+"',CURRENT_DATE)::date,INTERVAL '"+step+"')::date AS bucket";
+  }
+  const w=["pe.status='APPROVED'","pe.product_id IN "+idList];
+  if(employeeId){params.push(employeeId);w.push("pe.employee_id=$"+params.length)}
+  if(stageId){params.push(stageId);w.push("pe.stage_id=$"+params.length)}
+  if(orderId){params.push(orderId);w.push("pe.order_stage_id IN (SELECT id FROM order_stages WHERE order_id=$"+params.length+")")}
+  const sql="WITH buckets AS ("+rangeSql+"), x AS (SELECT pe.product_id,date_trunc('"+trunc+"',pe.work_date)::date AS bucket,COALESCE(SUM(pe.quantity),0) AS quantity FROM production_entries pe WHERE "+w.join(" AND ")+" GROUP BY pe.product_id,bucket) SELECT to_char(b.bucket,'YYYY-MM-DD') AS bucket,p.id AS product_id,p.name AS product_name,COALESCE(x.quantity,0) AS quantity FROM buckets b CROSS JOIN products p LEFT JOIN x ON x.bucket=b.bucket AND x.product_id=p.id WHERE p.id IN "+idList+" ORDER BY b.bucket,p.name";
+  const r=await pool.query(sql,params);
+  const labels:string[]=[];const byProduct=new Map<string,{name:string;values:number[]}>();
+  for(const row of r.rows){
+   const b=String(row.bucket);
+   if(!labels.includes(b))labels.push(b);
+   if(!byProduct.has(row.product_id))byProduct.set(row.product_id,{name:row.product_name,values:[]});
+   byProduct.get(row.product_id)!.values.push(Number(row.quantity));
+  }
+  return {data:{group,labels,series:[...byProduct.entries()].map(([id,v])=>({product_id:id,name:v.name,values:v.values}))}};
+ });
+
  app.get("/api/dashboard/summary",{preHandler:[authenticateRequest,requirePermission("dashboard.view")]},async()=>{
   const [production,earnings,stock,payments,advances,revenue,expenses,receiptsToday,deliveriesToday,pendingProduction,orders,productionTrend,financeTrend,orderStatus,topProducts]=await Promise.all([
    pool.query("SELECT COALESCE(SUM(quantity),0) AS quantity,COUNT(*)::int AS entries FROM production_entries WHERE work_date=CURRENT_DATE AND status='APPROVED'"),
