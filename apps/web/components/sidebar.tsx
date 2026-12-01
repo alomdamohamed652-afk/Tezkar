@@ -65,10 +65,7 @@ const groups:NavGroup[]=[
  ]},
  {label:"النظام",items:[
   {icon:"◈",label:"البيانات الأساسية",href:"/master-data",permissions:["products.view","rates.view","stages.view"]},
-  {icon:"⚙",label:"الإعدادات",href:"/settings",permissions:["users.view","payment_methods.manage"]},
-  {icon:"⛁",label:"النسخ الاحتياطي",href:"/system-backup",permissions:["system.backup.restore"]},
-  {icon:"⚙",label:"وضع الصيانة",href:"/system-maintenance",permissions:["system.maintenance.manage"]},
-  {icon:"☷",label:"سجل العمليات",href:"/audit-log",permissions:["audit.view"]}
+  {icon:"⚙",label:"الإعدادات",href:"/settings",permissions:["users.view","payment_methods.manage"]}
  ]}
 ];
 
