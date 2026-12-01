@@ -29,7 +29,7 @@ const attendanceColors:Record<string,{background:string;color:string;border:stri
  LATE:{background:"#ffedd5",color:"#9a3412",border:"#fdba74"},
  EARLY:{background:"#fce7f3",color:"#9d174d",border:"#f9a8d4"},
  WARNING:{background:"#fef3c7",color:"#92400e",border:"#fcd34d"},
- NEUTRAL:{background:"#f1f5f9",color:"#334155",border:"#cbd5e1"},
+ NEUTRAL:{background:"var(--surface-3)",color:"#334155",border:"#cbd5e1"},
  SUCCESS:{background:"#dcfce7",color:"#166534",border:"#86efac"},
  DANGER:{background:"#fee2e2",color:"#991b1b",border:"#fca5a5"}
 };

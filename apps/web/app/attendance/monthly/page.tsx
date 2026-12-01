@@ -65,7 +65,7 @@ function cairoIso(date: string, time: string): string {
   return date + "T" + time + ":00" + sign + String(Math.floor(abs / 60)).padStart(2, "0") + ":" + String(abs % 60).padStart(2, "0");
 }
 // Native time inputs show 04:23 PM in English browsers, so Arabic selects (hour, minute, ص/م) are used instead. Value stays "HH:MM" (24h).
-const tsel: React.CSSProperties = { minHeight: 42, padding: "0 10px", border: "1px solid #cbd5e1", borderRadius: 10, background: "#fff", fontSize: 14 };
+const tsel: React.CSSProperties = { minHeight: 42, padding: "0 10px", border: "1px solid #cbd5e1", borderRadius: 10, background: "var(--surface)", fontSize: 14 };
 function ArabicTimeSelect({ value, onChange }: { value: string; onChange: (v: string) => void }) {
   const [h24, m] = value.split(":").map(Number);
   const pm = h24 >= 12, h12 = h24 % 12 === 0 ? 12 : h24 % 12;
@@ -443,10 +443,10 @@ export default function AttendanceMonthlyPage() {
                   <button type="button" className="secondary-btn" disabled={!!punchBusy} onClick={() => { setPunchError(""); setPunchEdit({ id: p.id, status: p.effectiveStatus === "OUT" ? "OUT" : p.effectiveStatus === "IN" ? "IN" : p.effectiveStatus, time: cairoTimeOf(p.punchAt), reason: "" }); }}>تعديل</button>
                   <button type="button" className="secondary-btn" disabled={!!punchBusy} onClick={() => void reviewPunch(p, "REJECTED")}>رفض البصمة</button>
                 </div>}
-                {canReviewPunch && punchEdit?.id === p.id && <div style={{ display: "grid", gap: 14, background: "#fff", border: "1px solid #d5deee", borderRadius: 14, padding: 18, marginTop: 4, boxShadow: "0 1px 3px rgba(16,24,40,.06)" }}>
+                {canReviewPunch && punchEdit?.id === p.id && <div style={{ display: "grid", gap: 14, background: "var(--surface)", border: "1px solid #d5deee", borderRadius: 14, padding: 18, marginTop: 4, boxShadow: "0 1px 3px rgba(16,24,40,.06)" }}>
                   <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 14 }}>
                     <label style={{ display: "grid", gap: 6, fontSize: 13, fontWeight: 600, color: "#344054" }}>نوع البصمة
-                      <select style={{ minHeight: 42, padding: "0 12px", border: "1px solid #cbd5e1", borderRadius: 10, background: "#fff", fontSize: 14 }} value={punchEdit.status} onChange={e => setPunchEdit({ ...punchEdit, status: e.target.value })}>{Object.entries(punchLabels).filter(([k]) => k !== "UNKNOWN").map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select>
+                      <select style={{ minHeight: 42, padding: "0 12px", border: "1px solid #cbd5e1", borderRadius: 10, background: "var(--surface)", fontSize: 14 }} value={punchEdit.status} onChange={e => setPunchEdit({ ...punchEdit, status: e.target.value })}>{Object.entries(punchLabels).filter(([k]) => k !== "UNKNOWN").map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select>
                     </label>
                     <div style={{ display: "grid", gap: 6, fontSize: 13, fontWeight: 600, color: "#344054" }}>وقت البصمة
                       <ArabicTimeSelect value={punchEdit.time} onChange={v => setPunchEdit({ ...punchEdit, time: v })} />
@@ -467,10 +467,10 @@ export default function AttendanceMonthlyPage() {
             <section><h3 className="card-title" style={{ fontSize: 14, margin: "0 0 8px" }}>مشاكل تحتاج تصحيحًا</h3>
               {selected.status === "MISSING_PUNCH" && <div className="alert">بصمة ناقصة: لا يوجد زوج دخول/خروج مكتمل لهذا اليوم.</div>}
               {canReviewPunch && !punchAdd && <div><button type="button" className="secondary-btn" disabled={!!punchBusy} onClick={() => { setPunchError(""); setPunchAdd({ status: (selected.punchTimeline?.length ?? 0) > 0 ? "OUT" : "IN", time: "08:00", reason: "" }); }}>+ إضافة بصمة</button></div>}
-              {canReviewPunch && punchAdd && <div style={{ display: "grid", gap: 14, background: "#fff", border: "1px solid #d5deee", borderRadius: 14, padding: 18, marginTop: 4, boxShadow: "0 1px 3px rgba(16,24,40,.06)" }}>
+              {canReviewPunch && punchAdd && <div style={{ display: "grid", gap: 14, background: "var(--surface)", border: "1px solid #d5deee", borderRadius: 14, padding: 18, marginTop: 4, boxShadow: "0 1px 3px rgba(16,24,40,.06)" }}>
                 <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 14 }}>
                   <label style={{ display: "grid", gap: 6, fontSize: 13, fontWeight: 600, color: "#344054" }}>نوع البصمة
-                    <select style={{ minHeight: 42, padding: "0 12px", border: "1px solid #cbd5e1", borderRadius: 10, background: "#fff", fontSize: 14 }} value={punchAdd.status} onChange={e => setPunchAdd({ ...punchAdd, status: e.target.value })}>{Object.entries(punchLabels).filter(([k]) => k !== "UNKNOWN").map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select>
+                    <select style={{ minHeight: 42, padding: "0 12px", border: "1px solid #cbd5e1", borderRadius: 10, background: "var(--surface)", fontSize: 14 }} value={punchAdd.status} onChange={e => setPunchAdd({ ...punchAdd, status: e.target.value })}>{Object.entries(punchLabels).filter(([k]) => k !== "UNKNOWN").map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select>
                   </label>
                   <div style={{ display: "grid", gap: 6, fontSize: 13, fontWeight: 600, color: "#344054" }}>وقت البصمة
                     <ArabicTimeSelect value={punchAdd.time} onChange={v => setPunchAdd({ ...punchAdd, time: v })} />
