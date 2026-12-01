@@ -14,9 +14,8 @@ export function ThemeToggle() {
     try { window.localStorage.setItem(KEY, next ? "dark" : "light"); } catch { /* storage blocked: choice lasts for this tab only */ }
   }
   return (
-    <button type="button" className="nav-item theme-toggle" onClick={toggle} aria-pressed={dark} title={dark ? "التحويل للوضع الفاتح" : "التحويل للوضع الداكن"}>
-      <span className="nav-icon">{dark ? "☀" : "☾"}</span>
-      <span className="nav-label">{dark ? "الوضع الفاتح" : "الوضع الداكن"}</span>
+    <button type="button" className="sidebar-collapse-toggle theme-toggle" onClick={toggle} aria-pressed={dark} aria-label={dark ? "التحويل للوضع الفاتح" : "التحويل للوضع الداكن"} title={dark ? "الوضع الفاتح" : "الوضع الداكن"}>
+      {dark ? "☀" : "☾"}
     </button>
   );
 }
