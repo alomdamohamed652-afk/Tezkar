@@ -5,14 +5,14 @@ import {api} from "../../../lib/api";
 import {Sidebar} from "../../../components/sidebar";
 import {SearchableSelect} from "../../../components/searchable-select";
 
-type Parsed={workDate:string|null;supervisorText:string|null;shiftId:string|null;shiftName:string|null;shiftLeaderEmployeeId:string|null;shiftLeaderName:string|null;rows:{line:number;raw:string;quantity:number|null;employeeId:string|null;orderId:string|null;orderStageId:string|null;stageId:string|null;outputProductId:string|null;problems:string[];workerText:string;stageText:string;orderText:string}[];problems:string[]};
+type Parsed={workDate:string|null;supervisorText:string|null;shiftId:string|null;shiftName:string|null;shiftLeaderEmployeeId:string|null;shiftLeaderName:string|null;rows:{line:number;raw:string;quantity:number|null;bonusAmount:number|null;bonusReason:string|null;deductionAmount:number|null;deductionReason:string|null;employeeId:string|null;orderId:string|null;orderStageId:string|null;stageId:string|null;outputProductId:string|null;problems:string[];workerText:string;stageText:string;orderText:string}[];problems:string[]};
 type Stage={id:string;order_id:string;stage_id:string;stage_name:string;output_product_id?:string|null;production_type_id?:string|null};
 type Lookup={employees:{id:string;full_name:string;code?:string}[];orders:{id:string;order_name:string;code?:string}[];shifts:{id:string;name:string}[];shiftLeaders:{shift_id:string;employee_id:string;employee_name:string}[];orderStages:Stage[]};
 type RowStatus="draft"|"saving"|"done"|"failed";
 type Row={key:number;line:number;employeeId:string;orderId:string;orderStageId:string;quantity:string;bonusAmount:string;bonusReason:string;deductionAmount:string;deductionReason:string;problems:string[];status:RowStatus;error:string};
 type AutoBonus={amount:number;description:string};
 
-const SAMPLE="26/11/2026\nمسؤول الوردية: اسم المسؤول\nاسم العامل - المرحلة - 1500 - الطلبية";
+const SAMPLE="30/11/2026\nمسؤول الوردية: اسم المسؤول\nاسم العامل - طلبية أحمد عادل - تكبيس - 1950 - بونص 50 سبب البونص - خصم 30";
 let nextKey=1;
 const blankRow=():Row=>({key:nextKey++,line:0,employeeId:"",orderId:"",orderStageId:"",quantity:"",bonusAmount:"",bonusReason:"",deductionAmount:"",deductionReason:"",problems:[],status:"draft",error:""});
 
@@ -54,10 +54,13 @@ export default function BulkProductionPage(){
  function employeeName(id:string){return lookup?.employees.find(e=>e.id===id)?.full_name??""}
  function orderName(id:string){return lookup?.orders.find(o=>o.id===id)?.order_name??""}
 
+ const lastDefaultLeader=useRef("");
  useEffect(()=>{
-  // default the shift leader from the picked shift unless the user chose one
+  // default the shift leader from the picked shift, but never overwrite a leader
+  // the user or the pasted message already chose
   const first=lookup?.shiftLeaders.find(l=>l.shift_id===shiftId);
-  setLeaderId(first?.employee_id??"");
+  setLeaderId(cur=>cur===""||cur===lastDefaultLeader.current?(first?.employee_id??""):cur);
+  lastDefaultLeader.current=first?.employee_id??"";
  },[shiftId,lookup]);
 
  useEffect(()=>{
@@ -94,7 +97,7 @@ export default function BulkProductionPage(){
    if(p.workDate)setWorkDate(p.workDate);
    if(p.shiftId)setShiftId(p.shiftId);
    if(p.shiftLeaderEmployeeId)setLeaderId(p.shiftLeaderEmployeeId);
-   setRows(p.rows.map(d=>({key:nextKey++,line:d.line,employeeId:d.employeeId||"",orderId:d.orderId||"",orderStageId:d.orderStageId||"",quantity:d.quantity?String(d.quantity):"",bonusAmount:"",bonusReason:"",deductionAmount:"",deductionReason:"",problems:d.problems,status:"draft",error:""})));
+   setRows(p.rows.map(d=>({key:nextKey++,line:d.line,employeeId:d.employeeId||"",orderId:d.orderId||"",orderStageId:d.orderStageId||"",quantity:d.quantity?String(d.quantity):"",bonusAmount:d.bonusAmount?String(d.bonusAmount):"",bonusReason:d.bonusReason||"",deductionAmount:d.deductionAmount?String(d.deductionAmount):"",deductionReason:d.deductionReason||"",problems:d.problems,status:"draft",error:""})));
   }catch(e){setError(e instanceof Error?e.message:"تعذر تجهيز الرسالة")}finally{setPreparing(false)}
  }
 
@@ -160,8 +163,15 @@ export default function BulkProductionPage(){
    </section>
 
    {mode==="paste"&&<section className="card">
-    <div className="card-header"><div><h2 className="card-title">رسالة الإنتاج</h2><div className="form-hint">أول سطر التاريخ، التاني مسؤول الوردية، وبعدها سطر لكل عامل: الاسم - المرحلة - العدد - الطلبية. الأسماء بتتطابق 80% على الأقل.</div></div></div>
-    <div className="form-grid" style={{gridTemplateColumns:"minmax(0,1fr)",paddingBottom:8}}><textarea rows={9} value={text} onChange={e=>setText(e.target.value)} placeholder={SAMPLE} style={{minHeight:180,lineHeight:1.9}}/></div>
+    <div className="card-header"><div><h2 className="card-title">رسالة الإنتاج</h2><div className="form-hint">أول سطر التاريخ، التاني مسؤول الوردية، وبعدها سطر لكل عامل بالترتيب ده: الاسم - طلبية اسم الطلبية - المرحلة - العدد، وبعدهم لو فيه بونص أو خصم: بونص 50 السبب - خصم 30. البونص والخصم اختياريين. الأسماء بتتطابق 80% على الأقل.</div></div></div>
+    <div className="form-grid" style={{gridTemplateColumns:"minmax(0,1fr)",paddingBottom:8}}>
+     <div className="form-hint" style={{border:"1px dashed var(--border,#d7dee8)",borderRadius:10,padding:"10px 12px",background:"var(--surface-2,#f8fafc)",lineHeight:1.9}}>
+      <strong style={{color:"var(--ink,#172033)"}}>شكل سطر العامل:</strong>
+      <div style={{fontWeight:700,color:"var(--ink,#172033)"}}>محمد أحمد - طلبية محمد صلاح - تكييس موبايل هولدر 1600 - بونص 100</div>
+      العدد ممكن ييجي بعد المرحلة على طول بمسافة زي المثال، أو لوحده بين شرطتين. اسم الطلبية والمرحلة بيتطابقوا مع أقرب اسم مسجل، فالصياغة ممكن تختلف شوية. البونص والخصم اختياريين: لو مفيش متكتبهمش خالص، ولو فيه خصم اكتب «خصم 30» وتقدر تضيف السبب بعد المبلغ.
+     </div>
+     <textarea rows={9} value={text} onChange={e=>setText(e.target.value)} placeholder={SAMPLE} style={{minHeight:180,lineHeight:1.9}}/>
+    </div>
     <div className="form-actions"><button type="button" className="primary-button" disabled={preparing||text.trim().length<5} onClick={()=>void prepare()}>{preparing?"جارٍ التجهيز...":"جهّز السطور"}</button></div>
     {parsedProblems.map((p,i)=><div className="alert error" key={i}>{p}</div>)}
    </section>}
@@ -181,7 +191,7 @@ export default function BulkProductionPage(){
        {r.status==="draft"&&rows.length>1&&<button type="button" className="danger-button" style={{minHeight:42}} onClick={()=>setRows(rs=>rs.filter(x=>x.key!==r.key))}>حذف</button>}
       </div>
       {autoBonus[r.key]&&<div style={{gridColumn:"1 / -1"}}><span className="status success">بونص تلقائي: {autoBonus[r.key]!.amount.toLocaleString("ar-EG")} ج — {autoBonus[r.key]!.description}</span></div>}
-      {(money(r.bonusAmount)>0||money(r.deductionAmount)>0)&&<div style={{gridColumn:"1 / -1",display:"grid",gridTemplateColumns:"1fr 1fr",gap:10}}>
+      {(money(r.bonusAmount)>0||money(r.deductionAmount)>0)&&<div style={{gridColumn:"1 / -1",display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(220px,1fr))",gap:10}}>
        {money(r.bonusAmount)>0&&<input value={r.bonusReason} onChange={e=>patch(r.key,{bonusReason:e.target.value})} placeholder="سبب البونص" aria-label="سبب البونص"/>}
        {money(r.deductionAmount)>0&&<input value={r.deductionReason} onChange={e=>patch(r.key,{deductionReason:e.target.value})} placeholder="سبب الخصم" aria-label="سبب الخصم"/>}
       </div>}
