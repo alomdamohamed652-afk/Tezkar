@@ -5,6 +5,7 @@ export const API_URL = API_BASE;
 
 const getCache = createMemoryGetCache({ maxEntries: 100 });
 const pendingGets = createPendingGetRegistry();
+const pendingMutations = createPendingGetRegistry();
 let cacheGeneration = 0;
 
 export function clearApiCache(): void {
@@ -73,6 +74,9 @@ export async function api<T>(
   const canCache = method === "GET";
   const cacheTtlMs = canCache ? getApiCacheTtl(path) : 0;
   const key = createGetCacheKey(path, options.headers, cacheGeneration);
+  // Double-submit lock: an identical write (same method, path and body) already in flight
+  // returns the same promise instead of sending a second request.
+  const mutationKey = canCache ? "" : method + " " + path + " " + (typeof options.body === "string" ? options.body : "");
 
   if (canCache) {
     if (cacheTtlMs > 0) {
@@ -84,6 +88,8 @@ export async function api<T>(
   } else {
     // A write can affect any view; invalidate before issuing it.
     clearApiCache();
+    const pending = pendingMutations.get(mutationKey);
+    if (pending) return pending as Promise<T>;
   }
 
   const requestGeneration = cacheGeneration;
@@ -164,9 +170,11 @@ export async function api<T>(
   })();
 
   if (canCache) pendingGets.set(key, request);
+  else pendingMutations.set(mutationKey, request);
   try {
     return await request;
   } finally {
     if (canCache && pendingGets.get(key) === request) pendingGets.delete(key);
+    if (!canCache && pendingMutations.get(mutationKey) === request) pendingMutations.delete(mutationKey);
   }
 }
