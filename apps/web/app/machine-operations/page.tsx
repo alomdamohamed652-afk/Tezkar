@@ -4,6 +4,7 @@ import { FormEvent, useEffect, useState } from "react";
 import { api } from "../../lib/api";
 import { Sidebar, usePermissions } from "../../components/sidebar";
 import { formatQuantity } from "../../lib/format";
+import { confirmAction } from "../../components/confirm-dialog";
 
 type Machine = { id: string; code: string; name: string; machine_type?: string | null };
 type Item = { id: string; code: string; name: string; full_name?: string; is_active?: boolean };
@@ -103,7 +104,7 @@ export default function MachineOperationsPage() {
   }
 
   async function stopSession(session: MachineSession) {
-    if (!session.session_id || !window.confirm("إنهاء جلسة تشغيل " + session.machine_name + "؟")) return;
+    if (!session.session_id || !await confirmAction("إنهاء جلسة تشغيل " + session.machine_name + "؟")) return;
     setSaving("stop:" + session.session_id); setError(""); setNotice("");
     try {
       await api("/api/laser-machine-sessions/" + session.session_id + "/stop", { method: "POST", body: JSON.stringify({}) });
@@ -154,7 +155,7 @@ export default function MachineOperationsPage() {
   }
 
   async function deactivateTarget(target: Target) {
-    if (!window.confirm("إيقاف مستهدف " + target.machine_name + "؟ سيظل محفوظًا في السجل.")) return;
+    if (!await confirmAction("إيقاف مستهدف " + target.machine_name + "؟ سيظل محفوظًا في السجل.")) return;
     setSaving("target:" + target.id); setError(""); setNotice("");
     try {
       await api("/api/laser-machine-targets/" + target.id + "/deactivate", { method: "PATCH" });

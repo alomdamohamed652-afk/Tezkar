@@ -2,6 +2,7 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ThemeToggle } from "./theme-toggle";
+import { ConfirmHost } from "./confirm-dialog";
 import { CommandPalette, PaletteButton } from "./command-palette";
 import Link from "next/link";
 import { api, notifyApiSessionChanged } from "../lib/api";
@@ -181,6 +182,7 @@ export function Sidebar({active}:{active:string}){
  },[useDrawer]);
  async function logout(){notifyApiSessionChanged("logout");await api("/api/auth/logout",{method:"POST"}).catch(()=>{});window.location.replace("/login");}
  return <>
+ <ConfirmHost/>
  {useDrawer&&<div className="mobile-bar">
   <button type="button" className="mobile-menu-btn" onClick={()=>setMobileOpen(v=>!v)} aria-label={mobileOpen?"إغلاق القائمة":"فتح القائمة"} aria-expanded={mobileOpen} aria-controls="app-sidebar">{mobileOpen?"✕":"☰"}</button>
   <Link className="mobile-bar-brand" href="/"><img src="https://raw.githubusercontent.com/alomdamohamed652-afk/Tezkar/main/tezkar%20logo.png" alt="شعار تذكار" /><b>تذكار</b></Link>

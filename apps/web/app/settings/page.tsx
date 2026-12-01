@@ -10,6 +10,7 @@ import {SystemHealthTab} from "./system-health-tab";
 import {SystemBackupTab} from "./system-backup-tab";
 import {MaintenanceTab} from "./maintenance-tab";
 import {AuditLogTab} from "./audit-log-tab";
+import { confirmAction } from "../../components/confirm-dialog";
 
 type Item={id:string;code:string;name:string};
 type Employee={id:string;code:string;full_name:string;is_active:boolean};
@@ -130,7 +131,7 @@ export default function SettingsPage(){
 
  async function createRole(event:FormEvent<HTMLFormElement>){event.preventDefault();setCreatingRole(true);try{const result=await api<{data:Item}>("/api/roles",{method:"POST",body:JSON.stringify({code:newRoleCode.trim().toLowerCase(),name:newRoleName.trim()})});setRoles(v=>[...v,result.data]);setRoleId(result.data.id);setNewUserRoleCode(result.data.code);setNewRoleCode("");setNewRoleName("");setShowCreateRole(false);setRolePermissionIds([]);toast.success("تم إنشاء الدور. فعّل صلاحياته ثم احفظها قبل إسناده للمستخدمين.");}catch(e){toast.error(e instanceof Error?e.message:"تعذر إنشاء الدور")}finally{setCreatingRole(false)}}
  async function resetUserPassword(user:User){
-  if(!window.confirm("سيتم إنشاء كلمة مرور مؤقتة وإلغاء كل جلسات دخول المستخدم. هل تريد المتابعة؟"))return;
+  if(!await confirmAction("سيتم إنشاء كلمة مرور مؤقتة وإلغاء كل جلسات دخول المستخدم. هل تريد المتابعة؟"))return;
   setResetPasswordBusy(true);setTemporaryPasswordResult(null);
   try{const result=await api<{data:{username:string;temporaryPassword:string}}>("/api/users/"+user.id+"/reset-password",{method:"POST"});setTemporaryPasswordResult(result.data);toast.success("تمت إعادة تعيين كلمة المرور وإلغاء الجلسات القديمة.");}
   catch(e){toast.error(e instanceof Error?e.message:"تعذرت إعادة تعيين كلمة المرور")}
@@ -141,14 +142,14 @@ export default function SettingsPage(){
   const currentRole=user.role_codes[0]||"";
   if(!roleCode||roleCode===currentRole)return;
   const roleName=roles.find(role=>role.code===roleCode)?.name||roleCode;
-  if(!window.confirm(`تغيير دور المستخدم ${user.username} إلى «${roleName}»؟ ستتغير صلاحياته فورًا.`))return;
+  if(!await confirmAction(`تغيير دور المستخدم ${user.username} إلى «${roleName}»؟ ستتغير صلاحياته فورًا.`))return;
   try{
    await api("/api/users/"+user.id,{method:"PATCH",body:JSON.stringify({roleCode})});
    toast.success("تم تغيير دور المستخدم وتحديث صلاحياته.");
    await load();
   }catch(e){toast.error(e instanceof Error?e.message:"تعذر تغيير دور المستخدم")}
  }
- async function deactivateUser(id:string){if(!confirm("تعطيل الحساب؟ لن يستطيع تسجيل الدخول بعد ذلك."))return;try{await api("/api/users/"+id,{method:"DELETE"});toast.success("تم تعطيل الحساب");await load()}catch(e){toast.error(e instanceof Error?e.message:"تعذر تعطيل الحساب")}}
+ async function deactivateUser(id:string){if(!await confirmAction("تعطيل الحساب؟ لن يستطيع تسجيل الدخول بعد ذلك."))return;try{await api("/api/users/"+id,{method:"DELETE"});toast.success("تم تعطيل الحساب");await load()}catch(e){toast.error(e instanceof Error?e.message:"تعذر تعطيل الحساب")}}
  async function permanentlyDeleteUser(user:User){
   const typed=window.prompt(`لحذف الحساب نهائيًا اكتب اسم المستخدم كما هو: ${user.username}`);
   if(typed===null)return;
@@ -157,7 +158,7 @@ export default function SettingsPage(){
    toast.success("تم حذف الحساب نهائيًا.");await load();
   }catch(e){toast.error(e instanceof Error?e.message:"تعذر حذف الحساب نهائيًا")}
  }
- async function deactivateEmployee(id:string){if(!confirm("تعطيل الموظف وحسابه المرتبط؟"))return;try{await api("/api/employees/"+id,{method:"DELETE"});toast.success("تم تعطيل الموظف");await load()}catch(e){toast.error(e instanceof Error?e.message:"تعذر تعطيل الموظف")}}
+ async function deactivateEmployee(id:string){if(!await confirmAction("تعطيل الموظف وحسابه المرتبط؟"))return;try{await api("/api/employees/"+id,{method:"DELETE"});toast.success("تم تعطيل الموظف");await load()}catch(e){toast.error(e instanceof Error?e.message:"تعذر تعطيل الموظف")}}
  async function previewResetData(){setResetPreviewBusy(true);setResetPreview(null);try{const result=await api<{data:{deletedRows:Record<string,number>;totalRows:number;preservedTables:string[];previewToken:string}}>("/api/system/reset/preview");setResetPreview(result.data);toast.info("تمت المعاينة فقط؛ لم يتم حذف أي بيانات.","معاينة آمنة");}catch(e){toast.error(e instanceof Error?e.message:"تعذرت معاينة البيانات")}finally{setResetPreviewBusy(false)}}
  async function resetAllData(event:FormEvent<HTMLFormElement>){event.preventDefault();if(!resetPreview){toast.warning("نفّذ المعاينة أولًا قبل المسح");return}if(resetPhrase!=="امسح كل بيانات النظام"){toast.warning("اكتب عبارة التأكيد كاملة كما هي قبل المتابعة");return}setResetBusy(true);try{await api<{data:{deletedRows:Record<string,number>;preservedTables:string[]}}>("/api/system/reset/execute",{method:"POST",body:JSON.stringify({confirmation:resetPhrase,previewToken:resetPreview.previewToken})});toast.success("تم مسح جميع البيانات اليدوية والتشغيلية. سيتم تسجيل خروجك للحفاظ على جلسات الدخول.","اكتمل المسح");setResetPhrase("");setResetPreview(null);setResetUsed(true);setResetEnabled(false);setResetVisible(false);setTimeout(()=>window.location.assign("/login"),1300);}catch(e){toast.error(e instanceof Error?e.message:"تعذر مسح بيانات النظام")}finally{setResetBusy(false)}}
 

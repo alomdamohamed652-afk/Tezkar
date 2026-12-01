@@ -2,6 +2,7 @@
 
 import React,{useCallback,useEffect,useState} from "react";
 import {api} from "../../lib/api";
+import { confirmAction } from "../../components/confirm-dialog";
 
 type Acc={id:string;method:string;beneficiaryName:string;accountRef:string;isDefault:boolean};
 const METHODS:Record<string,string>={VODAFONE_CASH:"فودافون كاش",INSTAPAY:"إنستاباي",BANK:"حساب بنكي"};
@@ -25,7 +26,7 @@ export function PayoutAccountsCard(){
   }catch(e){setErr(e instanceof Error?e.message:"تعذر الحفظ")}finally{setBusy(false)}
  }
  async function remove(a:Acc){
-  if(!window.confirm("حذف الحساب "+a.beneficiaryName+"؟ طلبات القبض السابقة لن تتأثر."))return;
+  if(!await confirmAction("حذف الحساب "+a.beneficiaryName+"؟ طلبات القبض السابقة لن تتأثر."))return;
   try{await api("/api/account/payout-accounts/"+a.id,{method:"DELETE"});await load()}catch(e){setErr(e instanceof Error?e.message:"تعذر الحذف")}
  }
  async function makeDefault(a:Acc){try{await api("/api/account/payout-accounts/"+a.id+"/default",{method:"POST"});await load()}catch(e){setErr(e instanceof Error?e.message:"تعذر التغيير")}}

@@ -3,6 +3,7 @@ import {FormEvent,useEffect,useMemo,useState} from "react";
 import {api} from "../../lib/api";
 import {Sidebar,usePermissions} from "../../components/sidebar";
 import {SearchableSelect} from "../../components/searchable-select";
+import { confirmAction } from "../../components/confirm-dialog";
 
 type Employee={id:string;code:string;full_name:string;is_active?:boolean};
 type Shift={id:string;code:string;name:string;start_time:string;end_time:string;crosses_midnight:boolean;rate_group_id:string;rate_group_name:string|null;is_active:boolean};
@@ -55,7 +56,7 @@ export default function ShiftLeadersPage(){
   catch(e){setError(e instanceof Error?e.message:"تعذر إعادة تفعيل الوردية")}finally{setSaving(false)}
  }
  async function deactivateShift(id:string){
-  if(!window.confirm("تعطيل الوردية؟ سيتم إنهاء ربط الموظفين ورؤساء الوردية بها مع الاحتفاظ بالسجلات التاريخية."))return;
+  if(!await confirmAction("تعطيل الوردية؟ سيتم إنهاء ربط الموظفين ورؤساء الوردية بها مع الاحتفاظ بالسجلات التاريخية."))return;
   setSaving(true);setError("");
   try{await api("/api/shifts/"+id,{method:"PATCH",body:JSON.stringify({isActive:false})});await load()}
   catch(e){setError(e instanceof Error?e.message:"تعذر تعطيل الوردية")}finally{setSaving(false)}

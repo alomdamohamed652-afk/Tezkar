@@ -3,6 +3,7 @@
 import { FormEvent, useEffect, useState } from "react";
 import { api } from "../../lib/api";
 import { Sidebar, usePermissions } from "../../components/sidebar";
+import { confirmAction } from "../../components/confirm-dialog";
 
 type Machine = { id: string; code: string; name: string; machine_type?: string | null };
 type Product = { id: string; code: string; name: string };
@@ -126,7 +127,7 @@ export default function LaserDesignsPage() {
   }
 
   async function archiveDesign(design: Design) {
-    if (!window.confirm("أرشفة التصميم " + design.code + " — " + design.name + "؟ لن يُحذف من السجلات.")) return;
+    if (!await confirmAction("أرشفة التصميم " + design.code + " — " + design.name + "؟ لن يُحذف من السجلات.")) return;
     setSaving("archive:" + design.id); setError(""); setNotice("");
     try {
       await api("/api/laser-designs/" + design.id + "/archive", { method: "PATCH" });
@@ -137,7 +138,7 @@ export default function LaserDesignsPage() {
   }
 
   async function deactivateCompatibility(item: Compatibility) {
-    if (!window.confirm("إيقاف توافق هذا التصميم مع الماكينة؟ سيظل سجل الربط محفوظًا.")) return;
+    if (!await confirmAction("إيقاف توافق هذا التصميم مع الماكينة؟ سيظل سجل الربط محفوظًا.")) return;
     setSaving("compat:" + item.id); setError(""); setNotice("");
     try {
       await api("/api/laser-machine-design-compatibility/" + item.id + "/deactivate", { method: "PATCH" });
