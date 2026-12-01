@@ -218,9 +218,14 @@ export default function ProductionPage(){
  const canPreviewBonus=has("production.create")&&(has("production.entry_adjust")||has("production.adjustments.create"));
  // Match the exact quantity sent to POST, including daily-wage records (quantity 1).
  const previewQuantity=isShiftWage?1:Number(normalizeNumber(quantity||"0"));
- const previewEligible=canPreviewBonus&&!!stageId&&!!productId&&previewQuantity>0&&Number.isFinite(previewQuantity)&&!(Number(normalizeNumber(bonusAmount||"0"))>0)&&!bonusReason.trim();
- const bonusPreviewKey=JSON.stringify([orderStageId,stageId,productId,previewQuantity,bonusAmount,bonusReason]);
+ const previewEligible=canPreviewBonus&&!!stageId&&!!productId&&previewQuantity>0&&Number.isFinite(previewQuantity);
+ const bonusPreviewKey=JSON.stringify([orderStageId,stageId,productId,previewQuantity]);
  const liveAutoBonus=previewEligible&&autoBonusPreview?.key===bonusPreviewKey?autoBonusPreview:null;
+ // The server applies the auto rule only when no manual bonus amount/reason is sent, so an edit is sent as a manual bonus
+ // and "remove" is sent as amount 0 with a reason (the server then skips the rule and records no bonus).
+ const autoBonusRemoved=bonusAmount.trim()==="0"&&!!bonusReason.trim();
+ const autoBonusEdited=!autoBonusRemoved&&Number(normalizeNumber(bonusAmount||"0"))>0;
+ const effectiveBonus=autoBonusEdited?Number(normalizeNumber(bonusAmount||"0")):autoBonusRemoved?0:(liveAutoBonus?.amount??0);
  useEffect(()=>{
   let current=true;
   setAutoBonusError("");
@@ -315,7 +320,7 @@ export default function ProductionPage(){
   let createdProductionId:string|null=null;
   try{
    const created=await api<{data:{id:string}}>("/api/production",{method:"POST",body:JSON.stringify({employeeId:employeeId||undefined,shiftLeaderEmployeeId:shiftLeaderEmployeeId||null,orderStageId,productionTypeId,productId:productId||undefined,stageId,shiftId,workDate,quantity:q,rateOverride:resolvedRate!==null&&rateOverride!==""?Number(normalizeNumber(rateOverride)):undefined,baseAmount:resolvedMethod==="PERCENTAGE"?Number(normalizeNumber(baseAmount)):undefined,hoursWorked:resolvedMethod==="PER_HOUR"?Number(normalizeNumber(hoursWorked)):undefined,
-     bonusAmount:bonus,bonusReason:bonus>0?bonusReason.trim():null,deductionAmount:deduction,deductionReason:deduction>0?deductionReason.trim():null,allowDuplicate
+     bonusAmount:bonus,bonusReason:(bonus>0||(bonusAmount.trim()==="0"&&bonusReason.trim()))?bonusReason.trim():null,deductionAmount:deduction,deductionReason:deduction>0?deductionReason.trim():null,allowDuplicate
     })});
    createdProductionId=created.data.id;setLastProductionSignature(signature);setDuplicateProductionPending(false);
    if(scrap>0){await api("/api/production/scrap",{method:"POST",body:JSON.stringify({productionEntryId:created.data.id,scrapType,quantity:scrap,notes:scrapNotes.trim()||null,idempotencyKey:crypto.randomUUID()})});}
@@ -424,11 +429,19 @@ export default function ProductionPage(){
         <label>خصم<input inputMode="decimal" value={deductionAmount} onChange={e=>setDeductionAmount(e.target.value)} placeholder="٠"/></label>
         <label>بيان الخصم<input value={deductionReason} onChange={e=>setDeductionReason(e.target.value)} placeholder="مثال: هالك زائد"/></label>
       </div>
-      {liveAutoBonus&&<div role="status" style={{padding:12,marginTop:12,borderRadius:10,background:"#ecfdf3",color:"#067647"}}><strong>بونص تلقائي: {formatMoney(liveAutoBonus.amount)} جنيه</strong><div className="form-hint">{liveAutoBonus.description} · بيتأكد من القاعدة وقت الحفظ</div></div>}
+      {liveAutoBonus&&<div role="status" style={{padding:12,marginTop:12,borderRadius:10,background:autoBonusRemoved?"#f2f4f7":"#ecfdf3",color:autoBonusRemoved?"#475467":"#067647"}}>
+        <strong>{autoBonusRemoved?"البونص التلقائي اتشال":autoBonusEdited?"بونص تلقائي معدّل":"بونص تلقائي"}: {formatMoney(autoBonusRemoved?0:autoBonusEdited?effectiveBonus:liveAutoBonus.amount)} جنيه</strong>
+        <div className="form-hint">{liveAutoBonus.description} · القاعدة الأصلية {formatMoney(liveAutoBonus.amount)} جنيه</div>
+        <div style={{display:"flex",flexWrap:"wrap",gap:8,alignItems:"center",marginTop:8}}>
+          {!autoBonusRemoved&&<input inputMode="decimal" style={{maxWidth:120}} aria-label="تعديل البونص التلقائي" value={autoBonusEdited?bonusAmount:String(liveAutoBonus.amount)} onChange={e=>{setBonusAmount(e.target.value);if(!bonusReason.trim())setBonusReason(liveAutoBonus.description)}}/>}
+          {!autoBonusRemoved&&<button type="button" className="secondary-btn" onClick={()=>{setBonusAmount("0");setBonusReason("بدون بونص تلقائي")}}>شيل البونص</button>}
+          {(autoBonusRemoved||autoBonusEdited)&&<button type="button" className="secondary-btn" onClick={()=>{setBonusAmount("");setBonusReason("")}}>رجوع للتلقائي</button>}
+        </div>
+      </div>}
       {autoBonusError&&<div role="status" className="form-hint">{autoBonusError}</div>}
       {canViewProductionFinancials&&<div className="production-total-preview">
         <span>إجمالي مستحق العامل</span>
-        <strong>{formatMoney(calculatedBase + (liveAutoBonus?.amount??Number(normalizeNumber(bonusAmount||"0"))) - Number(normalizeNumber(deductionAmount||"0")))}</strong>
+        <strong>{formatMoney(calculatedBase + (liveAutoBonus?effectiveBonus:Number(normalizeNumber(bonusAmount||"0"))) - Number(normalizeNumber(deductionAmount||"0")))}</strong>
       </div>}
     </div>}
    </div>
