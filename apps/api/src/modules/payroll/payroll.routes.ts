@@ -809,6 +809,52 @@ export async function payrollRoutes(app: FastifyInstance) {
     }
   });
 
+  // Reopen one approved item that was never paid, so it can be approved again (for example without attendance).
+  // The derived approval effects are removed in one transaction and a full pre-image is kept in the audit log.
+  app.post("/api/payroll/items/:id/reopen", { preHandler: [authenticateRequest, requirePermission("payroll.approve")] }, async request => {
+    const itemId=(request.params as {id:string}).id;
+    const body=z.object({reason:z.string().trim().min(3).max(500)}).safeParse(request.body);
+    if(!z.string().uuid().safeParse(itemId).success||!body.success)throw new AppError("VALIDATION_ERROR","اكتب سبب إعادة الفتح",422);
+    return withTransaction(async client=>{
+      await client.query("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE");
+      const found=await client.query(`SELECT i.*,p.status AS period_status,p.period_month FROM payroll_items i JOIN payroll_periods p ON p.id=i.period_id WHERE i.id=$1 FOR UPDATE OF i,p`,[itemId]);
+      if(!found.rowCount)throw new AppError("PAYROLL_ITEM_NOT_FOUND","بند الراتب غير موجود",404);
+      const item=found.rows[0];
+      if(item.approval_status!=="APPROVED")throw new AppError("PAYROLL_ITEM_NOT_APPROVED","راتب هذا الموظف غير معتمد أصلًا",409);
+      if(item.period_status!=="DRAFT")throw new AppError("PAYROLL_PERIOD_LOCKED","المسير معتمد بالكامل؛ لا يمكن إعادة فتح بند منه",409);
+      await assertAccountingMonthOpen(client,pgDateKey(item.period_month));
+      const [pay,rep,ded]=await Promise.all([
+        client.query("SELECT 1 FROM payroll_payments WHERE payroll_item_id=$1 LIMIT 1",[itemId]),
+        client.query("SELECT 1 FROM advance_repayments WHERE source_payroll_item_id=$1 LIMIT 1",[itemId]),
+        client.query("SELECT 1 FROM payroll_advance_deductions WHERE payroll_item_id=$1 LIMIT 1",[itemId])
+      ]);
+      if(pay.rowCount||item.status!=="UNPAID")throw new AppError("PAYROLL_ITEM_HAS_PAYMENTS","تم صرف أو تسوية جزء من هذا الراتب؛ لا يمكن إعادة فتحه",409);
+      if(rep.rowCount||ded.rowCount||Number(item.advance_repayment_amount??0)>0)throw new AppError("PAYROLL_ITEM_HAS_ADVANCE","على هذا الراتب قسط سلفة؛ لا يمكن إعادة فتحه",409);
+      const lines=await client.query("SELECT * FROM payroll_adjustment_lines WHERE payroll_item_id=$1 ORDER BY created_at,id",[itemId]);
+      const lineIds=lines.rows.map(r=>r.id);
+      const ledger=await client.query("SELECT * FROM employee_earnings_ledger WHERE payroll_item_id=$1 OR payroll_adjustment_line_id=ANY($2::uuid[])",[itemId,lineIds]);
+      if(ledger.rows.some(r=>r.payroll_payment_id||r.financial_reversal_id||r.advance_repayment_id))throw new AppError("PAYROLL_ITEM_HAS_PAYMENTS","للراتب حركات مالية لاحقة؛ لا يمكن إعادة فتحه",409);
+      const expense=item.accounting_expense_id?await client.query("SELECT * FROM accounting_expenses WHERE id=$1",[item.accounting_expense_id]):{rows:[],rowCount:0};
+      const calc=await client.query("SELECT * FROM payroll_attendance_calculations WHERE payroll_item_id=$1",[itemId]);
+      const snaps=await client.query("SELECT payroll_item_id,attendance_date,snapshot_data FROM payroll_attendance_snapshots WHERE payroll_item_id=$1 ORDER BY attendance_date",[itemId]);
+      await writeAudit(client,{actorUserId:request.user!.userId,actorEmployeeId:request.user!.employeeId,action:"reopen_approved_payroll_item",module:"payroll",entityType:"payroll_item",entityId:itemId,
+        beforeData:{item,expense:expense.rows[0]??null,ledger:ledger.rows,adjustmentLines:lines.rows,attendanceCalculation:calc.rows[0]??null,snapshotDays:snaps.rowCount,snapshots:snaps.rows},
+        metadata:{reason:body.data.reason},ipAddress:request.ip,userAgent:request.headers["user-agent"]??null});
+      // Unapprove first: the snapshot guard only allows changes on unapproved items.
+      await client.query("UPDATE payroll_items SET approval_status='DRAFT',approved_at=NULL,approved_by=NULL,accounting_expense_id=NULL WHERE id=$1",[itemId]);
+      await client.query("DELETE FROM employee_earnings_ledger WHERE payroll_item_id=$1 OR payroll_adjustment_line_id=ANY($2::uuid[])",[itemId,lineIds]);
+      if(item.accounting_expense_id)await client.query("DELETE FROM accounting_expenses WHERE id=$1",[item.accounting_expense_id]);
+      await client.query("DELETE FROM payroll_attendance_snapshots WHERE payroll_item_id=$1",[itemId]);
+      await client.query("DELETE FROM payroll_attendance_calculations WHERE payroll_item_id=$1",[itemId]);
+      await client.query("DELETE FROM payroll_adjustment_lines WHERE payroll_item_id=$1 AND source_key LIKE 'attendance:%'",[itemId]);
+      // Remove exactly what the attendance calculation added; manual lines and the item's own deduction rules stay.
+      const removed=lines.rows.filter(r=>r.status==="ACTIVE"&&String(r.source_key??"").startsWith("attendance:"));
+      const sum=(t:string)=>removed.filter(r=>r.line_type===t).reduce((n,r)=>n+Number(r.amount),0);
+      const updated=await client.query("UPDATE payroll_items SET bonus_amount=GREATEST(bonus_amount-$1,0),deduction_amount=GREATEST(deduction_amount-$2,0) WHERE id=$3 RETURNING *",[sum("BONUS"),sum("DEDUCTION"),itemId]);
+      return {data:updated.rows[0]};
+    });
+  });
+
   app.get("/api/payroll/custody-holders", { preHandler: [authenticateRequest, requirePermission("payroll.pay")] }, async request => {
     const q=request.query as {date?:string};
     const parsedDate=z.string().date().safeParse(q.date??new Date().toISOString().slice(0,10));
