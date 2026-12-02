@@ -42,6 +42,8 @@ const paymentSchema = z.object({
   settlementSource: z.enum(["CURRENT_CUSTODY","PREVIOUS_CUSTODY"]).optional()
 });
 
+const approveBodyIgnoresAttendance=(body:unknown)=>z.object({ignoreAttendance:z.boolean().optional()}).safeParse(body??{}).data?.ignoreAttendance===true;
+
 export async function payrollRoutes(app: FastifyInstance) {
   app.get("/api/payroll/my-account", { preHandler: [authenticateRequest, requirePermission("payroll.view_own","own")] }, async request => {
     const employeeId=request.user!.employeeId;
@@ -456,7 +458,7 @@ export async function payrollRoutes(app: FastifyInstance) {
   // Shared approval engine. onlyItemId=null approves every draft item (whole period);
   // otherwise only that employee's item is approved, and the period closes its draft state
   // only once no draft item remains.
-  const runPayrollApproval=async(request:FastifyRequest,id:string,onlyItemId:string|null)=>{
+  const runPayrollApproval=async(request:FastifyRequest,id:string,onlyItemId:string|null,ignoreAttendance=false)=>{
     const result = await (async()=>{try{return await withTransaction(async client => {
       // Keep punches, schedules, overrides and permissions on one serializable read snapshot.
       // A concurrent attendance edit must abort approval rather than produce a mixed calculation.
@@ -476,6 +478,7 @@ export async function payrollRoutes(app: FastifyInstance) {
       const salaryItems = await client.query("SELECT id,employee_id,base_salary,bonus_amount,advance_repayment_amount FROM payroll_items WHERE period_id=$1 AND approval_status<>'APPROVED' AND ($2::uuid IS NULL OR id=$2::uuid) ORDER BY employee_id FOR UPDATE",[id,onlyItemId]);
       if (!salaryItems.rowCount) throw new AppError(onlyItemId?"PAYROLL_ITEM_ALREADY_APPROVED":"PAYROLL_EMPTY", onlyItemId?"راتب هذا الموظف معتمد بالفعل أو غير موجود في المسير":"لا توجد رواتب غير معتمدة في هذه الفترة", 409);
       const approvingItemIds=salaryItems.rows.map(row=>String(row.id));
+      if(!ignoreAttendance){
       // Rebuild the full month from persisted punches, schedules, corrections, overrides and approved permissions.
       // Never accept client-supplied minutes as a source of payroll truth.
       const attendanceReport=await buildAttendanceReport(client,monthStart,monthEnd,true);
@@ -621,6 +624,16 @@ export async function payrollRoutes(app: FastifyInstance) {
           VALUES($1,$2::jsonb,$3) ON CONFLICT(payroll_item_id) DO NOTHING`,
           [item.id,JSON.stringify({month:monthLabel,policy:policySnapshot,...calculation}),request.user!.userId]);
         await writeAudit(client,{actorUserId:request.user!.userId,actorEmployeeId:request.user!.employeeId,action:"calculate_attendance_pay",module:"payroll",entityType:"payroll_item",entityId:item.id,afterData:{policy:policySnapshot,...calculation},ipAddress:request.ip,userAgent:request.headers["user-agent"]??null});
+      }
+      }else{
+        // Explicit "approve without attendance": no punches/schedules are read and no attendance
+        // deduction or bonus is created. A calculation record flags the item, and an audit row names who chose it.
+        for(const item of salaryItems.rows){
+          await client.query(`INSERT INTO payroll_attendance_calculations(payroll_item_id,calculation_data,captured_by)
+            VALUES($1,$2::jsonb,$3) ON CONFLICT(payroll_item_id) DO NOTHING`,
+            [item.id,JSON.stringify({month:monthLabel,mode:"ATTENDANCE_NOT_APPLIED",note:"اعتماد بدون احتساب الحضور بقرار المسؤول"}),request.user!.userId]);
+          await writeAudit(client,{actorUserId:request.user!.userId,actorEmployeeId:request.user!.employeeId,action:"approve_payroll_without_attendance",module:"payroll",entityType:"payroll_item",entityId:item.id,afterData:{month:monthLabel,attendanceApplied:false},ipAddress:request.ip,userAgent:request.headers["user-agent"]??null});
+        }
       }
 
       const salaryItemsForPosting = await client.query(`SELECT i.id,i.employee_id,i.base_salary,i.bonus_amount,i.deduction_amount,
@@ -776,7 +789,7 @@ export async function payrollRoutes(app: FastifyInstance) {
 
   app.post("/api/payroll/periods/:id/approve", { preHandler: [authenticateRequest, requirePermission("payroll.approve")] }, async request => {
     const id = (request.params as {id:string}).id;
-    return runPayrollApproval(request,id,null);
+    return runPayrollApproval(request,id,null,approveBodyIgnoresAttendance(request.body));
   });
 
   // Approve one employee's salary only. The period stays a draft for everyone else.
@@ -789,7 +802,7 @@ export async function payrollRoutes(app: FastifyInstance) {
       if(!found.rowCount)throw new AppError("PAYROLL_ITEM_NOT_FOUND","بند الراتب غير موجود",404);
       if(found.rows[0].approval_status==="APPROVED")throw new AppError("PAYROLL_ITEM_ALREADY_APPROVED","راتب هذا الموظف معتمد بالفعل",409);
       periodId=String(found.rows[0].period_id);
-      return await runPayrollApproval(request,periodId,itemId);
+      return await runPayrollApproval(request,periodId,itemId,approveBodyIgnoresAttendance(request.body));
     }catch(error){
       if((error as {code?:string}).code==="42703")throw new AppError("PAYROLL_ITEM_APPROVAL_MIGRATION_REQUIRED","اعتماد موظف واحد يحتاج تشغيل تحديث قاعدة البيانات أولًا؛ لم يتم اعتماد أي راتب.",409);
       throw error;
