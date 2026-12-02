@@ -125,6 +125,12 @@ test("employee self-service is scoped to the signed-in employee and hides voided
       assert.equal(data[0].employee_name, "Self Service Alice");
       assert.deepEqual(data[0].lines.map((l: { description: string }) => l.description), ["حافز حضور"], "voided lines never appear");
 
+      // An item approved on its own inside a DRAFT period is visible and reads as approved.
+      await apiPool.query("UPDATE payroll_items SET approval_status='APPROVED' WHERE period_id=$1 AND employee_id=$2", [draft.rows[0].id, alice.employeeId]);
+      const after = (await app.inject({ method: "GET", url: "/api/me/payslips", headers: { cookie: alice.cookie } })).json().data;
+      assert.equal(after.length, 2, "an individually approved item shows even when the period is still a draft");
+      assert.ok(after.every((r: { period_status: string }) => r.period_status === "APPROVED"));
+
       // No session: rejected.
       assert.equal((await app.inject({ method: "GET", url: "/api/me/payslips" })).statusCode, 401);
     } finally {

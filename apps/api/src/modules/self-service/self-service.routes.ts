@@ -64,7 +64,7 @@ export async function selfServiceRoutes(app: FastifyInstance) {
   app.get("/api/me/payslips", { preHandler: [authenticateRequest, requirePermission("payroll.view_own", "own")] }, async request => {
     const employeeId = ownEmployeeId(request);
     const items = await pool.query(
-      `SELECT i.id,p.period_month::text AS period_month,p.status AS period_status,i.base_salary,i.bonus_amount,i.deduction_amount,
+      `SELECT i.id,p.period_month::text AS period_month,(CASE WHEN p.status='DRAFT' AND i.approval_status='APPROVED' THEN 'APPROVED' ELSE p.status END) AS period_status,i.base_salary,i.bonus_amount,i.deduction_amount,
               i.advance_repayment_amount,i.net_amount,i.status,i.notes,
               e.code AS employee_code,e.full_name AS employee_name,d.name AS department_name,
               COALESCE((SELECT SUM(pp.amount-COALESCE((SELECT SUM(rl.amount) FROM financial_reversal_lines rl WHERE rl.source_type='PAYROLL_PAYMENT' AND rl.source_id=pp.id),0)) FROM payroll_payments pp WHERE pp.payroll_item_id=i.id),0) AS paid_amount,
@@ -74,7 +74,7 @@ export async function selfServiceRoutes(app: FastifyInstance) {
          JOIN payroll_periods p ON p.id=i.period_id
          JOIN employees e ON e.id=i.employee_id
          LEFT JOIN departments d ON d.id=e.department_id
-        WHERE i.employee_id=$1 AND p.status IN ('APPROVED','CLOSED')
+        WHERE i.employee_id=$1 AND (p.status IN ('APPROVED','CLOSED') OR i.approval_status='APPROVED')
         ORDER BY p.period_month DESC LIMIT 12`, [employeeId]);
     const data = items.rows.map(r => ({ ...r, remaining_amount: Math.max(Number(r.net_amount) - Number(r.paid_amount), 0) }));
     return { data };
@@ -87,7 +87,7 @@ export async function selfServiceRoutes(app: FastifyInstance) {
     const id = (request.params as { id: string }).id;
     const item = await pool.query(
       `SELECT i.id FROM payroll_items i JOIN payroll_periods p ON p.id=i.period_id
-        WHERE i.id=$1 AND i.employee_id=$2 AND p.status IN ('APPROVED','CLOSED')`, [id, employeeId]);
+        WHERE i.id=$1 AND i.employee_id=$2 AND (p.status IN ('APPROVED','CLOSED') OR i.approval_status='APPROVED')`, [id, employeeId]);
     if (!item.rowCount) throw new AppError("PAYROLL_ITEM_NOT_FOUND", "بند المرتب غير موجود أو لم يُعتمد بعد", 404);
     const calculation = await pool.query("SELECT calculation_data,captured_at FROM payroll_attendance_calculations WHERE payroll_item_id=$1", [id]);
     return { data: { calculation: calculation.rows[0]?.calculation_data ?? null, capturedAt: calculation.rows[0]?.captured_at ?? null } };
