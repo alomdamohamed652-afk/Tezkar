@@ -45,7 +45,7 @@ export function ConfirmHost() {
 
   if (!req) return null;
   return (
-    <div className="modal-backdrop" onClick={() => close(false)} role="presentation">
+    <div className="modal-backdrop" style={{ zIndex: 5000 }} onClick={() => close(false)} role="presentation">
       <div className="card" role="alertdialog" aria-modal="true" aria-label="تأكيد العملية" onClick={(e) => e.stopPropagation()} style={{ width: "min(440px,94vw)" }}>
         <div className="card-header"><div><h2 className="card-title">تأكيد العملية</h2></div></div>
         <p style={{ margin: "4px 18px 0", lineHeight: 1.9, whiteSpace: "pre-line", color: "var(--ink,#172033)" }}>{req.message}</p>
