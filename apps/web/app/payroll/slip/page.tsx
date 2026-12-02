@@ -10,7 +10,7 @@ type PayrollItem = {
   department_name: string | null; base_salary: string | number; bonus_amount: string | number;
   deduction_amount: string | number; advance_repayment_amount?: string | number;
   net_amount: string | number; paid_amount: string | number; remaining_amount: string | number;
-  status: string; notes: string | null;
+  status: string; notes: string | null; approval_status?: string;
 };
 type PayrollData = { period: { id: string; period_month: string; status: string } | null; items: PayrollItem[] };
 type AdjustmentLine = { id:string; line_type:"BONUS"|"DEDUCTION"; description:string; amount:string|number; notes:string|null; status?:"ACTIVE"|"VOIDED" };
@@ -84,7 +84,8 @@ export default function PayrollSlipPage() {
   if (loading) return <main className="slip-state" dir="rtl">جارٍ تحميل مفردات المرتب…</main>;
   if (error || !item) return <main className="slip-state" dir="rtl"><p>{error || "تعذر تحميل المستند."}</p><button onClick={() => window.close()}>إغلاق</button></main>;
 
-  const approved = periodStatus === "APPROVED" || periodStatus === "CLOSED";
+  const itemApproved = item?.approval_status === "APPROVED";
+  const approved = periodStatus === "APPROVED" || periodStatus === "CLOSED" || itemApproved;
   const bonusLines = adjustments.filter(line => line.line_type === "BONUS");
   const deductionLines = adjustments.filter(line => line.line_type === "DEDUCTION");
   const totalEarnings = Number(item.base_salary) + bonusLines.reduce((sum,line)=>sum+Number(line.amount),0);
@@ -111,7 +112,7 @@ export default function PayrollSlipPage() {
           <div><small>القسم</small><strong>{item.department_name || "—"}</strong></div>
           <div><small>رقم المستند</small><strong>{documentNo}</strong></div>
           <div><small>تاريخ الإصدار</small><strong>{new Date().toLocaleDateString("ar-EG")}</strong></div>
-          <div><small>حالة المسير</small><strong>{labels[periodStatus] || periodStatus}</strong></div>
+          <div><small>حالة المسير</small><strong>{periodStatus === "DRAFT" && itemApproved ? "معتمد (الراتب)" : (labels[periodStatus] || periodStatus)}</strong></div>
         </section>
 
         <section className="summary-strip">
