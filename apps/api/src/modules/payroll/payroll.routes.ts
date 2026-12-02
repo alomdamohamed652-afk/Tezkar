@@ -1,4 +1,4 @@
-import type { FastifyInstance } from "fastify";
+import type { FastifyInstance, FastifyRequest } from "fastify";
 import { z } from "zod";
 import { pool, withTransaction } from "../../db/pool.js";
 import { AppError } from "../../http/errors.js";
@@ -11,6 +11,9 @@ import { pgDateKey } from "./pg-date-key.js";
 import { assertLeaveAllowanceFinalizable, calculatePayrollAttendance, type PayrollAttendanceDay } from "./payroll-attendance-calculation.js";
 import { buildAttendanceReport } from "../attendance/attendance-report.service.js";
 import { applySalaryComponentsToDraft } from "./salary-components.service.js";
+
+// An item is approved when its own approval_status says so, or (legacy rows, tests) its period is approved or closed.
+const itemApproved=(row:{approval_status?:string|null;period_status?:string|null})=>row.approval_status==="APPROVED"||row.period_status==="APPROVED"||row.period_status==="CLOSED";
 
 const monthSchema = z.string().regex(/^(?!0000-)\d{4}-(0[1-9]|1[0-2])$/, "الشهر يجب أن يكون بصيغة YYYY-MM وبشهر صحيح");
 const profileSchema = z.object({
@@ -58,7 +61,7 @@ export async function payrollRoutes(app: FastifyInstance) {
             'reference',pp.reference,'notes',pp.notes
           ) ORDER BY pp.payment_date DESC,pp.created_at DESC) FROM payroll_payments pp WHERE pp.payroll_item_id=i.id),'[]'::json) AS payments
         FROM payroll_items i JOIN payroll_periods p ON p.id=i.period_id
-        WHERE i.employee_id=$1 AND p.status IN ('APPROVED','CLOSED')
+        WHERE i.employee_id=$1 AND (p.status IN ('APPROVED','CLOSED') OR i.approval_status='APPROVED')
         ORDER BY p.period_month DESC LIMIT 24`,[employeeId])
     ]);
     return {data:{employee:employee.rows[0],salaryHistory:profiles.rows,payrollItems:items.rows}};
@@ -294,8 +297,8 @@ export async function payrollRoutes(app: FastifyInstance) {
       const period = periodResult.rows[0];
       if (period.status !== "DRAFT") throw new AppError("PAYROLL_PERIOD_LOCKED", "الفترة معتمدة أو مغلقة ولا يمكن إعادة توليدها", 409);
       // A draft period may be regenerated; remove its uncommitted fixed-installment allocations first.
-      await client.query("DELETE FROM payroll_advance_deductions WHERE payroll_item_id IN (SELECT id FROM payroll_items WHERE period_id=$1)",[period.id]);
-      await client.query("UPDATE payroll_items SET advance_repayment_amount=0 WHERE period_id=$1",[period.id]);
+      await client.query("DELETE FROM payroll_advance_deductions WHERE payroll_item_id IN (SELECT id FROM payroll_items WHERE period_id=$1 AND approval_status<>'APPROVED')",[period.id]);
+      await client.query("UPDATE payroll_items SET advance_repayment_amount=0 WHERE period_id=$1 AND approval_status<>'APPROVED'",[period.id]);
       // Prorate each salary profile by the calendar days it was effective in this month.
       // The latest overlapping profile is retained as the item's reference profile, while
       // base_salary is the rounded sum across all profile periods for the employee.
@@ -331,7 +334,7 @@ export async function payrollRoutes(app: FastifyInstance) {
       // advance allocation so repayments see the final bonus/deduction totals.
       await applySalaryComponentsToDraft(client, period.id, request.user!.userId);
       const payrollItems = await client.query(
-        "SELECT id,employee_id,base_salary,bonus_amount,deduction_amount FROM payroll_items WHERE period_id=$1 ORDER BY employee_id FOR UPDATE",
+        "SELECT id,employee_id,base_salary,bonus_amount,deduction_amount FROM payroll_items WHERE period_id=$1 AND approval_status<>'APPROVED' ORDER BY employee_id FOR UPDATE",
         [period.id]
       );
       for (const item of payrollItems.rows) {
@@ -392,7 +395,7 @@ export async function payrollRoutes(app: FastifyInstance) {
     return withTransaction(async client => {
       const before = await client.query("SELECT i.*,p.status AS period_status,p.period_month AS accounting_period_month FROM payroll_items i JOIN payroll_periods p ON p.id=i.period_id WHERE i.id=$1 FOR UPDATE OF i,p", [id]);
       if (!before.rowCount) throw new AppError("PAYROLL_ITEM_NOT_FOUND", "بند الراتب غير موجود", 404);
-      if (before.rows[0].period_status !== "DRAFT") throw new AppError("PAYROLL_PERIOD_LOCKED", "لا يمكن تعديل مسير راتب معتمد", 409);
+      if (itemApproved(before.rows[0])) throw new AppError("PAYROLL_PERIOD_LOCKED", "لا يمكن تعديل مسير راتب معتمد", 409);
       const accountingDate=pgDateKey(before.rows[0].accounting_period_month);
       await assertAccountingMonthOpen(client,accountingDate);
       const bonus = parsed.data.bonusAmount ?? Number(before.rows[0].bonus_amount);
@@ -425,13 +428,13 @@ export async function payrollRoutes(app: FastifyInstance) {
 
   app.get("/api/payroll/items/:id/attendance-snapshot", { preHandler: [authenticateRequest, requirePermission("payroll.view")] }, async request => {
     const id=(request.params as {id:string}).id;
-    const item=await pool.query("SELECT i.id,p.status AS period_status FROM payroll_items i JOIN payroll_periods p ON p.id=i.period_id WHERE i.id=$1",[id]);
+    const item=await pool.query("SELECT i.id,i.approval_status,p.status AS period_status FROM payroll_items i JOIN payroll_periods p ON p.id=i.period_id WHERE i.id=$1",[id]);
     if(!item.rowCount)throw new AppError("PAYROLL_ITEM_NOT_FOUND","بند الراتب غير موجود",404);
     const [rows,calculation]=await Promise.all([
       pool.query('SELECT attendance_date::text AS date,snapshot_data AS "snapshotData",captured_at AS "capturedAt" FROM payroll_attendance_snapshots WHERE payroll_item_id=$1 ORDER BY attendance_date',[id]),
       pool.query("SELECT calculation_data FROM payroll_attendance_calculations WHERE payroll_item_id=$1",[id])
     ]);
-    return {data:rows.rows, frozen:rows.rows.length>0, periodStatus:item.rows[0].period_status, calculation:calculation.rows[0]?.calculation_data??null};
+    return {data:rows.rows, frozen:rows.rows.length>0, periodStatus:itemApproved(item.rows[0])?(item.rows[0].period_status==="CLOSED"?"CLOSED":"APPROVED"):"DRAFT", calculation:calculation.rows[0]?.calculation_data??null};
   });
 
   app.get("/api/payroll/items/:id/employee-profile", { preHandler: [authenticateRequest, requirePermission("payroll.view")] }, async request => {
@@ -450,9 +453,11 @@ export async function payrollRoutes(app: FastifyInstance) {
     return {data:result.rows[0]};
   });
 
-  app.post("/api/payroll/periods/:id/approve", { preHandler: [authenticateRequest, requirePermission("payroll.approve")] }, async request => {
-    const id = (request.params as {id:string}).id;
-    const result = await withTransaction(async client => {
+  // Shared approval engine. onlyItemId=null approves every draft item (whole period);
+  // otherwise only that employee's item is approved, and the period closes its draft state
+  // only once no draft item remains.
+  const runPayrollApproval=async(request:FastifyRequest,id:string,onlyItemId:string|null)=>{
+    const result = await (async()=>{try{return await withTransaction(async client => {
       // Keep punches, schedules, overrides and permissions on one serializable read snapshot.
       // A concurrent attendance edit must abort approval rather than produce a mixed calculation.
       await client.query("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE");
@@ -468,7 +473,9 @@ export async function payrollRoutes(app: FastifyInstance) {
       const monthEndDate=new Date(Date.UTC(Number(monthLabel.slice(0,4)),Number(monthLabel.slice(5,7)),0));
       const monthEnd=monthLabel+"-"+String(monthEndDate.getUTCDate()).padStart(2,"0");
       const daysInMonth=monthEndDate.getUTCDate();
-      const salaryItems = await client.query("SELECT id,employee_id,base_salary,bonus_amount,advance_repayment_amount FROM payroll_items WHERE period_id=$1 ORDER BY employee_id FOR UPDATE",[id]);
+      const salaryItems = await client.query("SELECT id,employee_id,base_salary,bonus_amount,advance_repayment_amount FROM payroll_items WHERE period_id=$1 AND approval_status<>'APPROVED' AND ($2::uuid IS NULL OR id=$2::uuid) ORDER BY employee_id FOR UPDATE",[id,onlyItemId]);
+      if (!salaryItems.rowCount) throw new AppError(onlyItemId?"PAYROLL_ITEM_ALREADY_APPROVED":"PAYROLL_EMPTY", onlyItemId?"راتب هذا الموظف معتمد بالفعل أو غير موجود في المسير":"لا توجد رواتب غير معتمدة في هذه الفترة", 409);
+      const approvingItemIds=salaryItems.rows.map(row=>String(row.id));
       // Rebuild the full month from persisted punches, schedules, corrections, overrides and approved permissions.
       // Never accept client-supplied minutes as a source of payroll truth.
       const attendanceReport=await buildAttendanceReport(client,monthStart,monthEnd,true);
@@ -619,7 +626,7 @@ export async function payrollRoutes(app: FastifyInstance) {
       const salaryItemsForPosting = await client.query(`SELECT i.id,i.employee_id,i.base_salary,i.bonus_amount,i.deduction_amount,
           i.advance_repayment_amount,i.net_amount,
           (i.base_salary+i.bonus_amount-i.deduction_amount) AS salary_expense_amount,i.accounting_expense_id,e.full_name
-        FROM payroll_items i JOIN employees e ON e.id=i.employee_id WHERE i.period_id=$1 FOR UPDATE OF i`, [id]);
+        FROM payroll_items i JOIN employees e ON e.id=i.employee_id WHERE i.id=ANY($1::uuid[]) ORDER BY i.employee_id FOR UPDATE OF i`, [approvingItemIds]);
       for (const item of salaryItemsForPosting.rows) {
         const grossSalary=Number(item.salary_expense_amount);
         if(grossSalary< -0.0001)throw new AppError("PAYROLL_NET_NEGATIVE","إجمالي الراتب بعد البونص والخصومات لا يمكن أن يكون بالسالب",409);
@@ -742,20 +749,51 @@ export async function payrollRoutes(app: FastifyInstance) {
         }
       }
       // Positive net balances remain reserved until a real payment is recorded.
-      const updated = await client.query("UPDATE payroll_periods SET status='APPROVED',approved_by=$1,approved_at=now() WHERE id=$2 RETURNING *", [request.user!.userId,id]);
+      await client.query("UPDATE payroll_items SET approval_status='APPROVED',approved_at=now(),approved_by=$1 WHERE id=ANY($2::uuid[])",[request.user!.userId,approvingItemIds]);
+      const remainingDrafts = await client.query("SELECT COUNT(*)::int AS count FROM payroll_items WHERE period_id=$1 AND approval_status<>'APPROVED'",[id]);
+      // The period becomes APPROVED only when no draft item remains; a partly approved period stays DRAFT.
+      const updated = Number(remainingDrafts.rows[0].count)===0
+        ? await client.query("UPDATE payroll_periods SET status='APPROVED',approved_by=$1,approved_at=now() WHERE id=$2 RETURNING *", [request.user!.userId,id])
+        : await client.query("SELECT * FROM payroll_periods WHERE id=$1",[id]);
       await client.query(
         `INSERT INTO user_notifications(user_id,type,title,message,entity_type,entity_id)
-         SELECT DISTINCT u.id,'PAYROLL_APPROVED','تم اعتماد مسير المرتبات',
-           'تم اعتماد مسير المرتبات لشهر ' || $2::text || '. راجع حسابك لمتابعة مستحقاتك.',
+         SELECT DISTINCT u.id,'PAYROLL_APPROVED','تم اعتماد راتبك',
+           'تم اعتماد راتبك لشهر ' || $2::text || '. راجع حسابك لمتابعة مستحقاتك.',
            'payroll_period',$1::uuid
          FROM payroll_items i JOIN users u ON u.employee_id=i.employee_id
-         WHERE i.period_id=$1 AND u.is_active=TRUE`,
-        [id,monthLabel]
+         WHERE i.id=ANY($3::uuid[]) AND u.is_active=TRUE`,
+        [id,monthLabel,approvingItemIds]
       );
-      await writeAudit(client,{actorUserId:request.user!.userId,actorEmployeeId:request.user!.employeeId,action:"approve",module:"payroll",entityType:"payroll_period",entityId:id,beforeData:period.rows[0],afterData:updated.rows[0],ipAddress:request.ip,userAgent:request.headers["user-agent"]??null});
+      await writeAudit(client,{actorUserId:request.user!.userId,actorEmployeeId:request.user!.employeeId,action:onlyItemId?"approve_item":"approve",module:"payroll",entityType:"payroll_period",entityId:id,beforeData:period.rows[0],afterData:updated.rows[0],metadata:{approvedItemIds:approvingItemIds,partial:Number(remainingDrafts.rows[0].count)>0},ipAddress:request.ip,userAgent:request.headers["user-agent"]??null});
       return updated.rows[0];
-    });
+    })}catch(error){
+      // A concurrent approval/attendance edit aborts this serializable transaction; nothing was posted.
+      if((error as {code?:string}).code==="40001")throw new AppError("PAYROLL_APPROVAL_CONFLICT","تم تغيير بيانات الحضور أو المسير أثناء الاعتماد؛ لم يُسجل شيء. أعد المحاولة.",409);
+      throw error;
+    }})();
     return { data: result };
+  };
+
+  app.post("/api/payroll/periods/:id/approve", { preHandler: [authenticateRequest, requirePermission("payroll.approve")] }, async request => {
+    const id = (request.params as {id:string}).id;
+    return runPayrollApproval(request,id,null);
+  });
+
+  // Approve one employee's salary only. The period stays a draft for everyone else.
+  app.post("/api/payroll/items/:id/approve", { preHandler: [authenticateRequest, requirePermission("payroll.approve")] }, async request => {
+    const itemId = (request.params as {id:string}).id;
+    if(!z.string().uuid().safeParse(itemId).success)throw new AppError("VALIDATION_ERROR","معرف بند الراتب غير صحيح",422);
+    let periodId:string;
+    try{
+      const found=await pool.query("SELECT i.period_id,i.approval_status FROM payroll_items i WHERE i.id=$1",[itemId]);
+      if(!found.rowCount)throw new AppError("PAYROLL_ITEM_NOT_FOUND","بند الراتب غير موجود",404);
+      if(found.rows[0].approval_status==="APPROVED")throw new AppError("PAYROLL_ITEM_ALREADY_APPROVED","راتب هذا الموظف معتمد بالفعل",409);
+      periodId=String(found.rows[0].period_id);
+      return await runPayrollApproval(request,periodId,itemId);
+    }catch(error){
+      if((error as {code?:string}).code==="42703")throw new AppError("PAYROLL_ITEM_APPROVAL_MIGRATION_REQUIRED","اعتماد موظف واحد يحتاج تشغيل تحديث قاعدة البيانات أولًا؛ لم يتم اعتماد أي راتب.",409);
+      throw error;
+    }
   });
 
   app.get("/api/payroll/custody-holders", { preHandler: [authenticateRequest, requirePermission("payroll.pay")] }, async request => {
@@ -818,7 +856,7 @@ export async function payrollRoutes(app: FastifyInstance) {
       await assertAccountingPeriodOpen(client,paymentDate);
       const item = await client.query("SELECT i.*,p.status AS period_status FROM payroll_items i JOIN payroll_periods p ON p.id=i.period_id WHERE i.id=$1 FOR UPDATE OF i,p", [id]);
       if (!item.rowCount) throw new AppError("PAYROLL_ITEM_NOT_FOUND", "بند الراتب غير موجود", 404);
-      if (item.rows[0].period_status !== "APPROVED" && item.rows[0].period_status !== "CLOSED") throw new AppError("PAYROLL_NOT_APPROVED", "يجب اعتماد مسير الرواتب قبل الصرف", 409);
+      if (!itemApproved(item.rows[0])) throw new AppError("PAYROLL_NOT_APPROVED", "يجب اعتماد مسير الرواتب قبل الصرف", 409);
       const paid = await client.query("SELECT COALESCE(SUM(pp.amount-COALESCE((SELECT SUM(rl.amount) FROM financial_reversal_lines rl WHERE rl.source_type='PAYROLL_PAYMENT' AND rl.source_id=pp.id),0)),0) AS amount FROM payroll_payments pp WHERE pp.payroll_item_id=$1", [id]);
       const remaining = Number(item.rows[0].net_amount)-Number(paid.rows[0].amount);
       if (parsed.data.amount > remaining + 0.0001) throw new AppError("PAYROLL_OVERPAYMENT", "مبلغ الصرف أكبر من الراتب المتبقي", 409);
@@ -927,7 +965,7 @@ export async function payrollRoutes(app: FastifyInstance) {
         FROM payroll_items i JOIN payroll_periods p ON p.id=i.period_id
         WHERE i.id=$1 FOR UPDATE OF i,p`,[id]);
       if(!item.rowCount) throw new AppError("PAYROLL_ITEM_NOT_FOUND","بند الراتب غير موجود",404);
-      if(item.rows[0].period_status!=="DRAFT") throw new AppError("PAYROLL_PERIOD_LOCKED","لا يمكن تعديل بنود مسير معتمد",409);
+      if(itemApproved(item.rows[0])) throw new AppError("PAYROLL_PERIOD_LOCKED","لا يمكن تعديل بنود مسير معتمد",409);
       const month=pgDateKey(item.rows[0].period_month);
       await assertAccountingMonthOpen(client,month);
       const line=await client.query(`INSERT INTO payroll_adjustment_lines(payroll_item_id,line_type,description,amount,notes,created_by)
@@ -960,7 +998,7 @@ export async function payrollRoutes(app: FastifyInstance) {
         FROM payroll_items i JOIN payroll_periods p ON p.id=i.period_id
         WHERE i.id=$1 FOR UPDATE OF i,p`,[params.id]);
       if(!item.rowCount)throw new AppError("PAYROLL_ITEM_NOT_FOUND","بند الراتب غير موجود",404);
-      if(item.rows[0].period_status!=="DRAFT")throw new AppError("PAYROLL_PERIOD_LOCKED","لا يمكن تعديل بنود مسير معتمد",409);
+      if(itemApproved(item.rows[0]))throw new AppError("PAYROLL_PERIOD_LOCKED","لا يمكن تعديل بنود مسير معتمد",409);
       const month=pgDateKey(item.rows[0].period_month);
       await assertAccountingMonthOpen(client,month);
       const before=await client.query("SELECT * FROM payroll_adjustment_lines WHERE id=$1 AND payroll_item_id=$2 FOR UPDATE",[params.lineId,params.id]);
@@ -990,7 +1028,7 @@ export async function payrollRoutes(app: FastifyInstance) {
         FROM payroll_items i JOIN payroll_periods p ON p.id=i.period_id
         WHERE i.id=$1 FOR UPDATE OF i,p`,[params.id]);
       if(!item.rowCount) throw new AppError("PAYROLL_ITEM_NOT_FOUND","بند الراتب غير موجود",404);
-      if(item.rows[0].period_status!=="DRAFT") throw new AppError("PAYROLL_PERIOD_LOCKED","لا يمكن إلغاء بنود مسير معتمد؛ استخدم إجراء العكس المحاسبي.",409);
+      if(itemApproved(item.rows[0])) throw new AppError("PAYROLL_PERIOD_LOCKED","لا يمكن إلغاء بنود مسير معتمد؛ استخدم إجراء العكس المحاسبي.",409);
       const month=pgDateKey(item.rows[0].period_month);
       await assertAccountingMonthOpen(client,month);
       const before=await client.query("SELECT * FROM payroll_adjustment_lines WHERE id=$1 AND payroll_item_id=$2 FOR UPDATE",[params.lineId,params.id]);
