@@ -55,7 +55,7 @@ export default function PayrollPage(){
  const [policyWorkDays,setPolicyWorkDays]=useState("26"),[policyDailyHours,setPolicyDailyHours]=useState("8"),[policyDayOffPay,setPolicyDayOffPay]=useState("0"),[policyOvertimeMultiplier,setPolicyOvertimeMultiplier]=useState("1.5"),[policyLoading,setPolicyLoading]=useState(false),[policyLoadedEmployeeId,setPolicyLoadedEmployeeId]=useState("");
  const [adjustmentTarget,setAdjustmentTarget]=useState<PayrollItem|null>(null),[adjustmentLines,setAdjustmentLines]=useState<AdjustmentLine[]>([]),[adjustmentLoading,setAdjustmentLoading]=useState(false);
  const [lineType,setLineType]=useState<"BONUS"|"DEDUCTION">("BONUS"),[lineDescription,setLineDescription]=useState(""),[lineAmount,setLineAmount]=useState(""),[lineNotes,setLineNotes]=useState(""),[editingLineId,setEditingLineId]=useState<string|null>(null);
- async function load(){setLoading(true);setError("");try{
+ async function load(keepError?:boolean){setLoading(true);if(!keepError)setError("");try{
   if(!has("payroll.view")){
    if(!has("payroll.view_own")){setError("ليس لديك صلاحية عرض الرواتب.");return}
    const r=await api<{data:OwnPayrollData}>("/api/payroll/my-account");setOwnPayroll(r.data);return;
@@ -138,8 +138,9 @@ export default function PayrollPage(){
    if(r.busy)return;
    setBulkResult({paid:r.paid,skipped:r.skipped,failed:r.failed});
   }catch(e){setError(e instanceof Error?e.message:"تعذر تنفيذ الصرف الجماعي")}
-  finally{setBulkRunning(false);await load()}
+  finally{setBulkRunning(false);await load(true)}
  }
+ function showFail(e:unknown,fallback:string){setError(e instanceof Error?e.message:fallback);setNotice("");if(typeof window!=="undefined")window.scrollTo({top:0,behavior:"smooth"})}
  async function approveOne(item:PayrollItem){
   if(busy)return;
   if(!await confirmAction("سيتم تجهيز راتب "+item.employee_name+" فقط: يُجمّد حضوره وتُسجل مستحقاته ومصروف راتبه. باقي الموظفين لا يتأثرون ولن يخرج أي مبلغ إلا بعد تأكيد الصرف. هل تريد المتابعة؟",{confirmLabel:"تجهيز الراتب"}))return;
@@ -148,7 +149,7 @@ export default function PayrollPage(){
    await api("/api/payroll/items/"+item.id+"/approve",{method:"POST"});
    await load();
    setNotice("تم تجهيز راتب "+item.employee_name+". زر «صرف الراتب» ظهر في صفه.");
-  }catch(e){setError(e instanceof Error?e.message:"تعذر تجهيز الراتب.");await load()}
+  }catch(e){showFail(e,"تعذر تجهيز الراتب.");await load(true)}
   finally{setBusy(false)}
  }
  async function approveThenPay(item:PayrollItem|null){
@@ -162,7 +163,7 @@ export default function PayrollPage(){
    setNotice("تم اعتماد مسير الرواتب. أكمل الصرف.");
    if(item){setNotice("تم اعتماد مسير الشهر لكل الموظفين.")}
    else if(classifyItems(r.data.items,r.data.period?.status).toPay.length>0)openBulk();
-  }catch(e){setError(e instanceof Error?e.message:"تعذر اعتماد مسير الرواتب.");await load()}
+  }catch(e){showFail(e,"تعذر اعتماد مسير الرواتب.");await load(true)}
   finally{setBusy(false)}
  }
  async function generate(){setBusy(true);setError("");setNotice("");try{const r=await api<{data:{generatedItems:number}}>("/api/payroll/generate",{method:"POST",body:JSON.stringify({month})});setNotice("تم تجهيز مسير الشهر. عدد بنود الرواتب: "+r.data.generatedItems);await load()}catch(e){setError(e instanceof Error?e.message:"تعذر إنشاء مسير الرواتب")}finally{setBusy(false)}}
@@ -229,7 +230,7 @@ export default function PayrollPage(){
  async function approve(){if(!payroll.period)return;setBusy(true);setError("");setNotice("");try{
    await api("/api/payroll/periods/"+payroll.period.id+"/approve",{method:"POST"});
    setNotice("تم اعتماد مسير الرواتب بعد إعادة احتساب الحضور من سجلات النظام وحفظ نسخة ثابتة لكل موظف.");await load()
-  }catch(e){setError(e instanceof Error?e.message:"تعذر اعتماد مسير الرواتب.")}finally{setBusy(false)}}
+  }catch(e){showFail(e,"تعذر اعتماد مسير الرواتب.")}finally{setBusy(false)}}
  async function submitPayment(e:FormEvent){e.preventDefault();if(!payTarget||!paymentIdempotencyKey||(fromCustody&&!custodyEmployeeId))return;if(!await confirmAction("سيتم صرف "+money(Number(payAmount))+" ج.م للموظف "+payTarget.employee_name+(payMethod!=="CASH"?" (بدون حركة عهدة).":settlementSource==="PREVIOUS_CUSTODY"?" من عهدة سابقة (تسجيل فقط، لا يُخصم من أي عهدة).":" من العهدة المحددة."),{confirmLabel:"تأكيد الصرف"}))return;setBusy(true);setError("");try{await api("/api/payroll/items/"+payTarget.id+"/payments",{method:"POST",body:JSON.stringify({idempotencyKey:paymentIdempotencyKey,amount:Number(payAmount),paymentDate:payDate,paymentMethod:payMethod,reference:payReference||null,notes:payNotes||null,fromCustody:settlementSource==="PREVIOUS_CUSTODY"?false:fromCustody,custodyEmployeeId:settlementSource==="PREVIOUS_CUSTODY"?null:(fromCustody?custodyEmployeeId:null),settlementSource})});setPayTarget(null);setPayAmount("");setPayReference("");setPayNotes("");setPaymentIdempotencyKey("");setNotice("تم تسجيل صرف الراتب.");await load()}catch(e){setError(e instanceof Error?e.message:"تعذر تسجيل الصرف")}finally{setBusy(false)}}
  if(!has("payroll.view"))return <div className="app-shell"><Sidebar active="/payroll"/><main className="main"><header className="topbar"><div><h1 className="page-title">مرتباتي</h1><p className="page-subtitle">الراتب الأساسي، المسيرات المعتمدة، الخصومات، أقساط السلف، والمدفوعات الفعلية.</p></div></header><section className="content">
    {error&&<div className="alert error">{error}</div>}
@@ -244,7 +245,7 @@ export default function PayrollPage(){
    </>}
   </section></main></div>;
 return <div className="app-shell"><Sidebar active="/payroll"/><main className="main"><header className="topbar"><div><h1 className="page-title">مسيرات الرواتب والحضور</h1><p className="page-subtitle">جهّز مسير الشهر كمسودة، راجع سجل كل موظف من يوم ١ لآخر يوم، أضف المكافآت والخصومات ببيان مستقل، ثم اعتمد المسير وسجّل الصرف من العهدة أو بوسيلة غير نقدية.</p></div></header><section className="content">
-  {error&&<div className="alert error">{error}</div>}{notice&&<div className="alert success">{notice}</div>}
+  {error&&<div className="alert error" role="alert" style={{position:"sticky",top:8,zIndex:30}}>{error}</div>}{notice&&<div className="alert success">{notice}</div>}
   {has("payroll.manage")&&<form className="card form-card" onSubmit={setSalary}><div className="card-header"><h2 className="card-title">تعريف راتب أساسي</h2><span className="form-hint">تغيير الراتب ينشئ سجلًا جديدًا ولا يمس الرواتب السابقة</span></div><div className="form-grid">
    <label>الموظف<SearchableSelect value={employeeId} onChange={v=>{setEmployeeId(v);setSalaryHistory([]);setSalaryHistoryEmployeeId("");setPolicyLoadedEmployeeId("");setPolicyWorkDays("26");setPolicyDailyHours("8");setPolicyDayOffPay("0");setPolicyOvertimeMultiplier("1.5")}} placeholder="اختر الموظف" options={[{value:"",label:"اختر الموظف"},...employees.filter(x=>x.is_active).map(e=>({value:e.id,label:e.full_name,meta:e.code+(e.monthly_salary!==null?" · الحالي "+money(e.monthly_salary)+" ج.م":"")}))]}/></label>
    <label>الراتب الشهري (ج.م)<input type="number" min="0" step="0.01" value={monthlySalary} onChange={e=>setMonthlySalary(e.target.value)} required/></label>
