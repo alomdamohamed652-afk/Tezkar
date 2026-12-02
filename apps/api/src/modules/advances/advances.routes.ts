@@ -101,7 +101,7 @@ export async function advanceRoutes(app:FastifyInstance){
         JOIN payroll_items i ON i.id=d.payroll_item_id
         JOIN payroll_periods p ON p.id=i.period_id
         JOIN advance_requests a ON a.id=d.advance_id
-        WHERE a.employee_id=$1 AND p.status IN ('APPROVED','CLOSED') AND i.status<>'PAID'
+        WHERE a.employee_id=$1 AND (p.status IN ('APPROVED','CLOSED') OR i.approval_status='APPROVED') AND i.status<>'PAID'
           AND NOT EXISTS(SELECT 1 FROM advance_repayments ar WHERE ar.advance_id=d.advance_id AND ar.source_payroll_item_id=i.id)
         ORDER BY p.period_month DESC,a.code`,[employeeId])
     ]);
@@ -255,7 +255,7 @@ export async function advanceRoutes(app:FastifyInstance){
            JOIN payroll_items i ON i.id=d.payroll_item_id
            JOIN payroll_periods p ON p.id=i.period_id
           WHERE d.advance_id=$1
-            AND p.status IN ('APPROVED','CLOSED')
+            AND (p.status IN ('APPROVED','CLOSED') OR i.approval_status='APPROVED')
             AND i.status<>'PAID'
             AND NOT EXISTS(
               SELECT 1 FROM advance_repayments ar

@@ -91,12 +91,12 @@ export async function accountingRoutes(app:FastifyInstance){
    const advanceIds=new Set<string>();
    let settlementDifferenceEventReversal:{event:any;differenceId:string}|null=null;
    if(input.sourceType==="PAYROLL_PAYMENT"){
-    const q=await client.query(`SELECT pp.*,i.employee_id,i.net_amount,p.status AS period_status
+    const q=await client.query(`SELECT pp.*,i.employee_id,i.net_amount,i.approval_status,p.status AS period_status
       FROM payroll_payments pp JOIN payroll_items i ON i.id=pp.payroll_item_id
       JOIN payroll_periods p ON p.id=i.period_id WHERE pp.id=$1 FOR UPDATE OF pp,i,p`,[input.sourceId]);
     if(!q.rowCount)throw new AppError("REVERSAL_SOURCE_NOT_FOUND","دفعة الراتب الأصلية غير موجودة",404);
     const payment=q.rows[0]; payrollItemId=payment.payroll_item_id;
-    if(payment.period_status==="DRAFT")throw new AppError("PAYROLL_NOT_APPROVED","لا يمكن عكس دفعة مرتبطة بمسير غير معتمد",409);
+    if(payment.period_status==="DRAFT"&&payment.approval_status!=="APPROVED")throw new AppError("PAYROLL_NOT_APPROVED","لا يمكن عكس دفعة مرتبطة بمسير غير معتمد",409);
     const prior=await client.query("SELECT COALESCE(SUM(amount),0) AS amount FROM financial_reversal_lines WHERE source_type='PAYROLL_PAYMENT' AND source_id=$1",[input.sourceId]);
     const remaining=Number(payment.amount)-Number(prior.rows[0].amount);
     if(input.amount>remaining+0.0001)throw new AppError("REVERSAL_EXCEEDS_REMAINING","مبلغ العكس أكبر من المتبقي من الحركة الأصلية",409);
@@ -327,7 +327,7 @@ export async function accountingRoutes(app:FastifyInstance){
        WHERE i.id=$1 FOR UPDATE OF i,p`,[input.sourceId]);
     if(!itemResult.rowCount)throw new AppError("REVERSAL_SOURCE_NOT_FOUND","بند تسوية الراتب غير موجود",404);
     const item=itemResult.rows[0];
-    if(item.period_status==="DRAFT")throw new AppError("PAYROLL_NOT_APPROVED","لا يمكن عكس تسوية مرتبطة بمسير غير معتمد",409);
+    if(item.period_status==="DRAFT"&&item.approval_status!=="APPROVED")throw new AppError("PAYROLL_NOT_APPROVED","لا يمكن عكس تسوية مرتبطة بمسير غير معتمد",409);
     if(item.status!=="PAID"||Number(item.net_amount)>0.01||Number(item.advance_repayment_amount)<=0.01)
      throw new AppError("ZERO_NET_SETTLEMENT_NOT_REVERSIBLE","بند الراتب ليس تسوية سلف بصافي صفر قابلة للعكس",409);
     const grossSalary=Number(item.base_salary)+Number(item.bonus_amount)-Number(item.deduction_amount);
@@ -721,7 +721,7 @@ export async function accountingRoutes(app:FastifyInstance){
       JOIN payroll_periods p ON p.id=i.period_id
       JOIN employees emp ON emp.id=i.employee_id
       LEFT JOIN accounting_expenses e ON e.id=i.accounting_expense_id
-     WHERE p.status IN ('APPROVED','CLOSED') AND (i.net_amount+i.advance_repayment_amount)>0
+     WHERE (p.status IN ('APPROVED','CLOSED') OR i.approval_status='APPROVED') AND (i.net_amount+i.advance_repayment_amount)>0
        AND (e.id IS NULL OR e.category IS DISTINCT FROM 'SALARIES'
             OR ROUND(e.amount::numeric,2)<>ROUND((i.net_amount+i.advance_repayment_amount)::numeric,2))
      ORDER BY p.period_month,emp.full_name`),
@@ -735,7 +735,7 @@ export async function accountingRoutes(app:FastifyInstance){
       JOIN payroll_periods p ON p.id=i.period_id
       JOIN employees emp ON emp.id=i.employee_id
       LEFT JOIN employee_earnings_ledger el ON el.payroll_adjustment_line_id=l.id
-     WHERE p.status IN ('APPROVED','CLOSED') AND l.status='ACTIVE'
+     WHERE (p.status IN ('APPROVED','CLOSED') OR i.approval_status='APPROVED') AND l.status='ACTIVE'
        AND (
          el.id IS NULL
          OR el.employee_id IS DISTINCT FROM i.employee_id
@@ -798,7 +798,7 @@ export async function accountingRoutes(app:FastifyInstance){
       JOIN payroll_periods p ON p.id=i.period_id
       JOIN employees emp ON emp.id=i.employee_id
       LEFT JOIN payroll_payments pp ON pp.payroll_item_id=i.id
-     WHERE p.status IN ('APPROVED','CLOSED')
+     WHERE (p.status IN ('APPROVED','CLOSED') OR i.approval_status='APPROVED')
      GROUP BY i.id,emp.full_name,p.period_month
     HAVING COALESCE(SUM(pp.amount-COALESCE((SELECT SUM(rl.amount) FROM financial_reversal_lines rl WHERE rl.source_type='PAYROLL_PAYMENT' AND rl.source_id=pp.id),0)),0)>i.net_amount+0.01
         OR (i.status='PAID' AND COALESCE(SUM(pp.amount-COALESCE((SELECT SUM(rl.amount) FROM financial_reversal_lines rl WHERE rl.source_type='PAYROLL_PAYMENT' AND rl.source_id=pp.id),0)),0)<i.net_amount-0.01)
@@ -812,7 +812,7 @@ export async function accountingRoutes(app:FastifyInstance){
       JOIN payroll_periods p ON p.id=i.period_id
       JOIN employees emp ON emp.id=i.employee_id
       LEFT JOIN payroll_advance_deductions d ON d.payroll_item_id=i.id
-     WHERE p.status IN ('APPROVED','CLOSED')
+     WHERE (p.status IN ('APPROVED','CLOSED') OR i.approval_status='APPROVED')
      GROUP BY i.id,emp.full_name,p.period_month
     HAVING ROUND(COALESCE(SUM(d.amount),0)::numeric,2)<>ROUND(i.advance_repayment_amount::numeric,2)
      ORDER BY p.period_month,emp.full_name`),
@@ -826,7 +826,7 @@ export async function accountingRoutes(app:FastifyInstance){
       JOIN advance_requests a ON a.id=d.advance_id
       LEFT JOIN advance_repayments ar
         ON ar.advance_id=d.advance_id AND ar.source_payroll_item_id=i.id
-     WHERE p.status IN ('APPROVED','CLOSED') AND i.status='PAID' AND ar.id IS NULL
+     WHERE (p.status IN ('APPROVED','CLOSED') OR i.approval_status='APPROVED') AND i.status='PAID' AND ar.id IS NULL
      ORDER BY p.period_month,emp.full_name,a.code`),
    pool.query(`
     SELECT e.id AS expense_id,e.description,e.amount,e.expense_date::text AS expense_date,
@@ -909,7 +909,7 @@ export async function accountingRoutes(app:FastifyInstance){
           FROM advance_repayments ar
          WHERE ar.source_payroll_item_id=i.id
       ) repayments ON TRUE
-     WHERE p.status IN ('APPROVED','CLOSED')
+     WHERE (p.status IN ('APPROVED','CLOSED') OR i.approval_status='APPROVED')
        AND i.status='PAID' AND i.net_amount<=0.01 AND i.advance_repayment_amount>0.01
        AND (
          ROUND(COALESCE(repayments.amount,0)::numeric,2)<>ROUND(i.advance_repayment_amount::numeric,2)
