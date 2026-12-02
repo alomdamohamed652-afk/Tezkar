@@ -8,7 +8,7 @@ import {confirmAction} from "../../components/confirm-dialog";
 import {classifyItems,runBulkPay,type BulkRow} from "../../lib/bulk-payroll-pay.mjs";
 
 type Employee={id:string;code:string;full_name:string;department_name:string|null;is_active:boolean;salary_profile_id:string|null;monthly_salary:string|number|null;effective_from:string|null};
-type PayrollItem={id:string;employee_id:string;employee_code:string;employee_name:string;department_name:string|null;base_salary:string|number;bonus_amount:string|number;deduction_amount:string|number;advance_repayment_amount?:string|number;deduction_mode?:"FIXED"|"PERCENTAGE";deduction_percentage?:string|number|null;deduction_basis?:"BASE_SALARY"|"BASE_PLUS_BONUS";net_amount:string|number;paid_amount:string|number;remaining_amount:string|number;status:string;notes:string|null};
+type PayrollItem={id:string;employee_id:string;employee_code:string;employee_name:string;department_name:string|null;base_salary:string|number;bonus_amount:string|number;deduction_amount:string|number;advance_repayment_amount?:string|number;deduction_mode?:"FIXED"|"PERCENTAGE";deduction_percentage?:string|number|null;deduction_basis?:"BASE_SALARY"|"BASE_PLUS_BONUS";net_amount:string|number;paid_amount:string|number;remaining_amount:string|number;status:string;notes:string|null;approval_status?:string};
 type PayrollData={period:{id:string;period_month:string;status:string}|null;items:PayrollItem[];totals:{employees:number;net:number;paid:number;remaining:number;recordedExpense?:number;expenseDifference?:number;missingExpenseCount?:number;missingExpenseAmount?:number;expenseMismatchCount?:number}};
 type PayrollPayment={id:string;amount:string|number;payment_date:string;payment_method:string|null;settlement_source?:"CURRENT_CUSTODY"|"PREVIOUS_CUSTODY";reference:string|null;notes:string|null;paid_by_username:string|null;created_at:string};
 type AdjustmentLine={id:string;payroll_item_id:string;line_type:"BONUS"|"DEDUCTION";description:string;amount:string|number;notes:string|null;status:"ACTIVE"|"VOIDED";void_reason?:string|null;voided_at?:string|null;voided_by_username?:string|null;created_by_username?:string|null};
@@ -27,6 +27,7 @@ const paymentMethodLabel:Record<string,string>={CASH:"نقدي",BANK_TRANSFER:"�
 const money=(v:string|number)=>formatMoney(v);
 const monthNow=()=>new Date().toISOString().slice(0,7);
 const today=()=>new Date().toISOString().slice(0,10);
+function itemIsApproved(i:{approval_status?:string},ps?:string){return i.approval_status?i.approval_status==="APPROVED":(ps==="APPROVED"||ps==="CLOSED")}
 const periodStatus:Record<string,string>={DRAFT:"مسودة",APPROVED:"معتمد",CLOSED:"مغلق"};
 const itemStatus:Record<string,string>={UNPAID:"لم يُصرف",PARTIAL:"صرف جزئي",PAID:"مدفوع بالكامل",REVERSED:"تم عكس التسوية"};
 export default function PayrollPage(){
@@ -116,7 +117,7 @@ export default function PayrollPage(){
   if(bulkRunning)return;
   const needCustody=bulkMethod==="CASH"&&bulkSource==="CURRENT_CUSTODY";
   if(needCustody&&!bulkCustody){setError("اختر صاحب العهدة التي سيتم الصرف منها.");return}
-  const plan=classifyItems(payroll.items);
+  const plan=classifyItems(payroll.items,payroll.period?.status);
   if(!plan.toPay.length){setError("لا يوجد موظفون عليهم مبلغ متبقٍ.");return}
   const total=plan.toPay.reduce((a,r)=>a+(r.amount??0),0);
   const src=bulkMethod!=="CASH"?(bulkMethod==="BANK_TRANSFER"?"تحويل بنكي":bulkMethod==="WALLET"?"محفظة إلكترونية":"وسيلة أخرى")+" (بدون حركة عهدة)":bulkSource==="PREVIOUS_CUSTODY"?"عهدة سابقة (تسجيل فقط، لا يُخصم من أي عهدة)":"عهدة موظف: "+(custodyHolders.find(h=>h.id===bulkCustody)?.full_name??"");
@@ -124,12 +125,23 @@ export default function PayrollPage(){
   setBulkRunning(true);setError("");setNotice("");
   try{
    const r=await runBulkPay({opts:{paymentDate:bulkDate,paymentMethod:bulkMethod,settlementSource:bulkSource,custodyEmployeeId:bulkCustody,reference:bulkRef,notes:"صرف جماعي"},
-    fetchItems:async()=>(await api<{data:PayrollData}>("/api/payroll?month="+encodeURIComponent(month))).data.items,
+    fetchItems:async()=>(await api<{data:PayrollData}>("/api/payroll?month="+encodeURIComponent(month))).data.items.map(x=>({...x,period_status:payroll.period?.status})),
     payItem:async(id,body)=>(await api<{data:{replayed?:boolean}}>("/api/payroll/items/"+id+"/payments",{method:"POST",body:JSON.stringify(body)})).data});
    if(r.busy)return;
    setBulkResult({paid:r.paid,skipped:r.skipped,failed:r.failed});
   }catch(e){setError(e instanceof Error?e.message:"تعذر تنفيذ الصرف الجماعي")}
   finally{setBulkRunning(false);await load()}
+ }
+ async function approveOne(item:PayrollItem){
+  if(busy)return;
+  if(!await confirmAction("سيتم تجهيز راتب "+item.employee_name+" فقط: يُجمّد حضوره وتُسجل مستحقاته ومصروف راتبه. باقي الموظفين لا يتأثرون ولن يخرج أي مبلغ إلا بعد تأكيد الصرف. هل تريد المتابعة؟",{confirmLabel:"تجهيز الراتب"}))return;
+  setBusy(true);setError("");setNotice("");
+  try{
+   await api("/api/payroll/items/"+item.id+"/approve",{method:"POST"});
+   await load();
+   setNotice("تم تجهيز راتب "+item.employee_name+". زر «صرف الراتب» ظهر في صفه.");
+  }catch(e){setError(e instanceof Error?e.message:"تعذر تجهيز الراتب.");await load()}
+  finally{setBusy(false)}
  }
  async function approveThenPay(item:PayrollItem|null){
   if(!payroll.period||payroll.period.status!=="DRAFT"||busy)return;
@@ -140,8 +152,8 @@ export default function PayrollPage(){
    await api("/api/payroll/periods/"+payroll.period.id+"/approve",{method:"POST"});
    const r=await api<{data:PayrollData}>("/api/payroll?month="+encodeURIComponent(month));setPayroll(r.data);
    setNotice("تم اعتماد مسير الرواتب. أكمل الصرف.");
-   if(item){setNotice("تم تجهيز الراتب: اعتماد مسير الشهر لكل الموظفين. زر «صرف الراتب» ظهر الآن في صف كل موظف.")}
-   else if(classifyItems(r.data.items).toPay.length>0)openBulk();
+   if(item){setNotice("تم اعتماد مسير الشهر لكل الموظفين.")}
+   else if(classifyItems(r.data.items,r.data.period?.status).toPay.length>0)openBulk();
   }catch(e){setError(e instanceof Error?e.message:"تعذر اعتماد مسير الرواتب.");await load()}
   finally{setBusy(false)}
  }
@@ -257,7 +269,7 @@ return <div className="app-shell"><Sidebar active="/payroll"/><main className="m
    </>}
   </section>}
   <section className="card"><div className="card-header"><div><h2 className="card-title">مسير الرواتب الشهري</h2><div className="form-hint">يتم تثبيت الراتب في المسير عند إنشائه، وأي تغيير لاحق لا يغير المسيرات السابقة. الخصم هنا يدوي ولا ينشئ مصروفًا تلقائيًا؛ سجّل التلفيات أو الإهلاك يدويًا في المالية بشكل منفصل، ولا تخصم القيمة من العهدة النقدية إلا لو دُفعت منها فعلًا.</div></div></div>
-   <div className="toolbar"><label>الشهر<input type="month" value={month} onChange={e=>setMonth(e.target.value)}/></label><div className="form-actions">{has("payroll.generate")&&<button className="secondary-btn" onClick={generate} disabled={busy}>تجهيز المسير من الرواتب السارية</button>}{payroll.period&&payroll.period.status==="DRAFT"&&has("payroll.approve")&&<button className="primary-button" onClick={approve} disabled={busy}>اعتماد المسير</button>}{payroll.period&&payroll.period.status==="DRAFT"&&has("payroll.approve")&&has("payroll.pay")&&payroll.items.length>0&&<button className="primary-button" onClick={()=>void approveThenPay(null)} disabled={busy||bulkRunning}>اعتماد وصرف للكل</button>}{payroll.period&&(payroll.period.status==="APPROVED"||payroll.period.status==="CLOSED")&&has("payroll.pay")&&classifyItems(payroll.items).toPay.length>0&&<button className="primary-button" onClick={openBulk} disabled={busy||bulkRunning}>صرف للكل</button>}</div></div>
+   <div className="toolbar"><label>الشهر<input type="month" value={month} onChange={e=>setMonth(e.target.value)}/></label><div className="form-actions">{has("payroll.generate")&&<button className="secondary-btn" onClick={generate} disabled={busy}>تجهيز المسير من الرواتب السارية</button>}{payroll.period&&payroll.period.status==="DRAFT"&&has("payroll.approve")&&<button className="primary-button" onClick={approve} disabled={busy}>اعتماد المسير</button>}{payroll.period&&payroll.period.status==="DRAFT"&&has("payroll.approve")&&has("payroll.pay")&&payroll.items.length>0&&<button className="primary-button" onClick={()=>void approveThenPay(null)} disabled={busy||bulkRunning}>اعتماد وصرف للكل</button>}{payroll.period&&has("payroll.pay")&&classifyItems(payroll.items,payroll.period.status).toPay.length>0&&<button className="primary-button" onClick={openBulk} disabled={busy||bulkRunning}>صرف للكل</button>}</div></div>
    {payroll.period&&<div className="form-hint" style={{margin:"10px 0"}}>حالة الفترة: <strong>{periodStatus[payroll.period.status]||payroll.period.status}</strong></div>}
    <div className="stats"><article className="card stat"><div className="stat-label">عدد الموظفين</div><div className="stat-value">{payroll.totals.employees}</div></article><article className="card stat"><div className="stat-label">صافي الرواتب</div><div className="stat-value">{money(payroll.totals.net)} ج.م</div></article><article className="card stat accent"><div className="stat-label">تم صرفه</div><div className="stat-value">{money(payroll.totals.paid)} ج.م</div></article><article className="card stat warning"><div className="stat-label">المتبقي للصرف</div><div className="stat-value">{money(payroll.totals.remaining)} ج.م</div></article></div>
     <div className="stats">
@@ -278,8 +290,8 @@ return <div className="app-shell"><Sidebar active="/payroll"/><main className="m
         <td><span className={"status " + (i.status === "PAID" ? "success" : i.status === "PARTIAL" ? "warning" : "muted")}>{i.status==="PAID"&&Number(i.net_amount)<=0.0001?"تمت التسوية دون صرف نقدي":itemStatus[i.status] || i.status}</span></td>
         <td><div className="row-actions">
           {has("attendance.view") && <button className="secondary-btn" onClick={() => void openAttendance(i)}>سجل الحضور والانصراف</button>}
-          {payroll.period?.status === "DRAFT" && has("payroll.approve") && has("payroll.pay") && <button className="primary-button" disabled={busy} onClick={() => void approveThenPay(i)}>تجهيز الراتب</button>}
-          {(payroll.period?.status === "APPROVED" || payroll.period?.status === "CLOSED") && has("payroll.pay") && Number(i.remaining_amount) > 0 && <button className="primary-button" onClick={() => {setPayTarget(i);setPayAmount(String(i.remaining_amount));setPayDate(today());setPayMethod("CASH");setFromCustody(true);setSettlementSource("CURRENT_CUSTODY");setCustodyEmployeeId("");setPayReference("");setPayNotes("");setPaymentIdempotencyKey(crypto.randomUUID());void refreshCustodyHolders(today());}}>صرف الراتب</button>}
+          {payroll.period?.status === "DRAFT" && !itemIsApproved(i, payroll.period?.status) && has("payroll.approve") && has("payroll.pay") && <button className="primary-button" disabled={busy} onClick={() => void approveOne(i)}>تجهيز الراتب</button>}
+          {itemIsApproved(i, payroll.period?.status) && has("payroll.pay") && Number(i.remaining_amount) > 0 && <button className="primary-button" onClick={() => {setPayTarget(i);setPayAmount(String(i.remaining_amount));setPayDate(today());setPayMethod("CASH");setFromCustody(true);setSettlementSource("CURRENT_CUSTODY");setCustodyEmployeeId("");setPayReference("");setPayNotes("");setPaymentIdempotencyKey(crypto.randomUUID());void refreshCustodyHolders(today());}}>صرف الراتب</button>}
           {has("payroll.view") && <button className="secondary-btn" onClick={() => window.open("/payroll/slip?month="+encodeURIComponent(month)+"&item="+encodeURIComponent(i.id), "_blank", "noopener,noreferrer")}>مفردات المرتب</button>}
           {has("payroll.view") && Number(i.paid_amount) > 0 && <button className="secondary-btn" onClick={() => void showPaymentHistory(i)}>سجل الصرف</button>}
         </div></td>

@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { runBulkPay, classifyItems, payloadKey } from "./bulk-payroll-pay.mjs";
 
-const mk = (id, net, paid) => ({ id, employee_name: "emp-" + id, net_amount: net, remaining_amount: Math.max(0, net - paid) });
+const mk = (id, net, paid) => ({ id, employee_name: "emp-" + id, net_amount: net, approval_status: "APPROVED", remaining_amount: Math.max(0, net - paid) });
 const opts = { paymentDate: "2026-12-02", paymentMethod: "CASH", settlementSource: "CURRENT_CUSTODY", custodyEmployeeId: "c1", reference: "", notes: "" };
 
 // In-memory fake server: enforces idempotency like the real endpoint.
@@ -103,4 +103,17 @@ test("previous-custody and bank do not send custody employee", async () => {
   }
   assert.equal(bodies[0].fromCustody, false); assert.equal(bodies[0].custodyEmployeeId, null); assert.equal(bodies[0].settlementSource, "PREVIOUS_CUSTODY");
   assert.equal(bodies[1].fromCustody, false); assert.equal(bodies[1].settlementSource, "CURRENT_CUSTODY");
+});
+
+test("classifyItems skips items that are not approved yet", () => {
+  const draft = { ...mk("x", 800, 0), approval_status: "DRAFT" };
+  const { toPay, skipped } = classifyItems([mk("a", 1000, 0), draft]);
+  assert.deepEqual(toPay.map((r) => r.id), ["a"]);
+  assert.equal(skipped.find((r) => r.id === "x").reason, "لم يُجهّز راتبه بعد");
+});
+
+test("classifyItems falls back to period status when approval_status is absent", () => {
+  const legacy = { id: "l", employee_name: "l", net_amount: 100, remaining_amount: 100 };
+  assert.equal(classifyItems([legacy], "DRAFT").toPay.length, 0);
+  assert.equal(classifyItems([legacy], "APPROVED").toPay.length, 1);
 });

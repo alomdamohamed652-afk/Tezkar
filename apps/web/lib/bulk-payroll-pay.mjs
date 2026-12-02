@@ -12,10 +12,16 @@ export async function payloadKey(parts) {
   return `${h.slice(0, 8)}-${h.slice(8, 12)}-4${h.slice(13, 16)}-a${h.slice(17, 20)}-${h.slice(20, 32)}`;
 }
 
-export function classifyItems(items) {
+export function classifyItems(items, periodStatus) {
   const toPay = [];
   const skipped = [];
   for (const it of items) {
+    const ps = periodStatus ?? it.period_status;
+    const approved = it.approval_status ? it.approval_status === "APPROVED" : ps === "APPROVED" || ps === "CLOSED";
+    if (!approved) {
+      skipped.push({ id: it.id, name: it.employee_name, reason: "لم يُجهّز راتبه بعد" });
+      continue;
+    }
     const remaining = Math.round(Number(it.remaining_amount) * 100) / 100;
     if (!(remaining > EPS)) {
       const net = Number(it.net_amount);
