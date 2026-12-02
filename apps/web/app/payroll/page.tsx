@@ -142,6 +142,17 @@ export default function PayrollPage(){
  }
  function showFail(e:unknown,fallback:string){setError(e instanceof Error?e.message:fallback);setNotice("");if(typeof window!=="undefined")window.scrollTo({top:0,behavior:"smooth"})}
  function noAttList(rows:PayrollItem[]){return rows.map(r=>"• "+r.employee_name+": "+money(Number(r.net_amount))+" ج.م").join("\n")}
+ async function reopenOne(item:PayrollItem){
+  if(busy)return;
+  if(!await confirmAction("سيتم إعادة فتح راتب "+item.employee_name+" (لم يُصرف منه شيء): يُلغى اعتماده وقيد مصروفه ومستحقاته ويعود مسودة بالأساسي والبنود اليدوية فقط (بدون خصم أو إضافة من الحضور). بعدها يمكنك تجهيزه من جديد. يُحفظ سجل كامل بما كان قبل الإلغاء. هل تريد المتابعة؟",{confirmLabel:"إعادة فتح الراتب"}))return;
+  setBusy(true);setError("");setNotice("");
+  try{
+   await api("/api/payroll/items/"+item.id+"/reopen",{method:"POST",body:JSON.stringify({reason:"إعادة فتح لإعادة الاعتماد"})});
+   await load();
+   setNotice("تمت إعادة فتح راتب "+item.employee_name+". جهّزه من جديد (مثلًا بدون حضور).");
+  }catch(e){showFail(e,"تعذر إعادة فتح الراتب.");await load(true)}
+  finally{setBusy(false)}
+ }
  async function approveOneNoAttendance(item:PayrollItem){
   if(busy)return;
   if(!await confirmAction("سيتم تجهيز راتب "+item.employee_name+" بدون احتساب الحضور.\nلن يُخصم أي غياب أو تأخير ولن يُحسب أي وقت إضافي، وسيُعتمد الراتب على الأساسي والبنود اليدوية فقط.\nالصافي المتوقع:\n"+noAttList([item])+"\nبعد الاعتماد لا يمكن تغيير الراتب. هل تريد المتابعة؟",{confirmLabel:"اعتماد بدون حضور"}))return;
@@ -325,7 +336,8 @@ return <div className="app-shell"><Sidebar active="/payroll"/><main className="m
         <td><div className="row-actions">
           {payroll.period?.status === "DRAFT" && !itemIsApproved(i, payroll.period?.status) && has("payroll.approve") && has("payroll.pay") && <button className="primary-button" disabled={busy} onClick={() => void approveOne(i)}>تجهيز الراتب</button>}
           {itemIsApproved(i, payroll.period?.status) && has("payroll.pay") && Number(i.remaining_amount) > 0 && <button className="primary-button" onClick={() => {setPayTarget(i);setPayAmount(String(i.remaining_amount));setPayDate(today());setPayMethod("CASH");setFromCustody(true);setSettlementSource("CURRENT_CUSTODY");setCustodyEmployeeId("");setPayReference("");setPayNotes("");setPaymentIdempotencyKey(crypto.randomUUID());void refreshCustodyHolders(today());}}>صرف الراتب</button>}
-          {(has("attendance.view")||has("payroll.view")||(payroll.period?.status==="DRAFT"&&!itemIsApproved(i,payroll.period?.status)&&has("payroll.approve"))) && <MoreMenu label="⋯" align="end">
+          {(has("attendance.view")||has("payroll.view")||(payroll.period?.status==="DRAFT"&&has("payroll.approve"))) && <MoreMenu label="⋯" align="end">
+          {payroll.period?.status === "DRAFT" && i.approval_status==="APPROVED" && Number(i.paid_amount) <= 0 && i.status==="UNPAID" && Number(i.advance_repayment_amount??0) <= 0 && has("payroll.approve") && <button type="button" className="secondary-btn" disabled={busy} onClick={() => void reopenOne(i)}>إعادة فتح الراتب</button>}
           {payroll.period?.status === "DRAFT" && !itemIsApproved(i, payroll.period?.status) && has("payroll.approve") && has("payroll.pay") && <button type="button" className="secondary-btn" disabled={busy} onClick={() => void approveOneNoAttendance(i)}>تجهيز الراتب بدون حضور</button>}
           {has("attendance.view") && <button type="button" className="secondary-btn" onClick={() => void openAttendance(i)}>سجل الحضور والانصراف</button>}
           {has("payroll.view") && <button className="secondary-btn" onClick={() => window.open("/payroll/slip?month="+encodeURIComponent(month)+"&item="+encodeURIComponent(i.id), "_blank", "noopener,noreferrer")}>مفردات المرتب</button>}
