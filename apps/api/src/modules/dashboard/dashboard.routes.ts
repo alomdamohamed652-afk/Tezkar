@@ -8,7 +8,33 @@ export async function dashboardRoutes(app:FastifyInstance){
  // Filter option lists for the dashboard product-analytics section (read-only).
  app.get("/api/dashboard/filter-options",{preHandler:[authenticateRequest,requirePermission("dashboard.view")]},async()=>{
   const [products,orders,employees,stages]=await Promise.all([
-   pool.query("SELECT id,name FROM products WHERE is_active=TRUE ORDER BY name LIMIT 200"),
+   // Final products only: what the factory actually delivers. A product qualifies when it is
+   // a line item on an order, or the final output of an order stage (explicitly flagged, or
+   // the last stage of the order when no stage carries the flag). Intermediate stage outputs
+   // and raw materials stay out of the product-analytics pickers.
+   pool.query(
+    `SELECT p.id,p.name
+       FROM products p
+      WHERE p.is_active=TRUE
+        AND (
+          EXISTS (SELECT 1 FROM production_order_lines pol WHERE pol.product_id=p.id)
+          OR EXISTS (
+            SELECT 1
+              FROM order_stages os
+             WHERE os.output_product_id=p.id
+               AND os.status <> 'CANCELLED'
+               AND (
+                 os.is_final_product=TRUE
+                 OR (
+                   NOT EXISTS (SELECT 1 FROM order_stages f WHERE f.order_id=os.order_id AND f.is_final_product=TRUE AND f.status <> 'CANCELLED')
+                   AND os.sequence_no=(SELECT MAX(os2.sequence_no) FROM order_stages os2 WHERE os2.order_id=os.order_id AND os2.status <> 'CANCELLED')
+                 )
+               )
+          )
+        )
+      ORDER BY p.name
+      LIMIT 200`
+   ),
    pool.query("SELECT id,code,order_name FROM production_orders WHERE status NOT IN ('CANCELLED') ORDER BY id DESC LIMIT 200"),
    pool.query("SELECT id,full_name FROM employees WHERE is_active=TRUE ORDER BY full_name LIMIT 200"),
    pool.query("SELECT id,name FROM stages WHERE is_active=TRUE ORDER BY name LIMIT 200")
