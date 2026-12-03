@@ -1,4 +1,4 @@
-# Tezkar — Factory Management Platform
+# Tezkar: Factory Management Platform
 
 Tezkar is a factory management system for a production business: orders and production stages, warehouse stock and transfers, worker wages and payroll, custody and cash, employee attendance, deliveries, and the reports and audits that tie them together. It is a single web application backed by one HTTP API and one PostgreSQL database, and everything runs from this repository.
 
@@ -137,8 +137,8 @@ For later releases the order is always the same: migrations first, then the API,
 
 ## Documentation
 
-- `docs/DEPLOYMENT.md` — hosting details, release checks, backup and restore procedure
-- `docs/FOUNDATION.md` — platform foundations and conventions
-- `docs/CLIENT_RESOURCE_ARCHITECTURE.md` — client resource model
-- `docs/system-audit.md`, `docs/system-integration-blueprint.md` — system audit and integration map
-- `docs/FRONTEND-ALL-PAGES-AUDIT.md`, `docs/FRONTEND-DESIGN-TOOLKIT.md` — frontend inventory and design rules
+- `docs/DEPLOYMENT.md`: hosting details, release checks, backup and restore procedure
+- `docs/FOUNDATION.md`: platform foundations and conventions
+- `docs/CLIENT_RESOURCE_ARCHITECTURE.md`: client resource model
+- `docs/system-audit.md`, `docs/system-integration-blueprint.md`: system audit and integration map
+- `docs/FRONTEND-ALL-PAGES-AUDIT.md`, `docs/FRONTEND-DESIGN-TOOLKIT.md`: frontend inventory and design rules
