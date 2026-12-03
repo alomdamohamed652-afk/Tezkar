@@ -69,8 +69,7 @@ INSERT INTO permissions(code,module,entity,action,scope) VALUES
  ('finance.period_close.create','finance','period_close','create','all')
 ON CONFLICT(code) DO NOTHING;
 
--- Grant period settlement to roles that already have finance responsibilities,
--- rather than relying on role display names or hard-coded role codes.
+-- Grant settlement access to roles that already have accounting permissions.
 INSERT INTO role_permissions(role_id,permission_id)
 SELECT DISTINCT existing_rp.role_id,new_permission.id
 FROM role_permissions existing_rp

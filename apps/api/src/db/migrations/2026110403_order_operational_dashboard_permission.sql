@@ -9,6 +9,10 @@ WHERE r.code IN ('manager','production_manager','supervisor','finance','accounta
   AND p.code='orders.dashboard'
 ON CONFLICT DO NOTHING;
 
+DELETE FROM role_permissions
+WHERE role_id IN (SELECT id FROM roles WHERE code='shift_leader')
+  AND permission_id=(SELECT id FROM permissions WHERE code='orders.dashboard');
+
 INSERT INTO schema_migrations(version)
 VALUES ('2026110403_order_operational_dashboard_permission')
 ON CONFLICT(version) DO NOTHING;

@@ -8,12 +8,12 @@ import {api} from "../../lib/api";
 
 type Summary={total_earned:string;total_paid:string;remaining:string};
 type Entry={id:string;code:string;employee_name?:string;employee_code?:string;entry_type:"PRODUCTION_APPROVAL"|"WORKER_PAYMENT"|"ADJUSTMENT";credit_amount:string;debit_amount:string;production_code?:string|null;payment_code?:string|null;created_at:string;notes?:string|null};
-type Employee={id:string;code:string;name:string};
+type Employee={id:string;code:string;name?:string;full_name?:string};
 type Shift={id:string;code:string;name:string};
 type Adjustment={id:string;code:string;adjustment_date:string;adjustment_type:"BONUS"|"DEDUCTION";amount:number;reason:string;employee_name:string;employee_code:string;shift_name:string|null};
 
 export default function EarningsPage(){
- const {has}=usePermissions();
+ const {has,session}=usePermissions();
  const [summary,setSummary]=useState<Summary|null>(null),[entries,setEntries]=useState<Entry[]>([]),[adjustments,setAdjustments]=useState<Adjustment[]>([]);
  const [employees,setEmployees]=useState<Employee[]>([]),[shifts,setShifts]=useState<Shift[]>([]);
  const [employeeId,setEmployeeId]=useState(""),[shiftId,setShiftId]=useState(""),[type,setType]=useState<"BONUS"|"DEDUCTION">("BONUS"),[amount,setAmount]=useState(""),[reason,setReason]=useState(""),[date,setDate]=useState(new Date().toISOString().slice(0,10));
@@ -22,23 +22,23 @@ export default function EarningsPage(){
  async function load(){
   setError("");
   try{
-   const me=await api<{data:{roleCodes:string[]}}>("/api/auth/me");
-   const worker=me.data.roleCodes.includes("worker");setIsWorker(worker);
+   const worker=session?.roleCodes?.some(code=>code.toLowerCase()==="worker")??false;setIsWorker(worker);
    if(worker){
     const [s,l]=await Promise.all([api<{data:Summary}>("/api/earnings/my-summary"),api<{data:Entry[]}>("/api/earnings/my-ledger")]);
     setSummary(s.data);setEntries(l.data);
    }else{
-    const [l,a,e,s]=await Promise.all([
+    const canCreateAdjustment=has("production.adjustments.create");
+    const [l,a,employeeResult,shiftResult]=await Promise.all([
       api<{data:Entry[]}>("/api/earnings"),
-      api<{data:Adjustment[]}>("/api/production/adjustments"),
-      api<{data:Employee[]}>("/api/employees"),
-      api<{data:Shift[]}>("/api/shifts")
+      has("production.adjustments.view")||canCreateAdjustment?api<{data:Adjustment[]}>("/api/production/adjustments"):Promise.resolve({data:[] as Adjustment[]}),
+      canCreateAdjustment?api<{data:Employee[]}>("/api/employees"):Promise.resolve({data:[] as Employee[]}),
+      canCreateAdjustment?api<{data:Shift[]}>("/api/shifts"):Promise.resolve({data:[] as Shift[]})
     ]);
-    setEntries(l.data);setAdjustments(a.data);setEmployees(e.data);setShifts(s.data);
+    setEntries(l.data);setAdjustments(a.data);setEmployees(employeeResult.data);setShifts(shiftResult.data);
    }
   }catch(e){setError(e instanceof Error?e.message:"حدث خطأ أثناء تحميل سجل المستحقات");}
  }
- useEffect(()=>{void load()},[]);
+ useEffect(()=>{if(session)void load()},[session,has]);
 
  async function addAdjustment(e:FormEvent){
   e.preventDefault();setError("");setMessage("");
@@ -52,13 +52,13 @@ export default function EarningsPage(){
  const totals=useMemo(()=>adjustments.reduce((a,x)=>({bonus:a.bonus+(x.adjustment_type==="BONUS"?Number(x.amount):0),deduction:a.deduction+(x.adjustment_type==="DEDUCTION"?Number(x.amount):0)}),{bonus:0,deduction:0}),[adjustments]);
 
  return <div className="app-shell"><Sidebar active="/earnings"/><main className="main">
-  <header className="topbar"><div><h1 className="page-title">مستحقات العاملين</h1><p className="page-subtitle">{isWorker?"عرض مستحقاتك وحركات القبض الخاصة بك":"الإنتاج، البونص، الخصومات والقبض في دفتر واحد."}</p></div>{!isWorker&&has("worker_payments.pay")&&<a className="secondary-btn" href="/earnings/direct-pay">صرف مباشر بدون طلب قبض</a>}</header>
+  <header className="topbar"><div><h1 className="page-title">مستحقات العاملين</h1><p className="page-subtitle">{isWorker?"عرض مستحقاتك وحركات القبض الخاصة بك":"الإنتاج، البونص، الخصومات والقبض في دفتر واحد."}</p></div></header>
   <section className="content">
    {error&&<div className="alert error">{error}</div>}{message&&<div className="success-box">{message}</div>}
    {!isWorker&&<section className="card">
     <div className="card-header"><div><h2 className="card-title">بونص / خصم إنتاج</h2><div className="form-hint">كل حركة لازم يكون لها موظف، وردية اختيارية، مبلغ وبيان واضح، وتدخل مباشرة في دفتر مستحقات الموظف.</div></div></div>
     {has("production.adjustments.create")&&<form className="form-grid" onSubmit={addAdjustment}>
-      <label>الموظف<SearchableSelect value={employeeId} onChange={setEmployeeId} options={employees.map(x=>({value:x.id,label:x.name,meta:x.code}))} placeholder="اختر الموظف" searchPlaceholder="ابحث باسم الموظف"/></label>
+      <label>الموظف<SearchableSelect value={employeeId} onChange={setEmployeeId} options={employees.map(x=>({value:x.id,label:x.full_name||x.name||x.code,meta:x.code}))} placeholder="اختر الموظف" searchPlaceholder="ابحث باسم الموظف"/></label>
       <label>الوردية<SearchableSelect value={shiftId} onChange={setShiftId} options={shifts.map(x=>({value:x.id,label:x.name,meta:x.code}))} placeholder="اختياري" searchPlaceholder="ابحث عن الوردية"/></label>
       <label>نوع الحركة<select value={type} onChange={e=>setType(e.target.value as "BONUS"|"DEDUCTION")}><option value="BONUS">بونص</option><option value="DEDUCTION">خصم</option></select></label>
       <label>المبلغ<input type="number" min="0.01" step="0.01" value={amount} onChange={e=>setAmount(e.target.value)} required/></label>
