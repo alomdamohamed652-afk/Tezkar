@@ -1,9 +1,11 @@
 "use client";
 
+import {PeriodCloseReport} from "../../components/period-close-report";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../../lib/api";
 import { Sidebar, usePermissions } from "../../components/sidebar";
 import {formatMoney} from "../../lib/format";
+import { confirmAction } from "../../components/confirm-dialog";
 
 type Order = { id: string; code: string; order_name: string; status?: string };
 type Profit = {
@@ -89,6 +91,16 @@ export default function AccountingPage() {
   const [dashboardTo,setDashboardTo]=useState(localDateInput(new Date()));
   const [selectedPeriodId,setSelectedPeriodId]=useState("");
   const [periodDetail,setPeriodDetail]=useState<PeriodDetail|null>(null);
+  type CloseCheckRow={key:string;label:string;ok:boolean;blocking:boolean;detail:string};
+  const [closeCheck,setCloseCheck]=useState<{primaryWarehouse:{id:string;name:string}|null;checks:CloseCheckRow[];blocked:boolean}|null>(null);
+  const [closeCheckLoading,setCloseCheckLoading]=useState(false);
+  async function loadCloseCheck(id:string){
+    setCloseCheckLoading(true);
+    try{setCloseCheck((await api<{data:{primaryWarehouse:{id:string;name:string}|null;checks:CloseCheckRow[];blocked:boolean}}>("/api/accounting/periods/"+id+"/close-check")).data)}
+    catch(e){setCloseCheck(null);setError(e instanceof Error?e.message:"تعذر تحميل فحوصات الإقفال")}
+    finally{setCloseCheckLoading(false)}
+  }
+  useEffect(()=>{if(tab==="periods"&&selectedPeriodId&&has("finance.period_close.view"))void loadCloseCheck(selectedPeriodId);else setCloseCheck(null)},[tab,selectedPeriodId,periodDetail?.period.status]);
   const [periodForm,setPeriodForm]=useState({name:"",periodStart:new Date(new Date().getFullYear(),new Date().getMonth(),1).toISOString().slice(0,10),periodEnd:new Date().toISOString().slice(0,10),notes:""});
   const [periodSaving,setPeriodSaving]=useState(false);
   const [error,setError]=useState("");
@@ -157,7 +169,7 @@ export default function AccountingPage() {
     const reason=window.prompt("اكتب سبب عكس حركة فرق التسوية:");
     if(reason===null)return;
     if(reason.trim().length<2){setError("سبب العكس مطلوب ويجب ألا يقل عن حرفين.");return;}
-    if(!window.confirm("سيتم عكس الحركة بالكامل من خلال دفتر العكسيات المالي، وسيُوقف الفرق للمراجعة حتى إعادة اعتماده. هل تريد المتابعة؟"))return;
+    if(!await confirmAction("سيتم عكس الحركة بالكامل من خلال دفتر العكسيات المالي، وسيُوقف الفرق للمراجعة حتى إعادة اعتماده. هل تريد المتابعة؟"))return;
     setError("");setMessage("");
     try{
       await api("/api/accounting/reversals",{method:"POST",body:JSON.stringify({
@@ -175,7 +187,7 @@ export default function AccountingPage() {
     const reason=window.prompt("اكتب سبب إعادة اعتماد فرق التسوية بعد المراجعة المحاسبية:");
     if(reason===null)return;
     if(reason.trim().length<2){setError("سبب إعادة الاعتماد مطلوب ويجب ألا يقل عن حرفين.");return;}
-    if(!window.confirm("سيعود الرصيد المتبقي إلى دورة معالجة فروق التسوية، وقد يُوزع على إنتاج لاحق أو يُرحّل عند استيفاء الشروط. هل تريد المتابعة؟"))return;
+    if(!await confirmAction("سيعود الرصيد المتبقي إلى دورة معالجة فروق التسوية، وقد يُوزع على إنتاج لاحق أو يُرحّل عند استيفاء الشروط. هل تريد المتابعة؟"))return;
     setError("");setMessage("");
     try{
       await api("/api/accounting/worker-settlement-differences/"+id+"/release",{method:"POST",body:JSON.stringify({
@@ -188,7 +200,7 @@ export default function AccountingPage() {
   }
   async function processWorkerDifferences(){
     if(!has("finance.worker_settlement_differences.manage"))return;
-    if(!window.confirm("سيتم ترحيل الفروق التي استوفت شروط الإقفال أو مدة الثلاثين يومًا فقط. هل تريد المتابعة؟"))return;
+    if(!await confirmAction("سيتم ترحيل الفروق التي استوفت شروط الإقفال أو مدة الثلاثين يومًا فقط. هل تريد المتابعة؟"))return;
     setWorkerDifferencesProcessing(true);setError("");setMessage("");
     try{
       const result=await api<{data:{transferred:number}}>("/api/accounting/worker-settlement-differences/process",{method:"POST"});
@@ -266,6 +278,13 @@ export default function AccountingPage() {
     try{await api("/api/accounting/periods/"+selectedPeriodId+"/auto-allocate",{method:"POST",body:"{}"});await loadPeriodDetail(selectedPeriodId);await loadPeriods();setMessage("تم توزيع المصروفات الإدارية حسب تكلفة الطلبيات، ويمكنك تعديل التوزيع قبل الإقفال");}
     catch(e){setError(e instanceof Error?e.message:"تعذر توزيع المصروفات الإدارية")}finally{setPeriodSaving(false)}
   }
+  async function endToday(){
+    if(!selectedPeriodId)return;
+    if(!await confirmAction("تحديد نهاية الفترة بتاريخ اليوم؟ سيُمسح التوزيع الحالي للمصروفات الإدارية وتحتاج إعادة التوزيع."))return;
+    setPeriodSaving(true);setError("");setMessage("");
+    try{await api("/api/accounting/periods/"+selectedPeriodId+"/end-today",{method:"POST",body:"{}"});await loadPeriodDetail(selectedPeriodId);await loadPeriods();setMessage("أصبحت نهاية الفترة اليوم. أعد توزيع المصروفات الإدارية.");}
+    catch(e){setError(e instanceof Error?e.message:"تعذر تحديد نهاية الفترة")}finally{setPeriodSaving(false)}
+  }
   async function saveAllocations(){
     if(!selectedPeriodId||!periodDetail)return;setPeriodSaving(true);setError("");setMessage("");
     try{
@@ -278,7 +297,7 @@ export default function AccountingPage() {
     const status=periodDetail.period.status;
     const action=status==="OPEN"?"submit-review":status==="UNDER_REVIEW"?"approve-review":"close";
     const confirmText=action==="submit-review"?"إرسال الفترة للمراجعة المحاسبية؟":action==="approve-review"?"اعتماد المراجعة المحاسبية وتجهيز الفترة لاعتماد المدير؟":"تأكيد الإقفال النهائي؟";
-    if(!window.confirm(confirmText))return;
+    if(!await confirmAction(confirmText))return;
     setPeriodSaving(true);setError("");setMessage("");
     try{await api("/api/accounting/periods/"+selectedPeriodId+"/"+action,{method:"POST",body:"{}"});await loadPeriodDetail(selectedPeriodId);await loadPeriods();setMessage(action==="submit-review"?"تم إرسال الفترة للمراجعة":action==="approve-review"?"تم اعتماد المراجعة المحاسبية، وتنتظر اعتماد المدير":"تم إقفال الفترة المالية بنجاح")}
     catch(e){setError(e instanceof Error?e.message:"تعذر تنفيذ خطوة التصفية")}finally{setPeriodSaving(false)}
@@ -382,7 +401,7 @@ export default function AccountingPage() {
     for(const tx of cashTransactions){const key=tx.employee_id||tx.employee_name;if(!latest.has(key))latest.set(key,Number(tx.balance||0));}
     return {incoming,outgoing,available:[...latest.values()].reduce((sum,balance)=>sum+balance,0)};
   },[cashTransactions]);
-  const _latestCashBalances=useMemo(()=>{
+  const latestCashBalances=useMemo(()=>{
     const latest=new Map<string,number>();
     for(const tx of cashTransactions){
       const key=tx.employee_id||tx.employee_name;
@@ -631,6 +650,17 @@ export default function AccountingPage() {
        {periodDetail&&<>
         <div className="detail-grid finance-detail"><div><b>الفترة</b><span>{periodDetail.period.name}</span></div><div><b>المصروفات الإدارية</b><span>{n(periodDetail.expenses.reduce((s,x)=>s+Number(x.amount),0))}</span></div><div><b>الموزع</b><span>{n(periodDetail.allocations.reduce((s,x)=>s+Number(x.amount),0))}</span></div><div><b>الحالة</b><span>{periodDetail.period.status==="CLOSED"?"مقفلة":periodDetail.period.status==="READY_FOR_APPROVAL"?"بانتظار اعتماد المدير":periodDetail.period.status==="UNDER_REVIEW"?"قيد المراجعة المحاسبية":"مفتوحة"}</span></div></div>
         {(periodDetail.openingBalances?.length??0)>0&&<><h3 className="card-title">الأرصدة الافتتاحية المُرحّلة</h3><div className="form-hint">أرصدة من الفترة السابقة، وليست حركات قبض أو صرف جديدة.</div><div className="table-wrap"><table><thead><tr><th>نوع الرصيد</th><th>المعرّف</th><th>تفاصيل الرصيد</th><th>الفترة المصدر</th></tr></thead><tbody>{(periodDetail.openingBalances??[]).map((x,i)=><tr key={x.balance_type+":"+x.entity_key+":"+i}><td>{x.balance_type}</td><td className="mono">{x.entity_key}</td><td><code>{JSON.stringify(x.balance)}</code></td><td className="mono">{x.source_period_id}</td></tr>)}</tbody></table></div></>}
+        {periodDetail.period.status!=="CLOSED"&&<div className="card" style={{margin:"12px 0"}}>
+         <div className="card-header"><div><h3 className="card-title">فحوصات ما قبل الإقفال</h3><div className="form-hint">{closeCheck?.primaryWarehouse?"المخزن الأساسي: "+closeCheck.primaryWarehouse.name:"قراءة فقط، لا تغيّر أي بيانات."}</div></div><button type="button" className="secondary-button" disabled={closeCheckLoading} onClick={()=>void loadCloseCheck(selectedPeriodId)}>{closeCheckLoading?"جارٍ الفحص…":"إعادة الفحص"}</button></div>
+         {closeCheck&&<div style={{padding:"0 16px 14px",display:"grid",gap:8}}>
+          {closeCheck.blocked&&<div className="alert error" style={{fontWeight:700}}>الإقفال متوقف: يوجد فحص إلزامي لم يكتمل. أكمله قبل الاعتماد النهائي.</div>}
+          {!closeCheck.blocked&&<div className="alert info" style={{background:"#ecfdf3",color:"#067647",border:"1px solid #12b76a",fontWeight:700}}>الفحوصات الإلزامية مكتملة.</div>}
+          {closeCheck.checks.map(c=><div key={c.key} style={{display:"flex",gap:10,alignItems:"flex-start",padding:"8px 10px",borderRadius:10,border:"1px solid "+(c.ok?"#d1fadf":c.blocking?"#fecdca":"#fedf89"),background:c.ok?"#f6fef9":c.blocking?"#fffbfa":"#fffcf5"}}>
+           <span aria-hidden style={{fontWeight:800,color:c.ok?"#067647":c.blocking?"#b42318":"#b54708"}}>{c.ok?"✓":c.blocking?"✕":"!"}</span>
+           <div><strong>{c.label}</strong> <span className="form-hint">({c.blocking?"إلزامي":"تحذير"})</span><div className="form-hint">{c.detail}</div></div>
+          </div>)}
+         </div>}
+        </div>}
         <h3 className="card-title">المصروفات الإدارية داخل الفترة</h3>
         <div className="table-wrap"><table><thead><tr><th>التاريخ</th><th>الكود</th><th>التصنيف</th><th>البيان</th><th>القيمة</th></tr></thead><tbody>{periodDetail.expenses.map(x=><tr key={x.id}><td>{x.expense_date}</td><td className="mono">{x.code}</td><td>{x.category}</td><td>{x.description}</td><td className="money">{n(x.amount)}</td></tr>)}{!periodDetail.expenses.length&&<tr><td colSpan={5}>لا توجد مصروفات إدارية في الفترة المحددة.</td></tr>}</tbody></table></div>
         <div className="card-header"><div><h3 className="card-title">توزيع المصروفات على الطلبيات</h3><div className="form-hint">عدّل المبالغ يدويًا إذا لزم الأمر، مع الحفاظ على إجمالي كل مصروف مساويًا لقيمته الأصلية.</div></div></div>
@@ -638,6 +668,7 @@ export default function AccountingPage() {
         <div className="table-wrap"><table><thead><tr><th>المصروف</th><th>الطلبية المستفيدة</th><th>المبلغ الموزع</th><th>إجراء</th></tr></thead><tbody>{periodDetail.allocations.map((a,i)=><tr key={a.id}><td>{a.expense_code} — {a.expense_description}</td><td><select disabled={periodDetail.period.status==="CLOSED"} value={a.order_id} onChange={e=>{const order=periodDetail.orders.find(o=>o.id===e.target.value);setPeriodDetail(d=>d?({...d,allocations:d.allocations.map((x,j)=>j===i?({...x,order_id:e.target.value,order_code:order?.code||"",order_name:order?.order_name||""}):x)}):d)}}>{periodDetail.orders.map(o=><option key={o.id} value={o.id}>{orderLabel(o)}</option>)}</select></td><td><input type="number" min="0" step="0.01" disabled={periodDetail.period.status==="CLOSED"} value={a.amount} onChange={e=>setPeriodDetail(d=>d?({...d,allocations:d.allocations.map((x,j)=>j===i?({...x,amount:Number(e.target.value)}):x)}):d)}/></td><td><button type="button" className="secondary-button" disabled={periodDetail.period.status==="CLOSED"} onClick={()=>setPeriodDetail(d=>d?({...d,allocations:d.allocations.filter((_,j)=>j!==i)}):d)}>حذف</button></td></tr>)}{!periodDetail.allocations.length&&<tr><td colSpan={4}>لم يتم إنشاء صفوف توزيع بعد. أضف توزيعًا لكل مصروف أو استخدم التوزيع التلقائي.</td></tr>}</tbody></table></div>
         {periodDetail.period.status==="OPEN"&&has("finance.period_close.create")&&periodDetail.expenses.length>0&&<div className="form-actions" style={{flexWrap:"wrap"}}>{periodDetail.expenses.map(expense=><button key={expense.id} type="button" className="secondary-button" disabled={periodSaving||!periodDetail.orders.length} onClick={()=>setPeriodDetail(d=>{if(!d)return d;const order=d.orders[0];if(!order)return d;return {...d,allocations:[...d.allocations,{id:"draft-"+crypto.randomUUID(),expense_id:expense.id,order_id:order.id,amount:0,expense_code:expense.code,expense_description:expense.description,order_code:order.code,order_name:order.order_name}]}})}>إضافة توزيع: {expense.code}</button>)}</div>}
         {periodDetail.period.status==="OPEN"&&has("finance.period_close.create")&&<div className="form-actions">
+         <button className="secondary-button" disabled={periodSaving||periodDetail.period.status!=="OPEN"} onClick={endToday}>نهاية الفترة = اليوم</button>
          <button className="secondary-button" disabled={periodSaving||!periodDetail.expenses.length} onClick={autoAllocate}>توزيع تلقائي حسب التكلفة</button>
          <button className="secondary-button" disabled={periodSaving||!periodDetail.allocations.length} onClick={saveAllocations}>حفظ التوزيع المعدّل</button>
          {has("finance.period_close.review")&&<button className="primary-button" disabled={periodSaving||(periodDetail.expenses.length>0&&!periodDetail.allocations.length)} onClick={closePeriod}>إرسال للمراجعة المحاسبية</button>}
@@ -645,6 +676,7 @@ export default function AccountingPage() {
        </>}
       </div>
      </section>}
+     {periodDetail?.period.status==="CLOSED"&&selectedPeriodId&&has("finance.period_close.view")&&<PeriodCloseReport key={selectedPeriodId} periodId={selectedPeriodId}/>}
      {periodDetail?.period.status==="CLOSED"&&has("finance.period_close.reopen")&&<section className="card"><div className="form-actions"><button className="secondary-button" disabled={periodSaving} onClick={reopenPeriod}>إعادة فتح الفترة (صلاحية خاصة)</button><button className="secondary-button" onClick={async()=>{try{const r=await api<{data:{report:unknown;report_sha256:string;snapshot_no:number;integrityVerified:boolean}}>("/api/accounting/periods/"+selectedPeriodId+"/report");window.alert(JSON.stringify(r.data.report,null,2));setMessage("تقرير الإقفال رقم "+r.data.snapshot_no+" — "+(r.data.integrityVerified?"تم التحقق من سلامة البصمة":"تحذير: فشل التحقق من سلامة التقرير")+". SHA-256: "+r.data.report_sha256);setError("")}catch(e){setError(e instanceof Error?e.message:"تعذر تحميل تقرير الإقفال")}}}>عرض بيانات تقرير الإقفال</button></div></section>}
      {periodDetail&&(periodDetail.period.status==="UNDER_REVIEW"&&has("finance.period_close.review")||periodDetail.period.status==="READY_FOR_APPROVAL"&&has("finance.period_close.approve"))&&<section className="card"><div className="form-actions"><button className="primary-button" disabled={periodSaving} onClick={closePeriod}>{periodDetail.period.status==="UNDER_REVIEW"?"اعتماد المراجعة المحاسبية":"الإقفال النهائي"}</button>{has("finance.period_close.review")&&<button className="secondary-button" disabled={periodSaving} onClick={returnPeriodForCorrections}>إعادة للتعديل مع توثيق السبب</button>}</div></section>}
      {tab==="profitability"&&has("finance.profitability.view")&&<section className="card">

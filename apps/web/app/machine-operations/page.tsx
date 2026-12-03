@@ -4,6 +4,7 @@ import { FormEvent, useEffect, useState } from "react";
 import { api } from "../../lib/api";
 import { Sidebar, usePermissions } from "../../components/sidebar";
 import { formatQuantity } from "../../lib/format";
+import { confirmAction } from "../../components/confirm-dialog";
 
 type Machine = { id: string; code: string; name: string; machine_type?: string | null };
 type Item = { id: string; code: string; name: string; full_name?: string; is_active?: boolean };
@@ -43,45 +44,24 @@ export default function MachineOperationsPage() {
   const [notice, setNotice] = useState("");
   const [saving, setSaving] = useState("");
 
-  async function loadReferenceData() {
+  async function load() {
     try {
-      const [m,e,s,t] = await Promise.all([
+      const [m,e,s,t,live] = await Promise.all([
         api<{data:Machine[]}>("/api/machines"),
         api<{data:Item[]}>("/api/employees"),
         api<{data:Item[]}>("/api/shifts"),
-        api<{data:Target[]}>("/api/laser-machine-targets")
+        api<{data:Target[]}>("/api/laser-machine-targets"),
+        api<{data:MachineSession[]}>("/api/laser-machine-sessions")
       ]);
-      setMachines(m.data); setEmployees(e.data); setShifts(s.data); setTargets(t.data);
+      setMachines(m.data); setEmployees(e.data); setShifts(s.data); setTargets(t.data); setSessions(live.data);
     } catch (e) {
-      setError(e instanceof Error ? e.message : "تعذر تحميل بيانات تشغيل الماكينات");
+      setError(e instanceof Error ? e.message : "تعذر تحميل متابعة تشغيل الماكينات");
     }
-  }
-
-  async function loadSessions() {
-    try {
-      const live = await api<{data:MachineSession[]}>("/api/laser-machine-sessions");
-      setSessions(live.data);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : "تعذر تحديث حالة الماكينات");
-    }
-  }
-
-  async function loadTargets() {
-    try {
-      const t = await api<{data:Target[]}>("/api/laser-machine-targets");
-      setTargets(t.data);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : "تعذر تحديث مستهدفات الماكينات");
-    }
-  }
-
-  async function load() {
-    await Promise.all([loadReferenceData(), loadSessions()]);
   }
 
   useEffect(() => {
     void load();
-    const interval = setInterval(() => { void loadSessions(); }, 30000);
+    const interval = setInterval(() => { void load(); }, 30000);
     return () => clearInterval(interval);
   }, []);
 
@@ -118,18 +98,18 @@ export default function MachineOperationsPage() {
       }) });
       setNotice("تم بدء جلسة التشغيل اليدوية. الحالة تعكس آخر تسجيل في النظام وليست قراءة مباشرة من الماكينة.");
       setSessionNotes(""); setTargetId("");
-      await loadSessions();
+      await load();
     } catch (e) { setError(e instanceof Error ? e.message : "تعذر بدء جلسة التشغيل"); }
     finally { setSaving(""); }
   }
 
   async function stopSession(session: MachineSession) {
-    if (!session.session_id || !window.confirm("إنهاء جلسة تشغيل " + session.machine_name + "؟")) return;
+    if (!session.session_id || !await confirmAction("إنهاء جلسة تشغيل " + session.machine_name + "؟")) return;
     setSaving("stop:" + session.session_id); setError(""); setNotice("");
     try {
       await api("/api/laser-machine-sessions/" + session.session_id + "/stop", { method: "POST", body: JSON.stringify({}) });
       setNotice("تم إنهاء جلسة التشغيل وحفظ وقت النهاية.");
-      await loadSessions();
+      await load();
     } catch (e) { setError(e instanceof Error ? e.message : "تعذر إنهاء جلسة التشغيل"); }
     finally { setSaving(""); }
   }
@@ -142,7 +122,7 @@ export default function MachineOperationsPage() {
       await api("/api/laser-machine-downtime", { method: "POST", body: JSON.stringify({ machineId: downtimeTarget.machine_id, reason: downtimeReason.trim() }) });
       setNotice("تم تسجيل توقف الماكينة.");
       setDowntimeTarget(null); setDowntimeReason("");
-      await loadSessions();
+      await load();
     } catch (e) { setError(e instanceof Error ? e.message : "تعذر تسجيل التوقف"); }
     finally { setSaving(""); }
   }
@@ -153,7 +133,7 @@ export default function MachineOperationsPage() {
     try {
       await api("/api/laser-machine-downtime/" + session.downtime_id + "/end", { method: "PATCH" });
       setNotice("تم إنهاء التوقف واستئناف تسجيل حالة التشغيل.");
-      await loadSessions();
+      await load();
     } catch (e) { setError(e instanceof Error ? e.message : "تعذر إنهاء التوقف"); }
     finally { setSaving(""); }
   }
@@ -169,18 +149,18 @@ export default function MachineOperationsPage() {
       }) });
       setNotice("تم حفظ مستهدف الإنتاج. تغيير المستهدف لا يغيّر الفترات التاريخية.");
       setTargetQuantity(""); setTargetCycles(""); setTargetNotes("");
-      await loadTargets();
+      await load();
     } catch (e) { setError(e instanceof Error ? e.message : "تعذر حفظ مستهدف الإنتاج"); }
     finally { setSaving(""); }
   }
 
   async function deactivateTarget(target: Target) {
-    if (!window.confirm("إيقاف مستهدف " + target.machine_name + "؟ سيظل محفوظًا في السجل.")) return;
+    if (!await confirmAction("إيقاف مستهدف " + target.machine_name + "؟ سيظل محفوظًا في السجل.")) return;
     setSaving("target:" + target.id); setError(""); setNotice("");
     try {
       await api("/api/laser-machine-targets/" + target.id + "/deactivate", { method: "PATCH" });
       setNotice("تم إيقاف المستهدف مع الاحتفاظ بسجله.");
-      await loadTargets();
+      await load();
     } catch (e) { setError(e instanceof Error ? e.message : "تعذر إيقاف المستهدف"); }
     finally { setSaving(""); }
   }

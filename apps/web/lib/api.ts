@@ -1,17 +1,16 @@
 import { API_BASE } from "./api-base";
-import { createGetCacheKey, createMemoryGetCache, createPendingGetRegistry, createSessionStorageGetCache, getApiCacheTtl } from "./api-cache.mjs";
+import { createGetCacheKey, createMemoryGetCache, createPendingGetRegistry, getApiCacheTtl } from "./api-cache.mjs";
 
 export const API_URL = API_BASE;
 
 const getCache = createMemoryGetCache({ maxEntries: 100 });
-const deviceCache = createSessionStorageGetCache({ storage: (() => { try { return typeof window !== "undefined" ? window.sessionStorage : null; } catch { return null; } })() });
 const pendingGets = createPendingGetRegistry();
+const pendingMutations = createPendingGetRegistry();
 let cacheGeneration = 0;
 
 export function clearApiCache(): void {
   cacheGeneration += 1;
   getCache.clear();
-  deviceCache.clear();
   pendingGets.clear();
 }
 
@@ -75,17 +74,22 @@ export async function api<T>(
   const canCache = method === "GET";
   const cacheTtlMs = canCache ? getApiCacheTtl(path) : 0;
   const key = createGetCacheKey(path, options.headers, cacheGeneration);
+  // Double-submit lock: an identical write (same method, path and body) already in flight
+  // returns the same promise instead of sending a second request.
+  const mutationKey = canCache ? "" : method + " " + path + " " + (typeof options.body === "string" ? options.body : "");
 
   if (canCache) {
     if (cacheTtlMs > 0) {
-      const cached = getCache.get(key) ?? deviceCache.get(key);
-      if (cached !== undefined) { getCache.set(key, cached, cacheTtlMs); return cached as T; }
+      const cached = getCache.get(key);
+      if (cached !== undefined) return cached as T;
     }
     const pending = pendingGets.get(key);
     if (pending) return pending as Promise<T>;
   } else {
     // A write can affect any view; invalidate before issuing it.
     clearApiCache();
+    const pending = pendingMutations.get(mutationKey);
+    if (pending) return pending as Promise<T>;
   }
 
   const requestGeneration = cacheGeneration;
@@ -111,6 +115,12 @@ export async function api<T>(
         try { sessionChannel?.postMessage({ type: "session-expired" }); } catch {
           // Cross-tab expiry notification is best-effort.
         }
+      }
+      if (response.status === 503 && body?.error?.code === "MAINTENANCE" && typeof window !== "undefined" && window.location.pathname !== "/maintenance") {
+        window.location.assign("/maintenance");
+      }
+      if (response.status === 423 && body?.error?.code === "ADMIN_GATE_LOCKED" && typeof window !== "undefined") {
+        window.dispatchEvent(new Event("tezkar:admin-gate-locked"));
       }
       const message = body?.error?.message ?? "حدث خطأ أثناء الاتصال بالنظام";
       throw new ApiError(body?.error?.code ?? "HTTP_ERROR", message, response.status);
@@ -155,15 +165,16 @@ export async function api<T>(
 
     if (canCache && cacheTtlMs > 0 && requestGeneration === cacheGeneration) {
       getCache.set(key, body, cacheTtlMs);
-      deviceCache.set(key, body, cacheTtlMs);
     }
     return body as T;
   })();
 
   if (canCache) pendingGets.set(key, request);
+  else pendingMutations.set(mutationKey, request);
   try {
     return await request;
   } finally {
     if (canCache && pendingGets.get(key) === request) pendingGets.delete(key);
+    if (!canCache && pendingMutations.get(mutationKey) === request) pendingMutations.delete(mutationKey);
   }
 }

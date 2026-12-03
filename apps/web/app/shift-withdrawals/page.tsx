@@ -11,24 +11,28 @@ type Stock={product_id:string;warehouse_id:string;quantity:number|string;product
 type Warehouse=Item;
 type Employee=Item&{full_name?:string};
 type Order=Item&{order_name:string;status:string};
-type OrderStage={id:string;order_id:string;order_code:string;order_name:string;stage_name:string;output_product_id:string|null;output_product_name:string|null;status:string};
+type OrderStage={id:string;order_id:string;order_code:string;order_name:string;stage_name:string;output_product_id:string|null;output_product_name:string|null;status:string;is_final_product?:boolean};
+type Ctx={employee:{id:string;code:string;name:string}|null;shifts:Array<{id:string;code:string;name:string;start_time:string;end_time:string;in_window:boolean}>;current_shift_id:string|null;can_choose_manually:boolean};
 type Line={productId:string;warehouseId:string;quantity:string;notes:string};
 type Row={id:string;code:string;withdrawal_date:string;created_at?:string;shift_code:string;shift_name:string;employee_name:string|null;order_code:string|null;order_name:string|null;line_count:number;total_quantity:number;product_names?:string;line_descriptions?:string;notes?:string|null};
 
 export default function ShiftWithdrawalsPage(){
  const {has}=usePermissions();
- const [shifts,setShifts]=useState<Item[]>([]),[_employees,setEmployees]=useState<Employee[]>([]),[assignedEmployees,setAssignedEmployees]=useState<Employee[]>([]),[products,setProducts]=useState<Product[]>([]),[warehouses,setWarehouses]=useState<Warehouse[]>([]),[stock,setStock]=useState<Stock[]>([]),[orders,setOrders]=useState<Order[]>([]),[orderStages,setOrderStages]=useState<OrderStage[]>([]),[rows,setRows]=useState<Row[]>([]),[totalRows,setTotalRows]=useState(0),[loadingMore,setLoadingMore]=useState(false);
+ const [shifts,setShifts]=useState<Item[]>([]),[employees,setEmployees]=useState<Employee[]>([]),[assignedEmployees,setAssignedEmployees]=useState<Employee[]>([]),[products,setProducts]=useState<Product[]>([]),[warehouses,setWarehouses]=useState<Warehouse[]>([]),[stock,setStock]=useState<Stock[]>([]),[orders,setOrders]=useState<Order[]>([]),[orderStages,setOrderStages]=useState<OrderStage[]>([]),[rows,setRows]=useState<Row[]>([]),[totalRows,setTotalRows]=useState(0),[loadingMore,setLoadingMore]=useState(false);
  const [shiftId,setShiftId]=useState(""),[employeeId,setEmployeeId]=useState(""),[orderId,setOrderId]=useState(""),[orderStageId,setOrderStageId]=useState(""),[date,setDate]=useState(new Date().toISOString().slice(0,10)),[notes,setNotes]=useState("");
- const [lines,setLines]=useState<Line[]>([{productId:"",warehouseId:"",quantity:"",notes:""}]),[error,setError]=useState(""),[saving,setSaving]=useState(false),[loadingEmployees,setLoadingEmployees]=useState(false);
+ const [lines,setLines]=useState<Line[]>([{productId:"",warehouseId:"",quantity:"",notes:""}]),[error,setError]=useState(""),[saving,setSaving]=useState(false),[loadingEmployees,setLoadingEmployees]=useState(false),[ctx,setCtx]=useState<Ctx|null>(null),[manual,setManual]=useState(false);
  const [filterFrom,setFilterFrom]=useState(""),[filterTo,setFilterTo]=useState(""),[filterTimeFrom,setFilterTimeFrom]=useState(""),[filterTimeTo,setFilterTimeTo]=useState(""),[filterShift,setFilterShift]=useState("ALL"),[filterEmployee,setFilterEmployee]=useState("ALL"),[filterOrder,setFilterOrder]=useState("ALL"),[filterProduct,setFilterProduct]=useState(""),[filterDescription,setFilterDescription]=useState("");
 
  async function load(){
   try{
-   const [s,e,p,w,st,o,os,r]=await Promise.all([
-    api<{data:Item[]}>("/api/shifts"),api<{data:Employee[]}>("/api/employees"),api<{data:Product[]}>("/api/products"),
-    api<{data:Warehouse[]}>("/api/warehouses"),api<{data:Stock[]}>("/api/warehouse/stock"),api<{data:Order[]}>("/api/orders"),api<{data:OrderStage[]}>("/api/order-stages"),
-    api<{data:Row[];pagination?:{total:number}}>("/api/shift-withdrawals?limit=300&offset=0")
+   const soft=<T,>(promise:Promise<{data:T[]}>)=>promise.catch(()=>({data:[] as T[]}));
+   const [s,e,p,w,st,o,os,r,c]=await Promise.all([
+    soft(api<{data:Item[]}>("/api/shifts")),soft(api<{data:Employee[]}>("/api/employees")),api<{data:Product[]}>("/api/products"),
+    api<{data:Warehouse[]}>("/api/warehouses"),api<{data:Stock[]}>("/api/warehouse/stock"),api<{data:Order[]}>("/api/orders"),soft(api<{data:OrderStage[]}>("/api/order-stages")),
+    api<{data:Row[];pagination?:{total:number}}>("/api/shift-withdrawals?limit=300&offset=0"),
+    api<{data:Ctx}>("/api/shift-withdrawals/context").then(x=>x.data).catch(()=>null)
    ]);
+   setCtx(c);if(c?.employee&&c.current_shift_id)setShiftId(c.current_shift_id);
    setShifts(s.data);setEmployees(e.data);setProducts(p.data);setWarehouses(w.data);setStock(st.data);setOrders(o.data.filter(x=>x.status!=="COMPLETED"&&x.status!=="CANCELLED"));setOrderStages(os.data);setRows(r.data);setTotalRows(r.pagination?.total??r.data.length);
   }catch(e){setError(e instanceof Error?e.message:"تعذر تحميل مسحوبات الورديات")}
  }
@@ -44,15 +48,16 @@ export default function ShiftWithdrawalsPage(){
  }
  useEffect(()=>{void load()},[]);
 
+ const auto=!!ctx?.employee&&!manual;
  useEffect(()=>{
   setEmployeeId("");
-  if(!shiftId){setAssignedEmployees([]);return}
+  if(auto||!shiftId){setAssignedEmployees([]);return}
   setLoadingEmployees(true);
   api<{data:ArrayItem[]}>("/api/shifts/"+shiftId+"/employees")
     .then(x=>setAssignedEmployees(x.data.map(a=>({id:a.employee_id,code:a.employee_code,name:a.employee_name,full_name:a.employee_name}))))
     .catch(e=>setError(e instanceof Error?e.message:"تعذر تحميل موظفي الوردية"))
     .finally(()=>setLoadingEmployees(false));
- },[shiftId]);
+ },[shiftId,auto]);
 
  type ArrayItem={employee_id:string;employee_code:string;employee_name:string};
 
@@ -60,7 +65,7 @@ export default function ShiftWithdrawalsPage(){
  const warehouseOptionsFor=(line:Line)=>warehouses.filter(w=>stock.some(s=>s.warehouse_id===w.id&&(!line.productId||s.product_id===line.productId))).map(w=>({value:w.id,label:w.name,meta:w.code}));
  const stockQuantity=(line:Line)=>stock.filter(s=>s.product_id===line.productId&&s.warehouse_id===line.warehouseId).reduce((sum,s)=>sum+Number(s.quantity||0),0);
  const employeeOptions=useMemo(()=>assignedEmployees.map(x=>({value:x.id,label:x.full_name||x.name,meta:x.code})),[assignedEmployees]);
- const activeStageOptions=useMemo(()=>orderStages.filter(x=>x.order_id===orderId&&x.status!=="COMPLETED"&&x.status!=="CANCELLED").map(x=>({value:x.id,label:x.stage_name,meta:x.output_product_name||""})),[orderStages,orderId]);
+ const activeStageOptions=useMemo(()=>orderStages.filter(x=>x.order_id===orderId&&x.is_final_product===true&&x.status!=="COMPLETED"&&x.status!=="CANCELLED").map(x=>({value:x.id,label:x.stage_name,meta:x.output_product_name||""})),[orderStages,orderId]);
  const filteredRows=useMemo(()=>rows.filter(r=>{
   const time=r.created_at?new Date(r.created_at).toLocaleTimeString("en-GB",{hour:"2-digit",minute:"2-digit",hour12:false}):"";
   const productMatch=!filterProduct||String(r.product_names||"").toLocaleLowerCase().includes(filterProduct.toLocaleLowerCase());
@@ -93,7 +98,7 @@ export default function ShiftWithdrawalsPage(){
   e.preventDefault();setSaving(true);setError("");
   try{
    await api("/api/shift-withdrawals",{method:"POST",body:JSON.stringify({
-    shiftId,withdrawalDate:date,employeeId,orderId:orderId||null,orderStageId:orderStageId||null,notes:notes||null,
+    shiftId:shiftId||undefined,withdrawalDate:date,employeeId:auto?undefined:employeeId,orderId:orderId||null,orderStageId:orderStageId||null,notes:notes||null,
     lines:lines.map(x=>({...x,quantity:Number(x.quantity)}))
    })});
    setLines([{productId:"",warehouseId:"",quantity:"",notes:""}]);setNotes("");setOrderId("");setOrderStageId("");await load();
@@ -104,11 +109,16 @@ export default function ShiftWithdrawalsPage(){
   <header className="topbar"><div><h1 className="page-title">مسحوبات الوردية</h1><p className="page-subtitle">الصرف يخرج من المخزون باسم الموظف المسؤول والوردية والطلبية، وتُحمل تكلفة المسحوب على الطلبية تلقائيًا.</p></div></header>
   <section className="content">{error&&<div className="alert error">{error}</div>}
    {(has("warehouse.move")||has("warehouse.shift_withdrawal.create"))&&<form className="card form-card" onSubmit={submit}><div className="card-header"><div><h2 className="card-title">مسحوب وردية جديد</h2><div className="form-hint">المكان غير مطلوب للمستخدم؛ تذكار يسحب من أقدم دفعات التكلفة المتاحة داخل المخزن.</div></div></div>
+    {ctx?.employee&&<div className="sw-context">
+     <div className="sw-chip"><span>المسؤول</span><strong>{ctx.employee.name}</strong>{manual&&<small>اختيار يدوي</small>}</div>
+     {!manual&&<div className="sw-chip"><span>الوردية</span>{ctx.current_shift_id||ctx.shifts.length===1?<strong>{ctx.shifts.find(x=>x.id===shiftId)?.name||ctx.shifts[0]?.name}</strong>:ctx.shifts.length>1?<SearchableSelect value={shiftId} onChange={setShiftId} options={ctx.shifts.map(x=>({value:x.id,label:x.name,meta:x.code}))} placeholder="اختر وردية من ورديات حسابك"/>:<strong className="sw-warn">حسابك غير مربوط بوردية</strong>}</div>}
+     {ctx.can_choose_manually&&<button type="button" className="secondary-btn" onClick={()=>{setManual(m=>!m);setShiftId(ctx.current_shift_id||"")}}>{manual?"استخدم حسابي":"تسجيل باسم موظف آخر"}</button>}
+    </div>}
     <div className="form-grid">
-     <label>الوردية<SearchableSelect value={shiftId} onChange={setShiftId} options={shifts.map(x=>({value:x.id,label:x.name,meta:x.code}))} placeholder="اختر الوردية"/></label>
-     <label>الموظف المسؤول<SearchableSelect value={employeeId} onChange={setEmployeeId} options={employeeOptions} placeholder={loadingEmployees?"جارٍ تحميل موظفي الوردية":"اختر الموظف المسؤول"} searchPlaceholder="ابحث باسم الموظف"/></label>
+     {!auto&&<label>الوردية<SearchableSelect value={shiftId} onChange={setShiftId} options={shifts.map(x=>({value:x.id,label:x.name,meta:x.code}))} placeholder="اختر الوردية"/></label>}
+     {!auto&&<label>الموظف المسؤول<SearchableSelect value={employeeId} onChange={setEmployeeId} options={employeeOptions} placeholder={loadingEmployees?"جارٍ تحميل موظفي الوردية":"اختر الموظف المسؤول"} searchPlaceholder="ابحث باسم الموظف"/></label>}
      <label>الطلبية<SearchableSelect value={orderId} onChange={v=>{setOrderId(v);setOrderStageId("")}} options={orders.map(x=>({value:x.id,label:x.order_name,meta:x.code}))} placeholder="اختر الطلبية التي سيُصرف لها المخزون"/></label>
-     <label>مرحلة الطلب <span className="optional">اختياري</span><SearchableSelect value={orderStageId} onChange={setOrderStageId} options={activeStageOptions} placeholder={orderId?"اختر المرحلة":"اختر الطلبية أولًا"}/></label>
+     <label>مرحلة الطلب <span className="optional">اختياري</span><SearchableSelect value={orderStageId} onChange={setOrderStageId} options={activeStageOptions} placeholder={orderId?(activeStageOptions.length?"اختر المنتج النهائي":"لا توجد مراحل منتج نهائي لهذه الطلبية"):"اختر الطلبية أولًا"}/></label>
      <label>التاريخ<input type="date" value={date} onChange={e=>setDate(e.target.value)}/></label>
      <label style={{gridColumn:"1/-1"}}>الملاحظات<input value={notes} onChange={e=>setNotes(e.target.value)} placeholder="بيان المسحوب أو سبب الصرف"/></label>
     </div>
@@ -119,7 +129,7 @@ export default function ShiftWithdrawalsPage(){
       <input value={x.notes} onChange={e=>update(i,"notes",e.target.value)} placeholder="بيان الصنف (اختياري)"/>
       <button type="button" className="danger-button" onClick={()=>remove(i)} disabled={lines.length===1}>حذف</button>
     </div>)}</div>
-    <div className="form-actions"><button type="button" className="secondary-btn" onClick={add}>إضافة صنف</button><button className="primary-button" disabled={saving||!shiftId||!employeeId||!orderId||lines.some(x=>!x.productId||!x.warehouseId||!x.quantity||Number(x.quantity)>stockQuantity(x))}>{saving?"جارٍ الحفظ...":"تسجيل المسحوبات"}</button></div>
+    <div className="form-actions"><button type="button" className="secondary-btn" onClick={add}>إضافة صنف</button><button className="primary-button" disabled={saving||(auto?(!shiftId):(!shiftId||!employeeId))||!orderId||lines.some(x=>!x.productId||!x.warehouseId||!x.quantity||Number(x.quantity)>stockQuantity(x))}>{saving?"جارٍ الحفظ...":"تسجيل المسحوبات"}</button></div>
    </form>}
 
    <section className="card"><div className="card-header"><h2 className="card-title">سجل مسحوبات الورديات</h2><span className="count-badge">{filteredRows.length} / {rows.length}</span></div>
