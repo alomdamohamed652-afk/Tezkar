@@ -7,8 +7,42 @@ import { hasPermission } from "../rbac/rbac.service.js";
 export async function dashboardRoutes(app:FastifyInstance){
  // Filter option lists for the dashboard product-analytics section (read-only).
  app.get("/api/dashboard/filter-options",{preHandler:[authenticateRequest,requirePermission("dashboard.view")]},async()=>{
+   // Final products that have production, all of them and with no cap: a product counts as
+   // final when it is an order line item or the final output of an order stage (explicitly
+   // flagged, or the last stage when no stage carries the flag), or when it is registered as
+   // a finished good. Registered finished goods that are only ever recorded as an
+   // intermediate stage output stay out, so semi-finished boxes do not creep back in.
+   // Products with no production at all are left out of the pickers.
+   const finalStageOutput=`(
+                 os.is_final_product=TRUE
+                 OR (
+                   NOT EXISTS (SELECT 1 FROM order_stages f WHERE f.order_id=os.order_id AND f.is_final_product=TRUE AND f.status <> 'CANCELLED')
+                   AND os.sequence_no=(SELECT MAX(os2.sequence_no) FROM order_stages os2 WHERE os2.order_id=os.order_id AND os2.status <> 'CANCELLED')
+                 )
+               )`;
   const [products,orders,employees,stages]=await Promise.all([
-   pool.query("SELECT id,name FROM products WHERE is_active=TRUE ORDER BY name LIMIT 200"),
+   pool.query(
+    `SELECT p.id,p.name
+       FROM products p
+      WHERE p.is_active=TRUE
+        AND EXISTS (SELECT 1 FROM production_entries pe WHERE pe.product_id=p.id)
+        AND (
+          EXISTS (SELECT 1 FROM production_order_lines pol WHERE pol.product_id=p.id)
+          OR EXISTS (
+            SELECT 1 FROM order_stages os
+             WHERE os.output_product_id=p.id AND os.status <> 'CANCELLED' AND ${finalStageOutput}
+          )
+          OR (
+            p.product_type='FINISHED_GOOD'
+            AND NOT EXISTS (
+              SELECT 1 FROM order_stages os
+               WHERE os.output_product_id=p.id AND os.status <> 'CANCELLED' AND NOT ${finalStageOutput}
+            )
+          )
+        )
+      ORDER BY p.name
+      LIMIT 200`
+   ),
    pool.query("SELECT id,code,order_name FROM production_orders WHERE status NOT IN ('CANCELLED') ORDER BY id DESC LIMIT 200"),
    pool.query("SELECT id,full_name FROM employees WHERE is_active=TRUE ORDER BY full_name LIMIT 200"),
    pool.query("SELECT id,name FROM stages WHERE is_active=TRUE ORDER BY name LIMIT 200")
