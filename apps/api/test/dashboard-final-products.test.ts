@@ -16,11 +16,11 @@ function assertDisposableDatabaseUrl(value: string) {
   assert.equal(url.pathname.slice(1), "postgres", "test DB admin connection must target postgres");
 }
 
-// The dashboard product-analytics pickers list final products only: every product registered
-// as a finished good, plus order line items and the final output of an order stage (explicit
-// flag, or the last stage when nothing is flagged). Intermediate stage outputs and unused
-// materials stay out of the list.
-test("dashboard filter options list final products only", {
+// The dashboard product-analytics pickers list every final product that has production, with
+// no cap: order line items, the final output of an order stage (explicit flag, or the last
+// stage when nothing is flagged), and products registered as finished goods. Intermediate
+// stage outputs, materials, inactive products and products without production stay out.
+test("dashboard filter options list final products that have production", {
   skip: !adminUrl && "TEST_DATABASE_URL not set"
 }, async () => {
   assert.ok(adminUrl);
@@ -89,6 +89,15 @@ test("dashboard filter options list final products only", {
 
     const unit = (await apiPool.query("SELECT id FROM units WHERE code='PCS' LIMIT 1")).rows[0];
     assert.ok(unit, "seeded unit PCS must exist");
+    const wageType = (await apiPool.query("SELECT id,code,method FROM wage_types WHERE method='PER_PIECE' LIMIT 1")).rows[0];
+    assert.ok(wageType, "seeded per-piece wage type must exist");
+    const employee = (await apiPool.query("INSERT INTO employees(full_name) VALUES('عامل اختبار الداشبورد') RETURNING id")).rows[0];
+    const rateGroup = (await apiPool.query("INSERT INTO rate_groups(name) VALUES('مجموعة اختبار الداشبورد') RETURNING id")).rows[0];
+    const shift = (await apiPool.query(
+      "INSERT INTO shifts(name,start_time,end_time,rate_group_id) VALUES('وردية اختبار','08:00','16:00',$1) RETURNING id",
+      [rateGroup.id]
+    )).rows[0];
+
     const mkProduct = async (name: string, type: string, active = true) => (await apiPool.query(
       "INSERT INTO products(name,product_type,unit_id,is_active) VALUES($1,$2,$3,$4) RETURNING id",
       [name, type, unit.id, active]
@@ -102,38 +111,60 @@ test("dashboard filter options list final products only", {
       "INSERT INTO order_stages(order_id,stage_id,sequence_no,output_product_id,is_final_product,status) VALUES($1,$2,$3,$4,$5,'IN_PROGRESS')",
       [orderId, stageId, seq, outputProductId, isFinal]
     );
+    const mkEntry = async (productId: string, stageId: string) => apiPool!.query(
+      `INSERT INTO production_entries(
+         employee_id,product_id,stage_id,shift_id,work_date,quantity,unit_id,rate_snapshot,
+         wage_type_id,wage_type_code_snapshot,wage_type_method_snapshot,earning_amount,
+         status,submitted_by,approved_by,approved_at)
+       VALUES($1,$2,$3,$4,CURRENT_DATE,10,$5,10,$6,$7,$8,100,'APPROVED',$9,$9,now())`,
+      [employee.id, productId, stageId, shift.id, unit.id, wageType.id, wageType.code, wageType.method, user.id]
+    );
 
-    // 1) Explicit final stage output.
+    // 1) Explicit final stage output, with production.
     const flaggedFinal = await mkProduct("منتج نهائي بعلامة", "FINISHED_GOOD");
-    // 2) Ordered line item that never appears on a stage.
+    // 2) Ordered line item that never appears on a stage, with production.
     const orderedProduct = await mkProduct("منتج في أمر الشغل", "FINISHED_GOOD");
     // 3) Intermediate stage output, registered as a finished good by mistake (the live case:
     //    semi-finished boxes carry the finished-good type but are recorded as a middle stage).
     const intermediate = await mkProduct("بين بوكس جاهز للتكييس", "FINISHED_GOOD");
-    // 4) Last stage output on an order where nothing is flagged.
+    // 4) Last stage output on an order where nothing is flagged, with production.
     const derivedFinal = await mkProduct("منتج نهائي بالمرحلة الأخيرة", "FINISHED_GOOD");
     // 5) Active material that is neither ordered nor a stage output.
     const material = await mkProduct("حبر أبيض UV هارد", "RAW_MATERIAL");
     // 6) Inactive final product.
     const inactiveFinal = await mkProduct("منتج نهائي موقوف", "FINISHED_GOOD", false);
-    // 7) Registered finished good with no order and no production yet.
-    await mkProduct("كارتون هدايا", "FINISHED_GOOD");
+    // 7) Registered finished good with no production at all.
+    const registeredOnly = await mkProduct("كارتون هدايا", "FINISHED_GOOD");
 
     const orderA = await mkOrder("أمر بعلامة نهائي");
     await apiPool.query(
       "INSERT INTO production_order_lines(order_id,product_id,quantity,unit_id) VALUES($1,$2,10,$3)",
       [orderA, orderedProduct, unit.id]
     );
-    await mkStageRow(orderA, await mkStage("مرحلة وسيطة"), 1, intermediate, false);
-    await mkStageRow(orderA, await mkStage("مرحلة نهائية"), 2, flaggedFinal, true);
+    const intermediateStage = await mkStage("مرحلة وسيطة");
+    const finalStage = await mkStage("مرحلة نهائية");
+    await mkStageRow(orderA, intermediateStage, 1, intermediate, false);
+    await mkStageRow(orderA, finalStage, 2, flaggedFinal, true);
 
     const orderB = await mkOrder("أمر بالمرحلة الأخيرة");
-    await mkStageRow(orderB, await mkStage("مرحلة أولى"), 1, material, false);
-    await mkStageRow(orderB, await mkStage("مرحلة أخيرة بدون علامة"), 2, derivedFinal, false);
+    const materialStage = await mkStage("مرحلة أولى");
+    const lastStage = await mkStage("مرحلة أخيرة بدون علامة");
+    await mkStageRow(orderB, materialStage, 1, material, false);
+    await mkStageRow(orderB, lastStage, 2, derivedFinal, false);
 
     // Inactive final product sits on its own order so only the active filter excludes it.
     const orderC = await mkOrder("أمر منتج موقوف");
-    await mkStageRow(orderC, await mkStage("مرحلة المنتج الموقوف"), 1, inactiveFinal, true);
+    const inactiveStage = await mkStage("مرحلة المنتج الموقوف");
+    await mkStageRow(orderC, inactiveStage, 1, inactiveFinal, true);
+
+    // Production for the final products, and for the intermediate one so its exclusion is
+    // about being an intermediate output, not about missing production.
+    await mkEntry(flaggedFinal, finalStage);
+    await mkEntry(orderedProduct, finalStage);
+    await mkEntry(derivedFinal, lastStage);
+    await mkEntry(intermediate, intermediateStage);
+    await mkEntry(material, materialStage);
+    await mkEntry(inactiveFinal, inactiveStage);
 
     const res = await server.inject({ method: "GET", url: "/api/dashboard/filter-options", headers: { cookie: cookieHeader } });
     assert.equal(res.statusCode, 200, res.body);
@@ -141,16 +172,17 @@ test("dashboard filter options list final products only", {
 
     assert.deepEqual(
       [...names].sort(),
-      ["منتج في أمر الشغل", "منتج نهائي بعلامة", "منتج نهائي بالمرحلة الأخيرة", "كارتون هدايا"].sort(),
+      ["منتج في أمر الشغل", "منتج نهائي بعلامة", "منتج نهائي بالمرحلة الأخيرة"].sort(),
       "final products list mismatch"
     );
     assert.ok(names.includes("منتج نهائي بعلامة"), "explicit final stage output must be listed");
     assert.ok(names.includes("منتج في أمر الشغل"), "order line item must be listed");
     assert.ok(names.includes("منتج نهائي بالمرحلة الأخيرة"), "last stage output without a flag must be listed");
-    assert.ok(names.includes("كارتون هدايا"), "a registered finished good with no production must be listed");
     assert.ok(!names.includes("بين بوكس جاهز للتكييس"), "an intermediate stage output stays out even when registered as a finished good");
-    assert.ok(!names.includes("حبر أبيض UV هارد"), "unused material must be excluded");
+    assert.ok(!names.includes("حبر أبيض UV هارد"), "material must be excluded");
     assert.ok(!names.includes("منتج نهائي موقوف"), "inactive product must be excluded");
+    assert.ok(!names.includes("كارتون هدايا"), "a final product without production must be excluded");
+    void registeredOnly;
   } finally {
     if (app) await app.close();
     if (apiPool) await apiPool.end();

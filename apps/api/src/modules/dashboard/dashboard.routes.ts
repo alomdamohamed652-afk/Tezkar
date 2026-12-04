@@ -7,11 +7,12 @@ import { hasPermission } from "../rbac/rbac.service.js";
 export async function dashboardRoutes(app:FastifyInstance){
  // Filter option lists for the dashboard product-analytics section (read-only).
  app.get("/api/dashboard/filter-options",{preHandler:[authenticateRequest,requirePermission("dashboard.view")]},async()=>{
-   // Final products only: everything the business registers as a finished good, plus any
-   // product the factory actually delivers (an order line item, or the final output of an
-   // order stage: explicitly flagged, or the last stage when no stage carries the flag).
-   // A product registered as a finished good but recorded as an intermediate stage output
-   // somewhere stays out, so semi-finished boxes do not creep back into the pickers.
+   // Final products that have production, all of them and with no cap: a product counts as
+   // final when it is an order line item or the final output of an order stage (explicitly
+   // flagged, or the last stage when no stage carries the flag), or when it is registered as
+   // a finished good. Registered finished goods that are only ever recorded as an
+   // intermediate stage output stay out, so semi-finished boxes do not creep back in.
+   // Products with no production at all are left out of the pickers.
    const finalStageOutput=`(
                  os.is_final_product=TRUE
                  OR (
@@ -24,6 +25,7 @@ export async function dashboardRoutes(app:FastifyInstance){
     `SELECT p.id,p.name
        FROM products p
       WHERE p.is_active=TRUE
+        AND EXISTS (SELECT 1 FROM production_entries pe WHERE pe.product_id=p.id)
         AND (
           EXISTS (SELECT 1 FROM production_order_lines pol WHERE pol.product_id=p.id)
           OR EXISTS (
