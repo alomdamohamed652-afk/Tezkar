@@ -16,9 +16,10 @@ function assertDisposableDatabaseUrl(value: string) {
   assert.equal(url.pathname.slice(1), "postgres", "test DB admin connection must target postgres");
 }
 
-// The dashboard product-analytics pickers list final products only: order line items and
-// the final output of an order stage (explicit flag, or the last stage when nothing is
-// flagged). Intermediate stage outputs and unused materials stay out of the list.
+// The dashboard product-analytics pickers list final products only: every product registered
+// as a finished good, plus order line items and the final output of an order stage (explicit
+// flag, or the last stage when nothing is flagged). Intermediate stage outputs and unused
+// materials stay out of the list.
 test("dashboard filter options list final products only", {
   skip: !adminUrl && "TEST_DATABASE_URL not set"
 }, async () => {
@@ -106,7 +107,8 @@ test("dashboard filter options list final products only", {
     const flaggedFinal = await mkProduct("منتج نهائي بعلامة", "FINISHED_GOOD");
     // 2) Ordered line item that never appears on a stage.
     const orderedProduct = await mkProduct("منتج في أمر الشغل", "FINISHED_GOOD");
-    // 3) Intermediate stage output on an order that also has a flagged final stage.
+    // 3) Intermediate stage output, registered as a finished good by mistake (the live case:
+    //    semi-finished boxes carry the finished-good type but are recorded as a middle stage).
     const intermediate = await mkProduct("بين بوكس جاهز للتكييس", "FINISHED_GOOD");
     // 4) Last stage output on an order where nothing is flagged.
     const derivedFinal = await mkProduct("منتج نهائي بالمرحلة الأخيرة", "FINISHED_GOOD");
@@ -114,6 +116,8 @@ test("dashboard filter options list final products only", {
     const material = await mkProduct("حبر أبيض UV هارد", "RAW_MATERIAL");
     // 6) Inactive final product.
     const inactiveFinal = await mkProduct("منتج نهائي موقوف", "FINISHED_GOOD", false);
+    // 7) Registered finished good with no order and no production yet.
+    await mkProduct("كارتون هدايا", "FINISHED_GOOD");
 
     const orderA = await mkOrder("أمر بعلامة نهائي");
     await apiPool.query(
@@ -137,13 +141,14 @@ test("dashboard filter options list final products only", {
 
     assert.deepEqual(
       [...names].sort(),
-      ["منتج في أمر الشغل", "منتج نهائي بعلامة", "منتج نهائي بالمرحلة الأخيرة"].sort(),
+      ["منتج في أمر الشغل", "منتج نهائي بعلامة", "منتج نهائي بالمرحلة الأخيرة", "كارتون هدايا"].sort(),
       "final products list mismatch"
     );
     assert.ok(names.includes("منتج نهائي بعلامة"), "explicit final stage output must be listed");
     assert.ok(names.includes("منتج في أمر الشغل"), "order line item must be listed");
     assert.ok(names.includes("منتج نهائي بالمرحلة الأخيرة"), "last stage output without a flag must be listed");
-    assert.ok(!names.includes("بين بوكس جاهز للتكييس"), "intermediate stage output must be excluded");
+    assert.ok(names.includes("كارتون هدايا"), "a registered finished good with no production must be listed");
+    assert.ok(!names.includes("بين بوكس جاهز للتكييس"), "an intermediate stage output stays out even when registered as a finished good");
     assert.ok(!names.includes("حبر أبيض UV هارد"), "unused material must be excluded");
     assert.ok(!names.includes("منتج نهائي موقوف"), "inactive product must be excluded");
   } finally {

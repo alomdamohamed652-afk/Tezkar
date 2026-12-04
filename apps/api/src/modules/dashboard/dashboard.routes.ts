@@ -7,11 +7,19 @@ import { hasPermission } from "../rbac/rbac.service.js";
 export async function dashboardRoutes(app:FastifyInstance){
  // Filter option lists for the dashboard product-analytics section (read-only).
  app.get("/api/dashboard/filter-options",{preHandler:[authenticateRequest,requirePermission("dashboard.view")]},async()=>{
+   // Final products only: everything the business registers as a finished good, plus any
+   // product the factory actually delivers (an order line item, or the final output of an
+   // order stage: explicitly flagged, or the last stage when no stage carries the flag).
+   // A product registered as a finished good but recorded as an intermediate stage output
+   // somewhere stays out, so semi-finished boxes do not creep back into the pickers.
+   const finalStageOutput=`(
+                 os.is_final_product=TRUE
+                 OR (
+                   NOT EXISTS (SELECT 1 FROM order_stages f WHERE f.order_id=os.order_id AND f.is_final_product=TRUE AND f.status <> 'CANCELLED')
+                   AND os.sequence_no=(SELECT MAX(os2.sequence_no) FROM order_stages os2 WHERE os2.order_id=os.order_id AND os2.status <> 'CANCELLED')
+                 )
+               )`;
   const [products,orders,employees,stages]=await Promise.all([
-   // Final products only: what the factory actually delivers. A product qualifies when it is
-   // a line item on an order, or the final output of an order stage (explicitly flagged, or
-   // the last stage of the order when no stage carries the flag). Intermediate stage outputs
-   // and raw materials stay out of the product-analytics pickers.
    pool.query(
     `SELECT p.id,p.name
        FROM products p
@@ -19,17 +27,15 @@ export async function dashboardRoutes(app:FastifyInstance){
         AND (
           EXISTS (SELECT 1 FROM production_order_lines pol WHERE pol.product_id=p.id)
           OR EXISTS (
-            SELECT 1
-              FROM order_stages os
-             WHERE os.output_product_id=p.id
-               AND os.status <> 'CANCELLED'
-               AND (
-                 os.is_final_product=TRUE
-                 OR (
-                   NOT EXISTS (SELECT 1 FROM order_stages f WHERE f.order_id=os.order_id AND f.is_final_product=TRUE AND f.status <> 'CANCELLED')
-                   AND os.sequence_no=(SELECT MAX(os2.sequence_no) FROM order_stages os2 WHERE os2.order_id=os.order_id AND os2.status <> 'CANCELLED')
-                 )
-               )
+            SELECT 1 FROM order_stages os
+             WHERE os.output_product_id=p.id AND os.status <> 'CANCELLED' AND ${finalStageOutput}
+          )
+          OR (
+            p.product_type='FINISHED_GOOD'
+            AND NOT EXISTS (
+              SELECT 1 FROM order_stages os
+               WHERE os.output_product_id=p.id AND os.status <> 'CANCELLED' AND NOT ${finalStageOutput}
+            )
           )
         )
       ORDER BY p.name
