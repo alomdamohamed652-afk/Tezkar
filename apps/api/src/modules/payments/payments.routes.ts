@@ -2041,8 +2041,8 @@ export async function paymentsRoutes(app:FastifyInstance){
       )) {
         ctx.addIssue({ code: "custom", path: ["overpaymentMode"], message: "ترحيل زيادة التسوية على حساب العامل متاح مع التصفية الإجمالية للعامل، أو مع تسوية العهدة السابقة المرتبطة بطلبية" });
       }
-      if (requestedMode === "ORDER_BORNE" && (value.settlementMode !== "ALL_DUES" || value.productionEntryIds?.length)) {
-        ctx.addIssue({ code: "custom", path: ["overpaymentMode"], message: "تحميل فرق التسوية على الطلبيات متاح مع التصفية الإجمالية للعامل فقط" });
+      if (requestedMode === "ORDER_BORNE" && (value.orderId || !["ALL_DUES", "SELECTED_PRODUCTION"].includes(value.settlementMode))) {
+        ctx.addIssue({ code: "custom", path: ["overpaymentMode"], message: "تحميل فرق التسوية على الطلبيات متاح مع التصفية الإجمالية للعامل أو مع سجلات إنتاج مختارة، وليس مع طلبية محددة" });
       }
       if (["VODAFONE_CASH", "INSTAPAY", "BANK"].includes(value.method) && !value.transferReference?.trim()) {
         ctx.addIssue({ code: "custom", path: ["transferReference"], message: "رقم التحويل مطلوب لطريقة الدفع المختارة" });
@@ -2168,31 +2168,13 @@ export async function paymentsRoutes(app:FastifyInstance){
         : parsed.data.overpaymentMode;
       let orderAvailable: number | null = null;
       let orderProductionCount = 0;
+      let selectedProductionDue: number | null = null;
       if(parsed.data.orderId){
         const orderDue=await client.query(orderAccountSql(),[parsed.data.employeeId,parsed.data.orderId,parsed.data.orderStageId??null]);
         orderProductionCount=Number(orderDue.rows[0]?.production_count??0);
         orderAvailable=Number(orderDue.rows[0]?.remaining??0);
         if(orderProductionCount===0)throw new AppError("ORDER_HAS_NO_WORKER_PRODUCTION","لا يمكن تحميل تسوية العامل على طلبية أو مرحلة لا تحتوي سجلات إنتاج معتمدة تخص هذا العامل؛ نفّذ التسوية العامة بدلًا من ذلك.",409);
       }
-      // Amount the worker account actually covers; anything above it is either carried on the
-      // worker (CARRY_NEGATIVE) or charged to the orders that carry the settlement (ORDER_BORNE).
-      const coveredAmount = Math.round(Math.max(0, parsed.data.orderId ? (orderAvailable ?? 0) : available) * 100) / 100;
-      const orderBorneExcess = overpaymentMode === "ORDER_BORNE" && parsed.data.amount > coveredAmount + 0.009
-        ? Math.round((parsed.data.amount - coveredAmount) * 100) / 100
-        : 0;
-      if (overpaymentMode === "ORDER_BORNE" && orderBorneExcess > 0.009 && coveredAmount <= 0.009) {
-        throw new AppError("NO_AVAILABLE_BALANCE", "لا يوجد متاح للتسوية؛ سجّل التسوية في حدود المتاح أو راجع حساب العامل قبل تحميل فرق على الطلبيات.", 409);
-      }
-      if (overpaymentMode === "WITHIN" && parsed.data.amount > coveredAmount + 0.009) {
-        throw new AppError(
-          parsed.data.orderId ? "ORDER_BALANCE_EXCEEDED" : "INSUFFICIENT_BALANCE",
-          parsed.data.orderId
-            ? `المتبقي على الطلبية المختارة ${coveredAmount.toFixed(2)} ج.م فقط؛ راجع حساب الطلبية قبل الصرف.`
-            : `المستحقات المتاحة ${coveredAmount.toFixed(2)} ج.م فقط`,
-          409
-        );
-      }
-
       if (parsed.data.orderId) {
         const order = await client.query("SELECT id,code,order_name,status FROM production_orders WHERE id=$1 FOR UPDATE", [parsed.data.orderId]);
         if (!order.rowCount) throw new AppError("ORDER_NOT_FOUND", "الطلبية غير موجودة", 404);
@@ -2235,8 +2217,34 @@ export async function paymentsRoutes(app:FastifyInstance){
         if(parsed.data.settlementMode==="SELECTED_PRODUCTION"){
           const selectedDue=Math.round(selected.rows.reduce((sum,row)=>sum+Number(row.remaining??0),0)*100)/100;
           if(selectedDue<=0.009)throw new AppError("PRODUCTION_ALREADY_SETTLED","سجلات الإنتاج المختارة تمت تسويتها بالفعل",409);
-          if(Math.abs(parsed.data.amount-selectedDue)>0.009)throw new AppError("PRODUCTION_SETTLEMENT_AMOUNT_MISMATCH",`إجمالي السجلات المحددة ${selectedDue.toFixed(2)} ج.م؛ حدّث الاختيار قبل اعتماد التسوية.`,409);
+          selectedProductionDue=selectedDue;
+          // The records cover their own due. An order-borne settlement may pay more than that, with the excess
+          // charged to the orders those records belong to, so only the other modes must match the due exactly.
+          const selectedOverpayment = overpaymentMode==="ORDER_BORNE" && parsed.data.amount>selectedDue+0.009;
+          if(Math.abs(parsed.data.amount-selectedDue)>0.009 && !selectedOverpayment)throw new AppError("PRODUCTION_SETTLEMENT_AMOUNT_MISMATCH",`إجمالي السجلات المحددة ${selectedDue.toFixed(2)} ج.م؛ حدّث الاختيار قبل اعتماد التسوية.`,409);
         }
+      }
+
+      // Amount the worker account actually covers; anything above it is either carried on the
+      // worker (CARRY_NEGATIVE) or charged to the orders that carry the settlement (ORDER_BORNE).
+      // Selected records settle their own due; the worker-wide available balance is not the ceiling there.
+      const coveredAmount = Math.round(Math.max(0, parsed.data.orderId
+        ? (orderAvailable ?? 0)
+        : (selectedProductionDue ?? available)) * 100) / 100;
+      const orderBorneExcess = overpaymentMode === "ORDER_BORNE" && parsed.data.amount > coveredAmount + 0.009
+        ? Math.round((parsed.data.amount - coveredAmount) * 100) / 100
+        : 0;
+      if (overpaymentMode === "ORDER_BORNE" && orderBorneExcess > 0.009 && coveredAmount <= 0.009) {
+        throw new AppError("NO_AVAILABLE_BALANCE", "لا يوجد متاح للتسوية؛ سجّل التسوية في حدود المتاح أو راجع حساب العامل قبل تحميل فرق على الطلبيات.", 409);
+      }
+      if (overpaymentMode === "WITHIN" && parsed.data.amount > coveredAmount + 0.009) {
+        throw new AppError(
+          parsed.data.orderId ? "ORDER_BALANCE_EXCEEDED" : "INSUFFICIENT_BALANCE",
+          parsed.data.orderId
+            ? `المتبقي على الطلبية المختارة ${coveredAmount.toFixed(2)} ج.م فقط؛ راجع حساب الطلبية قبل الصرف.`
+            : `المستحقات المتاحة ${coveredAmount.toFixed(2)} ج.م فقط`,
+          409
+        );
       }
 
       const settlement = await executeWorkerPayment(client, {
