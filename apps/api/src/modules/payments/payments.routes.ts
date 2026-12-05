@@ -2257,7 +2257,9 @@ export async function paymentsRoutes(app:FastifyInstance){
         idempotencyFingerprint: fingerprint,
         skipCashCustodyOut: parsed.data.settlementSource === "PREVIOUS_CUSTODY",
         allowOverpayment: parsed.data.allowOverpayment,
-        carryForwardOverpayment: parsed.data.allowOverpayment && !parsed.data.orderId && parsed.data.settlementMode === "ALL_DUES",
+        // Only CARRY_NEGATIVE parks the excess on the worker. An order-borne excess is carried by the orders, so it must not
+        // be described (or reported) as a worker carry-forward.
+        carryForwardOverpayment: overpaymentMode === "CARRY_NEGATIVE" && !parsed.data.orderId && parsed.data.settlementMode === "ALL_DUES",
         skipProductionAllocations: Boolean(parsed.data.orderId),
         availableBalanceOverride: parsed.data.orderId ? (orderProductionCount > 0 ? orderAvailable : available) : null,
         productionEntryIds: parsed.data.orderId ? null : parsed.data.productionEntryIds ?? null
