@@ -7,8 +7,10 @@ import { authenticateRequest } from "../auth/auth.middleware.js";
 import { requirePermission } from "../rbac/permission.guard.js";
 import { assertAccountingMonthOpen, assertAccountingPeriodOpen } from "../accounting/period-lock.service.js";
 import { calculatePayrollDeduction, calculatePayrollExpenseAmount } from "./payroll-calculation.js";
-import { calculatePayrollAttendance, type PayrollAttendanceDay } from "./payroll-attendance-calculation.js";
+import { pgDateKey } from "./pg-date-key.js";
+import { assertLeaveAllowanceFinalizable, calculatePayrollAttendance, type PayrollAttendanceDay } from "./payroll-attendance-calculation.js";
 import { buildAttendanceReport } from "../attendance/attendance-report.service.js";
+import { applySalaryComponentsToDraft } from "./salary-components.service.js";
 
 // An item is approved when its own approval_status says so, or (legacy rows, tests) its period is approved or closed.
 const itemApproved=(row:{approval_status?:string|null;period_status?:string|null})=>row.approval_status==="APPROVED"||row.period_status==="APPROVED"||row.period_status==="CLOSED";
@@ -40,6 +42,8 @@ const paymentSchema = z.object({
   settlementSource: z.enum(["CURRENT_CUSTODY","PREVIOUS_CUSTODY"]).optional()
 });
 
+const approveBodyIgnoresAttendance=(body:unknown)=>z.object({ignoreAttendance:z.boolean().optional()}).safeParse(body??{}).data?.ignoreAttendance===true;
+
 export async function payrollRoutes(app: FastifyInstance) {
   app.get("/api/payroll/my-account", { preHandler: [authenticateRequest, requirePermission("payroll.view_own","own")] }, async request => {
     const employeeId=request.user!.employeeId;
@@ -50,7 +54,7 @@ export async function payrollRoutes(app: FastifyInstance) {
       pool.query(`SELECT id,monthly_salary,effective_from,effective_to,notes
         FROM employee_salary_profiles WHERE employee_id=$1
         ORDER BY effective_from DESC,created_at DESC LIMIT 24`,[employeeId]),
-      pool.query(`SELECT i.id,i.employee_id,p.period_month,p.status AS period_status,i.base_salary,i.bonus_amount,i.deduction_amount,
+      pool.query(`SELECT i.id,i.employee_id,p.period_month::text AS period_month,p.status AS period_status,i.base_salary,i.bonus_amount,i.deduction_amount,
           i.advance_repayment_amount,i.net_amount,i.status,i.notes,
           COALESCE((SELECT SUM(pp.amount-COALESCE((SELECT SUM(rl.amount) FROM financial_reversal_lines rl WHERE rl.source_type='PAYROLL_PAYMENT' AND rl.source_id=pp.id),0)) FROM payroll_payments pp WHERE pp.payroll_item_id=i.id),0) AS paid_amount,
           GREATEST(i.net_amount-COALESCE((SELECT SUM(pp.amount-COALESCE((SELECT SUM(rl.amount) FROM financial_reversal_lines rl WHERE rl.source_type='PAYROLL_PAYMENT' AND rl.source_id=pp.id),0)) FROM payroll_payments pp WHERE pp.payroll_item_id=i.id),0),0) AS remaining_amount,
@@ -81,7 +85,8 @@ export async function payrollRoutes(app: FastifyInstance) {
       COALESCE(p.work_days_per_month,26)::int AS work_days_per_month,
       COALESCE(p.daily_work_minutes,480)::int AS daily_work_minutes,
       COALESCE(p.day_off_pay_amount,0)::numeric AS day_off_pay_amount,
-      COALESCE(p.overtime_multiplier,1.5)::numeric AS overtime_multiplier
+      COALESCE(p.overtime_multiplier,1.5)::numeric AS overtime_multiplier,
+      p.allowed_leave_days_per_month::float AS allowed_leave_days_per_month
       FROM employees e LEFT JOIN employee_payroll_attendance_policies p ON p.employee_id=e.id
       WHERE e.id=$1`,[employeeId]);
     if(!result.rowCount)throw new AppError("EMPLOYEE_NOT_FOUND","الموظف غير موجود",404);
@@ -94,18 +99,24 @@ export async function payrollRoutes(app: FastifyInstance) {
       workDaysPerMonth:z.number().int().min(1).max(31),
       dailyWorkMinutes:z.number().int().min(1).max(1440),
       dayOffPayAmount:z.number().min(0).max(100000000),
-      overtimeMultiplier:z.number().min(0).max(5)
+      overtimeMultiplier:z.number().min(0).max(5),
+      // Monthly allowed-leave allowance is configuration for follow-up only; it never
+      // feeds the attendance pay calculation. Omitting it keeps the saved value.
+      allowedLeaveDaysPerMonth:z.number().min(0).max(31).nullable().optional()
     }).safeParse(request.body);
     if(!z.string().uuid().safeParse(employeeId).success||!parsed.success)throw new AppError("VALIDATION_ERROR","إعدادات احتساب الأجر غير صحيحة",422);
     const saved=await withTransaction(async client=>{
       if(!(await client.query("SELECT id FROM employees WHERE id=$1",[employeeId])).rowCount)throw new AppError("EMPLOYEE_NOT_FOUND","الموظف غير موجود",404);
-      const result=await client.query(`INSERT INTO employee_payroll_attendance_policies(employee_id,work_days_per_month,daily_work_minutes,day_off_pay_amount,overtime_multiplier,updated_by)
-        VALUES($1,$2,$3,$4,$5,$6)
+      const leaveProvided=parsed.data.allowedLeaveDaysPerMonth!==undefined;
+      const result=await client.query(`INSERT INTO employee_payroll_attendance_policies(employee_id,work_days_per_month,daily_work_minutes,day_off_pay_amount,overtime_multiplier,allowed_leave_days_per_month,updated_by)
+        VALUES($1,$2,$3,$4,$5,$6,$7)
         ON CONFLICT(employee_id) DO UPDATE SET work_days_per_month=EXCLUDED.work_days_per_month,
           daily_work_minutes=EXCLUDED.daily_work_minutes,day_off_pay_amount=EXCLUDED.day_off_pay_amount,
-          overtime_multiplier=EXCLUDED.overtime_multiplier,updated_by=EXCLUDED.updated_by,updated_at=now()
-        RETURNING employee_id,work_days_per_month,daily_work_minutes,day_off_pay_amount,overtime_multiplier`,
-        [employeeId,parsed.data.workDaysPerMonth,parsed.data.dailyWorkMinutes,parsed.data.dayOffPayAmount,parsed.data.overtimeMultiplier,request.user!.userId]);
+          overtime_multiplier=EXCLUDED.overtime_multiplier,
+          allowed_leave_days_per_month=CASE WHEN $8 THEN EXCLUDED.allowed_leave_days_per_month ELSE employee_payroll_attendance_policies.allowed_leave_days_per_month END,
+          updated_by=EXCLUDED.updated_by,updated_at=now()
+        RETURNING employee_id,work_days_per_month,daily_work_minutes,day_off_pay_amount,overtime_multiplier,allowed_leave_days_per_month`,
+        [employeeId,parsed.data.workDaysPerMonth,parsed.data.dailyWorkMinutes,parsed.data.dayOffPayAmount,parsed.data.overtimeMultiplier,parsed.data.allowedLeaveDaysPerMonth??null,request.user!.userId,leaveProvided]);
       await writeAudit(client,{actorUserId:request.user!.userId,actorEmployeeId:request.user!.employeeId,action:"update_attendance_pay_policy",module:"payroll",entityType:"employee_payroll_attendance_policy",entityId:employeeId,afterData:result.rows[0],ipAddress:request.ip,userAgent:request.headers["user-agent"]??null});
       return result.rows[0];
     });
@@ -152,6 +163,85 @@ export async function payrollRoutes(app: FastifyInstance) {
       return inserted.rows[0];
     });
     return reply.code(201).send({ data: result });
+  });
+
+  const dateString = z.string().regex(/^\d{4}-\d{2}-\d{2}$/,"التاريخ بصيغة YYYY-MM-DD");
+  const componentSchema = z.object({
+    lineType: z.enum(["BONUS","DEDUCTION"]),
+    name: z.string().trim().min(2).max(240),
+    amount: z.number().positive().max(100000000),
+    effectiveFrom: dateString,
+    effectiveTo: dateString.nullable().optional(),
+    isActive: z.boolean().optional(),
+    notes: z.string().trim().max(1000).nullable().optional()
+  }).strict().refine(d=>!d.effectiveTo||d.effectiveTo>=d.effectiveFrom,{message:"تاريخ نهاية السريان قبل بدايته"});
+
+  // مفردات المرتب الثابتة: بدلات وخصومات متكررة تُطبق تلقائيًا عند توليد المسير.
+  app.get("/api/payroll/employees/:id/salary-components", { preHandler: [authenticateRequest, requirePermission("payroll.manage")] }, async request => {
+    const employeeId=(request.params as {id:string}).id;
+    const employee=await pool.query("SELECT id,full_name,code FROM employees WHERE id=$1",[employeeId]);
+    if(!employee.rowCount)throw new AppError("EMPLOYEE_NOT_FOUND","الموظف غير موجود",404);
+    const components=await pool.query(`SELECT c.*,u.username AS created_by_username
+      FROM employee_salary_components c LEFT JOIN users u ON u.id=c.created_by
+      WHERE c.employee_id=$1 ORDER BY c.line_type,c.name`,[employeeId]);
+    return {data:{employee:employee.rows[0],components:components.rows}};
+  });
+
+  app.post("/api/payroll/employees/:id/salary-components", { preHandler: [authenticateRequest, requirePermission("payroll.manage")] }, async (request, reply) => {
+    const employeeId=(request.params as {id:string}).id;
+    const parsed=componentSchema.safeParse(request.body);
+    if(!parsed.success)throw new AppError("VALIDATION_ERROR","أدخل نوع المفردة واسمها وقيمتها بصورة صحيحة",422);
+    const result=await withTransaction(async client=>{
+      const employee=await client.query("SELECT id FROM employees WHERE id=$1 AND is_active=TRUE FOR UPDATE",[employeeId]);
+      if(!employee.rowCount)throw new AppError("EMPLOYEE_NOT_FOUND","الموظف غير موجود أو غير نشط",404);
+      const duplicate=await client.query(
+        `SELECT 1 FROM employee_salary_components
+         WHERE employee_id=$1 AND line_type=$2 AND lower(name)=lower($3) AND is_active=TRUE
+           AND effective_from<=COALESCE($5::date,'9999-12-31') AND $4::date<=COALESCE(effective_to,'9999-12-31'::date)`,
+        [employeeId,parsed.data.lineType,parsed.data.name,parsed.data.effectiveFrom,parsed.data.effectiveTo??null]);
+      if(duplicate.rowCount)throw new AppError("SALARY_COMPONENT_DUPLICATE","توجد مفردة نشطة بنفس الاسم والنوع لهذا الموظف في فترة سريان متقاطعة",409);
+      const inserted=await client.query(
+        `INSERT INTO employee_salary_components(employee_id,line_type,name,amount,effective_from,effective_to,is_active,notes,created_by)
+         VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING *`,
+        [employeeId,parsed.data.lineType,parsed.data.name,parsed.data.amount,parsed.data.effectiveFrom,parsed.data.effectiveTo??null,parsed.data.isActive??true,parsed.data.notes??null,request.user!.userId]);
+      await writeAudit(client,{actorUserId:request.user!.userId,actorEmployeeId:request.user!.employeeId,action:"create_salary_component",module:"payroll",entityType:"employee_salary_component",entityId:inserted.rows[0].id,afterData:inserted.rows[0],ipAddress:request.ip,userAgent:request.headers["user-agent"]??null});
+      return inserted.rows[0];
+    });
+    return reply.code(201).send({data:result});
+  });
+
+  app.patch("/api/payroll/salary-components/:componentId", { preHandler: [authenticateRequest, requirePermission("payroll.manage")] }, async request => {
+    const componentId=(request.params as {componentId:string}).componentId;
+    const parsed=componentSchema.safeParse(request.body);
+    if(!parsed.success)throw new AppError("VALIDATION_ERROR","أدخل نوع المفردة واسمها وقيمتها بصورة صحيحة",422);
+    return withTransaction(async client=>{
+      const before=await client.query("SELECT * FROM employee_salary_components WHERE id=$1 FOR UPDATE",[componentId]);
+      if(!before.rowCount)throw new AppError("SALARY_COMPONENT_NOT_FOUND","مفردة المرتب غير موجودة",404);
+      const duplicate=await client.query(
+        `SELECT 1 FROM employee_salary_components
+         WHERE employee_id=$1 AND line_type=$2 AND lower(name)=lower($3) AND is_active=TRUE AND id<>$4
+           AND effective_from<=COALESCE($6::date,'9999-12-31') AND $5::date<=COALESCE(effective_to,'9999-12-31'::date)`,
+        [before.rows[0].employee_id,parsed.data.lineType,parsed.data.name,componentId,parsed.data.effectiveFrom,parsed.data.effectiveTo??null]);
+      if(duplicate.rowCount)throw new AppError("SALARY_COMPONENT_DUPLICATE","توجد مفردة نشطة بنفس الاسم والنوع لهذا الموظف في فترة سريان متقاطعة",409);
+      const updated=await client.query(
+        `UPDATE employee_salary_components SET line_type=$1,name=$2,amount=$3,effective_from=$4,effective_to=$5,is_active=$6,notes=$7,updated_at=now()
+         WHERE id=$8 RETURNING *`,
+        [parsed.data.lineType,parsed.data.name,parsed.data.amount,parsed.data.effectiveFrom,parsed.data.effectiveTo??null,parsed.data.isActive??before.rows[0].is_active,parsed.data.notes===undefined?before.rows[0].notes:parsed.data.notes,componentId]);
+      await writeAudit(client,{actorUserId:request.user!.userId,actorEmployeeId:request.user!.employeeId,action:"update_salary_component",module:"payroll",entityType:"employee_salary_component",entityId:componentId,beforeData:before.rows[0],afterData:updated.rows[0],ipAddress:request.ip,userAgent:request.headers["user-agent"]??null});
+      return {data:updated.rows[0]};
+    });
+  });
+
+  // الإيقاف وليس الحذف: البنود المولدة سابقًا تحتفظ بمرجعها للمفردة.
+  app.delete("/api/payroll/salary-components/:componentId", { preHandler: [authenticateRequest, requirePermission("payroll.manage")] }, async request => {
+    const componentId=(request.params as {componentId:string}).componentId;
+    return withTransaction(async client=>{
+      const before=await client.query("SELECT * FROM employee_salary_components WHERE id=$1 FOR UPDATE",[componentId]);
+      if(!before.rowCount)throw new AppError("SALARY_COMPONENT_NOT_FOUND","مفردة المرتب غير موجودة",404);
+      const updated=await client.query("UPDATE employee_salary_components SET is_active=FALSE,updated_at=now() WHERE id=$1 RETURNING *",[componentId]);
+      await writeAudit(client,{actorUserId:request.user!.userId,actorEmployeeId:request.user!.employeeId,action:"deactivate_salary_component",module:"payroll",entityType:"employee_salary_component",entityId:componentId,beforeData:before.rows[0],afterData:updated.rows[0],ipAddress:request.ip,userAgent:request.headers["user-agent"]??null});
+      return {data:updated.rows[0]};
+    });
   });
 
   app.get("/api/payroll/employees/:id/salary-history", { preHandler: [authenticateRequest, requirePermission("payroll.manage")] }, async request => {
@@ -242,6 +332,9 @@ export async function payrollRoutes(app: FastifyInstance) {
         ON CONFLICT(period_id,employee_id) DO NOTHING`, [period.id,month]);
       // Fixed monthly installments are allocated only to the take-home pay available in this draft.
       // Repayments are committed when the payroll period is approved, not on draft generation.
+      // Apply each employee's active salary components (مفردات المرتب) before
+      // advance allocation so repayments see the final bonus/deduction totals.
+      await applySalaryComponentsToDraft(client, period.id, request.user!.userId);
       const payrollItems = await client.query(
         "SELECT id,employee_id,base_salary,bonus_amount,deduction_amount FROM payroll_items WHERE period_id=$1 AND approval_status<>'APPROVED' ORDER BY employee_id FOR UPDATE",
         [period.id]
@@ -305,7 +398,7 @@ export async function payrollRoutes(app: FastifyInstance) {
       const before = await client.query("SELECT i.*,p.status AS period_status,p.period_month AS accounting_period_month FROM payroll_items i JOIN payroll_periods p ON p.id=i.period_id WHERE i.id=$1 FOR UPDATE OF i,p", [id]);
       if (!before.rowCount) throw new AppError("PAYROLL_ITEM_NOT_FOUND", "بند الراتب غير موجود", 404);
       if (itemApproved(before.rows[0])) throw new AppError("PAYROLL_PERIOD_LOCKED", "لا يمكن تعديل مسير راتب معتمد", 409);
-      const accountingDate=before.rows[0].accounting_period_month instanceof Date?before.rows[0].accounting_period_month.toISOString().slice(0,10):String(before.rows[0].accounting_period_month).slice(0,10);
+      const accountingDate=pgDateKey(before.rows[0].accounting_period_month);
       await assertAccountingMonthOpen(client,accountingDate);
       const bonus = parsed.data.bonusAmount ?? Number(before.rows[0].bonus_amount);
       const deductionMode = parsed.data.deductionMode ?? before.rows[0].deduction_mode ?? "FIXED";
@@ -365,7 +458,7 @@ export async function payrollRoutes(app: FastifyInstance) {
   // Shared approval engine. onlyItemId=null approves every draft item (whole period);
   // otherwise only that employee's item is approved, and the period closes its draft state
   // only once no draft item remains.
-  const runPayrollApproval=async(request:FastifyRequest,id:string,onlyItemId:string|null)=>{
+  const runPayrollApproval=async(request:FastifyRequest,id:string,onlyItemId:string|null,ignoreAttendance=false)=>{
     const result = await (async()=>{try{return await withTransaction(async client => {
       // Keep punches, schedules, overrides and permissions on one serializable read snapshot.
       // A concurrent attendance edit must abort approval rather than produce a mixed calculation.
@@ -373,13 +466,11 @@ export async function payrollRoutes(app: FastifyInstance) {
       const period = await client.query("SELECT * FROM payroll_periods WHERE id=$1 FOR UPDATE", [id]);
       if (!period.rowCount) throw new AppError("PAYROLL_PERIOD_NOT_FOUND", "فترة الرواتب غير موجودة", 404);
       if (period.rows[0].status !== "DRAFT") throw new AppError("PAYROLL_PERIOD_LOCKED", "الفترة ليست مسودة", 409);
-      const accountingDate=period.rows[0].period_month instanceof Date?period.rows[0].period_month.toISOString().slice(0,10):String(period.rows[0].period_month).slice(0,10);
+      const accountingDate=pgDateKey(period.rows[0].period_month);
       await assertAccountingMonthOpen(client,accountingDate);
       const count = await client.query("SELECT COUNT(*)::int AS count FROM payroll_items WHERE period_id=$1", [id]);
       if (!Number(count.rows[0].count)) throw new AppError("PAYROLL_EMPTY", "لا يوجد موظفون برواتب محددة في هذه الفترة", 409);
-      const periodMonthValue=period.rows[0].period_month;
-      const parsedPeriodMonth=periodMonthValue instanceof Date?periodMonthValue:new Date(String(periodMonthValue));
-      const monthLabel=Number.isNaN(parsedPeriodMonth.getTime())?String(periodMonthValue).slice(0,7):parsedPeriodMonth.toISOString().slice(0,7);
+      const monthLabel=pgDateKey(period.rows[0].period_month).slice(0,7);
       const monthStart=monthLabel+"-01";
       const monthEndDate=new Date(Date.UTC(Number(monthLabel.slice(0,4)),Number(monthLabel.slice(5,7)),0));
       const monthEnd=monthLabel+"-"+String(monthEndDate.getUTCDate()).padStart(2,"0");
@@ -387,6 +478,7 @@ export async function payrollRoutes(app: FastifyInstance) {
       const salaryItems = await client.query("SELECT id,employee_id,base_salary,bonus_amount,advance_repayment_amount FROM payroll_items WHERE period_id=$1 AND approval_status<>'APPROVED' AND ($2::uuid IS NULL OR id=$2::uuid) ORDER BY employee_id FOR UPDATE",[id,onlyItemId]);
       if (!salaryItems.rowCount) throw new AppError(onlyItemId?"PAYROLL_ITEM_ALREADY_APPROVED":"PAYROLL_EMPTY", onlyItemId?"راتب هذا الموظف معتمد بالفعل أو غير موجود في المسير":"لا توجد رواتب غير معتمدة في هذه الفترة", 409);
       const approvingItemIds=salaryItems.rows.map(row=>String(row.id));
+      if(!ignoreAttendance){
       // Rebuild the full month from persisted punches, schedules, corrections, overrides and approved permissions.
       // Never accept client-supplied minutes as a source of payroll truth.
       const attendanceReport=await buildAttendanceReport(client,monthStart,monthEnd,true);
@@ -400,7 +492,7 @@ export async function payrollRoutes(app: FastifyInstance) {
           earlyMinutes:Number(row.earlyMinutes??0),overtimeMinutes:Number(row.overtimeMinutes??0),
           paidPermissionMinutes:Number(row.paidPermissionMinutes??0),
           unpaidPermissionMinutes:Number(row.unpaidPermissionMinutes??0),
-          isDayOff:Boolean(row.isDayOff),needsReview:Boolean(row.needsReview)
+          isDayOff:Boolean(row.isDayOff),needsReview:Boolean(row.needsReview),manualOverride:Boolean(row.manualOverride)
         }));
 
       const expectedKeys=new Set<string>();
@@ -438,7 +530,8 @@ export async function payrollRoutes(app: FastifyInstance) {
         client.query(`SELECT employee_id,COALESCE(work_days_per_month,26)::int AS work_days_per_month,
             COALESCE(daily_work_minutes,480)::int AS daily_work_minutes,
             COALESCE(day_off_pay_amount,0)::numeric AS day_off_pay_amount,
-            COALESCE(overtime_multiplier,1.5)::numeric AS overtime_multiplier
+            COALESCE(overtime_multiplier,1.5)::numeric AS overtime_multiplier,
+            allowed_leave_days_per_month
           FROM employee_payroll_attendance_policies WHERE employee_id=ANY($1::uuid[])`,[employeeIds]),
         client.query(`SELECT employee_id,effective_from::text AS effective_from,effective_to::text AS effective_to
           FROM employee_salary_profiles
@@ -458,7 +551,7 @@ export async function payrollRoutes(app: FastifyInstance) {
       // Convert reviewed attendance minutes into auditable payroll lines. Policy defaults
       // are 26 workdays x 8 hours; each employee can override the work pattern and rest-day rate.
       for (const item of salaryItems.rows) {
-        const rawPolicy=policiesByEmployee.get(String(item.employee_id))??{work_days_per_month:26,daily_work_minutes:480,day_off_pay_amount:0,overtime_multiplier:1.5};
+        const rawPolicy=policiesByEmployee.get(String(item.employee_id))??{work_days_per_month:26,daily_work_minutes:480,day_off_pay_amount:0,overtime_multiplier:1.5,allowed_leave_days_per_month:null};
         const rawEmployeeDays=(daysByEmployee.get(String(item.employee_id))??[]) as unknown as PayrollAttendanceDay[];
         const activeProfiles=profilesByEmployee.get(String(item.employee_id))??[];
         const salaryActiveDays=rawEmployeeDays.filter(day=>activeProfiles.some(profile=>
@@ -476,28 +569,38 @@ export async function payrollRoutes(app: FastifyInstance) {
             throw new AppError("PAYROLL_ATTENDANCE_OUTSIDE_SALARY_PROFILE","يوجد حضور أو بصمة خارج فترة سريان الراتب؛ راجع تاريخ سريان الراتب أو سوِّ الحركة قبل الاعتماد.",409);
           return {...day,status:"NOT_STARTED",needsReview:false,workedMinutes:0,lateMinutes:0,earlyMinutes:0,overtimeMinutes:0,paidPermissionMinutes:0,unpaidPermissionMinutes:0,isDayOff:false};
         });
+        // Provisional guard: with the shared allowance configured, the month must be fully past
+        // before approval, so rest consumption and payout reflect actual reviewed nonattendance only.
+        const cairoToday=new Intl.DateTimeFormat("en-CA",{timeZone:"Africa/Cairo",year:"numeric",month:"2-digit",day:"2-digit"}).format(new Date());
+        try {
+          assertLeaveAllowanceFinalizable({allowedLeaveDaysPerMonth:rawPolicy.allowed_leave_days_per_month===null||rawPolicy.allowed_leave_days_per_month===undefined?null:Number(rawPolicy.allowed_leave_days_per_month),monthEnd,today:cairoToday});
+        } catch {
+          throw new AppError("LEAVE_PAYOUT_EARLY_FINALIZATION","لا يمكن اعتماد مسير لموظف له رصيد راحة مشترك قبل اكتمال الشهر؛ اعتمد بعد نهايته حتى لا تتجمد مستحقات غير محسومة.",409);
+        }
         let calculation;
         try {
           calculation=calculatePayrollAttendance({
             baseSalary:Number(item.base_salary),
             existingBonus:Number(item.bonus_amount),
-            policy:{workDaysPerMonth:Number(rawPolicy.work_days_per_month),dailyWorkMinutes:Number(rawPolicy.daily_work_minutes),dayOffPayAmount:Number(rawPolicy.day_off_pay_amount),overtimeMultiplier:Number(rawPolicy.overtime_multiplier),scheduledMinutes:effectiveScheduledMinutes},
+            policy:{workDaysPerMonth:Number(rawPolicy.work_days_per_month),dailyWorkMinutes:Number(rawPolicy.daily_work_minutes),dayOffPayAmount:Number(rawPolicy.day_off_pay_amount),overtimeMultiplier:Number(rawPolicy.overtime_multiplier),allowedLeaveDaysPerMonth:rawPolicy.allowed_leave_days_per_month===null||rawPolicy.allowed_leave_days_per_month===undefined?null:Number(rawPolicy.allowed_leave_days_per_month),scheduledMinutes:effectiveScheduledMinutes},
             days:employeeDays
           });
         } catch(error) {
           const code=error instanceof Error?error.message:"ATTENDANCE_CALCULATION_INVALID";
           if(code==="ATTENDANCE_REVIEW_REQUIRED")throw new AppError(code,"لا يمكن احتساب المرتب قبل مراجعة أيام الحضور التي عليها ملاحظات.",409);
+          if(code==="ATTENDANCE_ABSENCE_UNCONFIRMED")throw new AppError(code,"يوجد أيام عمل بلا بصمات لم تُسوَّ؛ سوِّها من مراجعة الحضور (إجازة مدفوعة أو غياب مؤكد) قبل اعتماد المسير.",409);
+          if(code==="LEAVE_PAYOUT_PERIOD_UNRESOLVED")throw new AppError(code,"لا يمكن صرف بدل الرصيد غير المستخدم لفترة مرتب جزئية قبل اعتماد قاعدة واضحة لها.",409);
           if(code==="ATTENDANCE_MISSING_PUNCH")throw new AppError(code,"يوجد يوم ببصمة ناقصة؛ صحح البصمة أو سوِّ اليوم يدويًا قبل اعتماد المسير.",409);
           if(code==="ATTENDANCE_SCHEDULE_REQUIRED")throw new AppError(code,"يوجد يوم في الشهر بلا جدول وردية مضبوط؛ حدّد أيام العمل والراحة لكل موظف قبل اعتماد المسير.",409);
           if(code==="PAYROLL_ATTENDANCE_OUTSIDE_SALARY_PROFILE")throw new AppError(code,"يوجد حضور أو بصمة خارج فترة سريان الراتب؛ راجع تاريخ سريان الراتب أو سوِّ الحركة قبل الاعتماد.",409);
-          if(code==="DAY_OFF_RATE_REQUIRED")throw new AppError(code,"يوجد عمل مسجل في يوم راحة، لكن لم يتم تحديد أجر يوم الراحة لهذا الموظف.",409);
+          if(code==="DAY_OFF_RATE_REQUIRED")throw new AppError(code,"يوجد عمل مسجل في يوم راحة، لكن لم يتم تحديد أجر اليوم الزيادة/الراحة لهذا الموظف.",409);
           throw new AppError("ATTENDANCE_CALCULATION_INVALID","تعذر احتساب مستحقات الحضور؛ راجع إعدادات الموظف وسجل الشهر.",422);
         }
-        const policySnapshot={workDaysPerMonth:Number(rawPolicy.work_days_per_month),dailyWorkMinutes:Number(rawPolicy.daily_work_minutes),dayOffPayAmount:Number(rawPolicy.day_off_pay_amount),overtimeMultiplier:Number(rawPolicy.overtime_multiplier),salaryActiveDays,scheduledMinutes:effectiveScheduledMinutes};
+        const policySnapshot={workDaysPerMonth:Number(rawPolicy.work_days_per_month),dailyWorkMinutes:Number(rawPolicy.daily_work_minutes),dayOffPayAmount:Number(rawPolicy.day_off_pay_amount),overtimeMultiplier:Number(rawPolicy.overtime_multiplier),allowedLeaveDaysPerMonth:rawPolicy.allowed_leave_days_per_month===null||rawPolicy.allowed_leave_days_per_month===undefined?null:Number(rawPolicy.allowed_leave_days_per_month),salaryActiveDays,scheduledMinutes:effectiveScheduledMinutes};
         if(calculation.deductionAmount>0)await client.query(`INSERT INTO payroll_adjustment_lines(payroll_item_id,line_type,description,amount,notes,created_by,source_key)
-          VALUES($1,'DEDUCTION','خصم دقائق التأخير والانصراف المبكر والإذن غير المدفوع والغياب',$2,$3,$4,'attendance:deduction')
+          VALUES($1,'DEDUCTION','خصم دقائق التأخير والانصراف المبكر والإذن غير المدفوع والغياب والإجازة غير المدفوعة',$2,$3,$4,'attendance:deduction')
           ON CONFLICT(payroll_item_id,source_key) WHERE source_key IS NOT NULL DO NOTHING`,
-          [item.id,calculation.deductionAmount,`سعر الدقيقة ${calculation.minuteRate.toFixed(4)} ج.م؛ التأخير ${calculation.lateMinutes} د، الانصراف المبكر ${calculation.earlyMinutes} د، الإذن غير المدفوع ${calculation.unpaidPermissionMinutes} د، الغياب ${calculation.absenceMinutes} د.`,request.user!.userId]);
+          [item.id,calculation.deductionAmount,`سعر الدقيقة ${calculation.minuteRate.toFixed(4)} ج.م؛ التأخير ${calculation.lateMinutes} د، الانصراف المبكر ${calculation.earlyMinutes} د، الإذن غير المدفوع ${calculation.unpaidPermissionMinutes} د، الغياب ${calculation.absenceMinutes} د، الإجازة غير المدفوعة ${calculation.unpaidLeaveMinutes} د.`,request.user!.userId]);
         if(calculation.overtimeBonus>0)await client.query(`INSERT INTO payroll_adjustment_lines(payroll_item_id,line_type,description,amount,notes,created_by,source_key)
           VALUES($1,'BONUS','مقابل الوقت الإضافي',$2,$3,$4,'attendance:overtime')
           ON CONFLICT(payroll_item_id,source_key) WHERE source_key IS NOT NULL DO NOTHING`,
@@ -506,6 +609,10 @@ export async function payrollRoutes(app: FastifyInstance) {
           VALUES($1,'BONUS','مقابل العمل في أيام الراحة والإجازات',$2,$3,$4,'attendance:day-off')
           ON CONFLICT(payroll_item_id,source_key) WHERE source_key IS NOT NULL DO NOTHING`,
           [item.id,calculation.dayOffBonus,`${calculation.dayOffWorkedMinutes} دقيقة عمل؛ أجر اليوم الكامل ${policySnapshot.dayOffPayAmount} ج.م على أساس ${policySnapshot.dailyWorkMinutes} دقيقة.`,request.user!.userId]);
+        if(calculation.leavePayoutAmount>0)await client.query(`INSERT INTO payroll_adjustment_lines(payroll_item_id,line_type,description,amount,notes,created_by,source_key)
+          VALUES($1,'BONUS','بدل أيام الراحة والإجازة غير المستخدمة وأيام العمل الزيادة',$2,$3,$4,'attendance:leave-payout')
+          ON CONFLICT(payroll_item_id,source_key) WHERE source_key IS NOT NULL DO NOTHING`,
+          [item.id,calculation.leavePayoutAmount,`${calculation.leavePayoutDays} يوم × ${policySnapshot.dayOffPayAmount} ج.م؛ الحضور ${calculation.attendedDays} يوم، الراحة والإجازة المستخدمة من الرصيد ${calculation.restDaysUsed} يوم، الرصيد المشترك المحدد ${policySnapshot.allowedLeaveDaysPerMonth} يوم.`,request.user!.userId]);
         const totals=await client.query(`SELECT COALESCE(SUM(amount) FILTER(WHERE line_type='BONUS'),0) AS bonus,
           COALESCE(SUM(amount) FILTER(WHERE line_type='DEDUCTION'),0) AS deduction
           FROM payroll_adjustment_lines WHERE payroll_item_id=$1 AND status='ACTIVE'`,[item.id]);
@@ -518,6 +625,16 @@ export async function payrollRoutes(app: FastifyInstance) {
           [item.id,JSON.stringify({month:monthLabel,policy:policySnapshot,...calculation}),request.user!.userId]);
         await writeAudit(client,{actorUserId:request.user!.userId,actorEmployeeId:request.user!.employeeId,action:"calculate_attendance_pay",module:"payroll",entityType:"payroll_item",entityId:item.id,afterData:{policy:policySnapshot,...calculation},ipAddress:request.ip,userAgent:request.headers["user-agent"]??null});
       }
+      }else{
+        // Explicit "approve without attendance": no punches/schedules are read and no attendance
+        // deduction or bonus is created. A calculation record flags the item, and an audit row names who chose it.
+        for(const item of salaryItems.rows){
+          await client.query(`INSERT INTO payroll_attendance_calculations(payroll_item_id,calculation_data,captured_by)
+            VALUES($1,$2::jsonb,$3) ON CONFLICT(payroll_item_id) DO NOTHING`,
+            [item.id,JSON.stringify({month:monthLabel,mode:"ATTENDANCE_NOT_APPLIED",note:"اعتماد بدون احتساب الحضور بقرار المسؤول"}),request.user!.userId]);
+          await writeAudit(client,{actorUserId:request.user!.userId,actorEmployeeId:request.user!.employeeId,action:"approve_payroll_without_attendance",module:"payroll",entityType:"payroll_item",entityId:item.id,afterData:{month:monthLabel,attendanceApplied:false},ipAddress:request.ip,userAgent:request.headers["user-agent"]??null});
+        }
+      }
 
       const salaryItemsForPosting = await client.query(`SELECT i.id,i.employee_id,i.base_salary,i.bonus_amount,i.deduction_amount,
           i.advance_repayment_amount,i.net_amount,
@@ -527,8 +644,8 @@ export async function payrollRoutes(app: FastifyInstance) {
         const grossSalary=Number(item.salary_expense_amount);
         if(grossSalary< -0.0001)throw new AppError("PAYROLL_NET_NEGATIVE","إجمالي الراتب بعد البونص والخصومات لا يمكن أن يكون بالسالب",409);
         if(grossSalary>0&&!item.accounting_expense_id){
-          const expense = await client.query(`INSERT INTO accounting_expenses(order_id,category,description,amount,expense_date,payment_method,created_by)
-            VALUES(NULL,'SALARIES',$1,$2,$3::date,'PAYROLL',$4) RETURNING id`,
+          const expense = await client.query(`INSERT INTO accounting_expenses(order_id,category,description,amount,expense_date,payment_method,created_by,expense_type)
+            VALUES(NULL,'SALARIES',$1,$2,$3::date,'PAYROLL',$4,'ADMINISTRATIVE') RETURNING id`,
             [`راتب شهر ${monthLabel} - ${item.full_name}`,grossSalary,period.rows[0].period_month,request.user!.userId]);
           await client.query("UPDATE payroll_items SET accounting_expense_id=$1 WHERE id=$2", [expense.rows[0].id,item.id]);
         }
@@ -672,7 +789,7 @@ export async function payrollRoutes(app: FastifyInstance) {
 
   app.post("/api/payroll/periods/:id/approve", { preHandler: [authenticateRequest, requirePermission("payroll.approve")] }, async request => {
     const id = (request.params as {id:string}).id;
-    return runPayrollApproval(request,id,null);
+    return runPayrollApproval(request,id,null,approveBodyIgnoresAttendance(request.body));
   });
 
   // Approve one employee's salary only. The period stays a draft for everyone else.
@@ -685,11 +802,57 @@ export async function payrollRoutes(app: FastifyInstance) {
       if(!found.rowCount)throw new AppError("PAYROLL_ITEM_NOT_FOUND","بند الراتب غير موجود",404);
       if(found.rows[0].approval_status==="APPROVED")throw new AppError("PAYROLL_ITEM_ALREADY_APPROVED","راتب هذا الموظف معتمد بالفعل",409);
       periodId=String(found.rows[0].period_id);
-      return await runPayrollApproval(request,periodId,itemId);
+      return await runPayrollApproval(request,periodId,itemId,approveBodyIgnoresAttendance(request.body));
     }catch(error){
       if((error as {code?:string}).code==="42703")throw new AppError("PAYROLL_ITEM_APPROVAL_MIGRATION_REQUIRED","اعتماد موظف واحد يحتاج تشغيل تحديث قاعدة البيانات أولًا؛ لم يتم اعتماد أي راتب.",409);
       throw error;
     }
+  });
+
+  // Reopen one approved item that was never paid, so it can be approved again (for example without attendance).
+  // The derived approval effects are removed in one transaction and a full pre-image is kept in the audit log.
+  app.post("/api/payroll/items/:id/reopen", { preHandler: [authenticateRequest, requirePermission("payroll.approve")] }, async request => {
+    const itemId=(request.params as {id:string}).id;
+    const body=z.object({reason:z.string().trim().min(3).max(500)}).safeParse(request.body);
+    if(!z.string().uuid().safeParse(itemId).success||!body.success)throw new AppError("VALIDATION_ERROR","اكتب سبب إعادة الفتح",422);
+    return withTransaction(async client=>{
+      await client.query("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE");
+      const found=await client.query(`SELECT i.*,p.status AS period_status,p.period_month FROM payroll_items i JOIN payroll_periods p ON p.id=i.period_id WHERE i.id=$1 FOR UPDATE OF i,p`,[itemId]);
+      if(!found.rowCount)throw new AppError("PAYROLL_ITEM_NOT_FOUND","بند الراتب غير موجود",404);
+      const item=found.rows[0];
+      if(item.approval_status!=="APPROVED")throw new AppError("PAYROLL_ITEM_NOT_APPROVED","راتب هذا الموظف غير معتمد أصلًا",409);
+      if(item.period_status!=="DRAFT")throw new AppError("PAYROLL_PERIOD_LOCKED","المسير معتمد بالكامل؛ لا يمكن إعادة فتح بند منه",409);
+      await assertAccountingMonthOpen(client,pgDateKey(item.period_month));
+      const [pay,rep,ded]=await Promise.all([
+        client.query("SELECT 1 FROM payroll_payments WHERE payroll_item_id=$1 LIMIT 1",[itemId]),
+        client.query("SELECT 1 FROM advance_repayments WHERE source_payroll_item_id=$1 LIMIT 1",[itemId]),
+        client.query("SELECT 1 FROM payroll_advance_deductions WHERE payroll_item_id=$1 LIMIT 1",[itemId])
+      ]);
+      if(pay.rowCount||item.status!=="UNPAID")throw new AppError("PAYROLL_ITEM_HAS_PAYMENTS","تم صرف أو تسوية جزء من هذا الراتب؛ لا يمكن إعادة فتحه",409);
+      if(rep.rowCount||ded.rowCount||Number(item.advance_repayment_amount??0)>0)throw new AppError("PAYROLL_ITEM_HAS_ADVANCE","على هذا الراتب قسط سلفة؛ لا يمكن إعادة فتحه",409);
+      const lines=await client.query("SELECT * FROM payroll_adjustment_lines WHERE payroll_item_id=$1 ORDER BY created_at,id",[itemId]);
+      const lineIds=lines.rows.map(r=>r.id);
+      const ledger=await client.query("SELECT * FROM employee_earnings_ledger WHERE payroll_item_id=$1 OR payroll_adjustment_line_id=ANY($2::uuid[])",[itemId,lineIds]);
+      if(ledger.rows.some(r=>r.payroll_payment_id||r.financial_reversal_id||r.advance_repayment_id))throw new AppError("PAYROLL_ITEM_HAS_PAYMENTS","للراتب حركات مالية لاحقة؛ لا يمكن إعادة فتحه",409);
+      const expense=item.accounting_expense_id?await client.query("SELECT * FROM accounting_expenses WHERE id=$1",[item.accounting_expense_id]):{rows:[],rowCount:0};
+      const calc=await client.query("SELECT * FROM payroll_attendance_calculations WHERE payroll_item_id=$1",[itemId]);
+      const snaps=await client.query("SELECT payroll_item_id,attendance_date,snapshot_data FROM payroll_attendance_snapshots WHERE payroll_item_id=$1 ORDER BY attendance_date",[itemId]);
+      await writeAudit(client,{actorUserId:request.user!.userId,actorEmployeeId:request.user!.employeeId,action:"reopen_approved_payroll_item",module:"payroll",entityType:"payroll_item",entityId:itemId,
+        beforeData:{item,expense:expense.rows[0]??null,ledger:ledger.rows,adjustmentLines:lines.rows,attendanceCalculation:calc.rows[0]??null,snapshotDays:snaps.rowCount,snapshots:snaps.rows},
+        metadata:{reason:body.data.reason},ipAddress:request.ip,userAgent:request.headers["user-agent"]??null});
+      // Unapprove first: the snapshot guard only allows changes on unapproved items.
+      await client.query("UPDATE payroll_items SET approval_status='DRAFT',approved_at=NULL,approved_by=NULL,accounting_expense_id=NULL WHERE id=$1",[itemId]);
+      await client.query("DELETE FROM employee_earnings_ledger WHERE payroll_item_id=$1 OR payroll_adjustment_line_id=ANY($2::uuid[])",[itemId,lineIds]);
+      if(item.accounting_expense_id)await client.query("DELETE FROM accounting_expenses WHERE id=$1",[item.accounting_expense_id]);
+      await client.query("DELETE FROM payroll_attendance_snapshots WHERE payroll_item_id=$1",[itemId]);
+      await client.query("DELETE FROM payroll_attendance_calculations WHERE payroll_item_id=$1",[itemId]);
+      await client.query("DELETE FROM payroll_adjustment_lines WHERE payroll_item_id=$1 AND source_key LIKE 'attendance:%'",[itemId]);
+      // Remove exactly what the attendance calculation added; manual lines and the item's own deduction rules stay.
+      const removed=lines.rows.filter(r=>r.status==="ACTIVE"&&String(r.source_key??"").startsWith("attendance:"));
+      const sum=(t:string)=>removed.filter(r=>r.line_type===t).reduce((n,r)=>n+Number(r.amount),0);
+      const updated=await client.query("UPDATE payroll_items SET bonus_amount=GREATEST(bonus_amount-$1,0),deduction_amount=GREATEST(deduction_amount-$2,0) WHERE id=$3 RETURNING *",[sum("BONUS"),sum("DEDUCTION"),itemId]);
+      return {data:updated.rows[0]};
+    });
   });
 
   app.get("/api/payroll/custody-holders", { preHandler: [authenticateRequest, requirePermission("payroll.pay")] }, async request => {
@@ -862,7 +1025,7 @@ export async function payrollRoutes(app: FastifyInstance) {
         WHERE i.id=$1 FOR UPDATE OF i,p`,[id]);
       if(!item.rowCount) throw new AppError("PAYROLL_ITEM_NOT_FOUND","بند الراتب غير موجود",404);
       if(itemApproved(item.rows[0])) throw new AppError("PAYROLL_PERIOD_LOCKED","لا يمكن تعديل بنود مسير معتمد",409);
-      const month=item.rows[0].period_month instanceof Date?item.rows[0].period_month.toISOString().slice(0,10):String(item.rows[0].period_month).slice(0,10);
+      const month=pgDateKey(item.rows[0].period_month);
       await assertAccountingMonthOpen(client,month);
       const line=await client.query(`INSERT INTO payroll_adjustment_lines(payroll_item_id,line_type,description,amount,notes,created_by)
         VALUES($1,$2,$3,$4,$5,$6) RETURNING *`,[id,parsed.data.lineType,parsed.data.description,parsed.data.amount,parsed.data.notes??null,request.user!.userId]);
@@ -895,7 +1058,7 @@ export async function payrollRoutes(app: FastifyInstance) {
         WHERE i.id=$1 FOR UPDATE OF i,p`,[params.id]);
       if(!item.rowCount)throw new AppError("PAYROLL_ITEM_NOT_FOUND","بند الراتب غير موجود",404);
       if(itemApproved(item.rows[0]))throw new AppError("PAYROLL_PERIOD_LOCKED","لا يمكن تعديل بنود مسير معتمد",409);
-      const month=item.rows[0].period_month instanceof Date?item.rows[0].period_month.toISOString().slice(0,10):String(item.rows[0].period_month).slice(0,10);
+      const month=pgDateKey(item.rows[0].period_month);
       await assertAccountingMonthOpen(client,month);
       const before=await client.query("SELECT * FROM payroll_adjustment_lines WHERE id=$1 AND payroll_item_id=$2 FOR UPDATE",[params.lineId,params.id]);
       if(!before.rowCount)throw new AppError("PAYROLL_ADJUSTMENT_NOT_FOUND","بند المكافأة أو الخصم غير موجود",404);
@@ -925,7 +1088,7 @@ export async function payrollRoutes(app: FastifyInstance) {
         WHERE i.id=$1 FOR UPDATE OF i,p`,[params.id]);
       if(!item.rowCount) throw new AppError("PAYROLL_ITEM_NOT_FOUND","بند الراتب غير موجود",404);
       if(itemApproved(item.rows[0])) throw new AppError("PAYROLL_PERIOD_LOCKED","لا يمكن إلغاء بنود مسير معتمد؛ استخدم إجراء العكس المحاسبي.",409);
-      const month=item.rows[0].period_month instanceof Date?item.rows[0].period_month.toISOString().slice(0,10):String(item.rows[0].period_month).slice(0,10);
+      const month=pgDateKey(item.rows[0].period_month);
       await assertAccountingMonthOpen(client,month);
       const before=await client.query("SELECT * FROM payroll_adjustment_lines WHERE id=$1 AND payroll_item_id=$2 FOR UPDATE",[params.lineId,params.id]);
       if(!before.rowCount)throw new AppError("PAYROLL_ADJUSTMENT_NOT_FOUND","بند المكافأة أو الخصم غير موجود",404);

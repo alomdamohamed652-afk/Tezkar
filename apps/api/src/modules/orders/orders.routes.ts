@@ -1,3 +1,4 @@
+import { stockCountReversalSql } from "../warehouse/stock-count-cost.js";
 import type { FastifyInstance } from "fastify";
 import { createHash } from "node:crypto";
 import { calculateExpectedQuantity, isRunQuantityWithinExpected } from "../production/laser-production.math.js";
@@ -6,7 +7,7 @@ import { pool, withTransaction } from "../../db/pool.js";
 import { AppError } from "../../http/errors.js";
 import { writeAudit } from "../audit/audit.service.js";
 import { authenticateRequest } from "../auth/auth.middleware.js";
-import { requirePermission } from "../rbac/permission.guard.js";
+import { requireAnyPermission, requirePermission } from "../rbac/permission.guard.js";
 import { hasPermission } from "../rbac/rbac.service.js";
 import { verifyPassword } from "../auth/auth.service.js";
 import { assertAccountingPeriodOpen } from "../accounting/period-lock.service.js";
@@ -215,7 +216,7 @@ export async function canViewOrderFinancials(userId: string): Promise<boolean> {
 }
 
 export async function orderRoutes(app: FastifyInstance) {
-  app.get("/api/orders", { preHandler: [authenticateRequest, requirePermission("orders.view")] }, async (request) => {
+  app.get("/api/orders", { preHandler: [authenticateRequest, requireAnyPermission(["orders.view","all"],["deliveries.view","all"],["deliveries.create","all"])] }, async (request) => {
     const q = z.object({ status: z.enum(["DRAFT","PLANNED","IN_PROGRESS","COMPLETED","CANCELLED"]).optional() }).parse(request.query);
     const params: unknown[] = [];
     let where = "WHERE o.status <> 'CANCELLED'";
@@ -230,7 +231,14 @@ export async function orderRoutes(app: FastifyInstance) {
         ORDER BY o.created_at DESC
         LIMIT 300`, params);
     const canViewFinancials=await canViewOrderFinancials(request.user!.userId);
-    const data=canViewFinancials?r.rows:r.rows.map(({contract_value,...row})=>row);
+    const client=await pool.connect();
+    let canViewOrders=false;
+    try{canViewOrders=await hasPermission(client,request.user!.userId,"orders.view","all");}finally{client.release();}
+    // Callers admitted only for delivery workflows (no orders.view) get a minimal
+    // nonfinancial lookup — never the full order row.
+    const data=!canViewOrders
+      ?r.rows.map(row=>({id:row.id,code:row.code,order_name:row.order_name,status:row.status}))
+      :canViewFinancials?r.rows:r.rows.map(({contract_value:_contractValue,...row})=>row);
     return { data };
   });
 
@@ -241,11 +249,11 @@ export async function orderRoutes(app: FastifyInstance) {
     if(q.data.orderId){params.push(q.data.orderId);where.push("os.order_id=$"+params.length);}
     const r=await pool.query("SELECT os.id,os.order_id,o.code AS order_code,o.order_name,s.id AS stage_id,s.name AS stage_name,p.id AS output_product_id,p.name AS output_product_name,os.sequence_no,os.status,os.planned_quantity,os.completed_quantity,os.stage_rate,os.stage_rate_method,os.stage_rate_unit_id,os.production_type_id,os.is_final_product FROM order_stages os JOIN production_orders o ON o.id=os.order_id JOIN stages s ON s.id=os.stage_id LEFT JOIN products p ON p.id=os.output_product_id WHERE "+where.join(" AND ")+" ORDER BY o.created_at DESC,os.sequence_no",params);
     const canViewFinancials=await canViewOrderFinancials(request.user!.userId);
-    const data=canViewFinancials?r.rows:r.rows.map(({stage_rate,stage_rate_method,stage_rate_unit_id,...safe})=>safe);
+    const data=canViewFinancials?r.rows:r.rows.map(({stage_rate:_stageRate,stage_rate_unit_id:_stageRateUnitId,...safe})=>safe);
     return {data};
   });
 
-  app.get("/api/orders/:id", { preHandler: [authenticateRequest, requirePermission("orders.view")] }, async (request) => {
+  app.get("/api/orders/:id", { preHandler: [authenticateRequest, requireAnyPermission(["orders.view","all"],["deliveries.view","all"],["deliveries.create","all"])] }, async (request) => {
     const id = (request.params as { id: string }).id;
     const order = await pool.query(
       `SELECT o.id,o.code,o.order_name,o.customer_name,o.order_date,o.delivery_start_date,o.due_date,o.last_delivery_date,o.status,o.notes,o.contract_value,o.created_at,o.updated_at,
@@ -260,8 +268,8 @@ export async function orderRoutes(app: FastifyInstance) {
     if (!order.rowCount) throw new AppError("ORDER_NOT_FOUND","الطلب غير موجود",404);
     const canViewFinancials=await canViewOrderFinancials(request.user!.userId);
     if(!canViewFinancials){
-      const {contract_value,...safeOrder}=order.rows[0];
-      safeOrder.stages=(safeOrder.stages??[]).map(({stage_rate,stage_rate_method,stage_rate_unit_id,...stage}:Record<string,unknown>)=>stage);
+      const {contract_value:_contractValue,...safeOrder}=order.rows[0];
+      safeOrder.stages=(safeOrder.stages??[]).map(({stage_rate:_stageRate,stage_rate_unit_id:_stageRateUnitId,...stage}:Record<string,unknown>)=>stage);
       return {data:safeOrder};
     }
     return { data: order.rows[0] };
@@ -513,9 +521,44 @@ export async function orderRoutes(app: FastifyInstance) {
     return {data:r.rows};
   });
 
+  // Reorder the stages of one order. Takes the full list of the order's stage ids in the new order.
+  // order_stages has UNIQUE(order_id, sequence_no), so numbers are first moved out of the way, then assigned 1..n.
+  app.post("/api/orders/:id/stages/reorder", { preHandler: [authenticateRequest, requirePermission("orders.manage_stages")] }, async (request) => {
+    const orderId=(request.params as {id:string}).id;
+    const parsed=z.object({stageIds:z.array(z.string().uuid()).min(1).max(200)}).safeParse(request.body);
+    if(!parsed.success) throw new AppError("VALIDATION_ERROR","بيانات ترتيب المراحل غير صحيحة",422);
+    const ids=parsed.data.stageIds;
+    if(new Set(ids).size!==ids.length) throw new AppError("VALIDATION_ERROR","مرحلة مكررة في الترتيب",422);
+    const result=await withTransaction(async client=>{
+      const order=await client.query("SELECT status FROM production_orders WHERE id=$1 FOR UPDATE",[orderId]);
+      if(!order.rowCount)throw new AppError("ORDER_NOT_FOUND","الطلب غير موجود",404);
+      if(order.rows[0].status==="CANCELLED")throw new AppError("ORDER_CANCELLED_LOCKED","لا يمكن تعديل مراحل طلبية ملغاة",409);
+      if(order.rows[0].status==="COMPLETED")throw new AppError("ORDER_COMPLETED_LOCKED","أعد فتح الطلبية قبل تعديل ترتيب مراحلها",409);
+      const current=await client.query("SELECT id,sequence_no,status,is_final_product FROM order_stages WHERE order_id=$1 ORDER BY sequence_no,id FOR UPDATE",[orderId]);
+      const currentIds=current.rows.map(r=>String(r.id));
+      if(currentIds.length!==ids.length||!ids.every(x=>currentIds.includes(x)))
+        throw new AppError("STAGE_LIST_MISMATCH","قائمة المراحل لا تطابق مراحل الطلبية. حدّث الصفحة وحاول مرة أخرى",409);
+      const implicitFinal=(rows:{id:string;status:string;is_final_product:boolean}[])=>{
+        const live=rows.filter(r=>r.status!=="CANCELLED");
+        return live.some(r=>r.is_final_product)?null:(live[live.length-1]?.id??null);
+      };
+      const before=implicitFinal(current.rows);
+      const byId=new Map(current.rows.map(r=>[String(r.id),r]));
+      const after=implicitFinal(ids.map(i=>byId.get(i)!));
+      const unchanged=currentIds.every((x,i)=>x===ids[i]);
+      if(!unchanged){
+        await client.query("UPDATE order_stages SET sequence_no=sequence_no+100000 WHERE order_id=$1",[orderId]);
+        await client.query("UPDATE order_stages os SET sequence_no=v.n FROM (SELECT x.id,x.n FROM unnest($2::uuid[]) WITH ORDINALITY AS x(id,n)) v WHERE os.id=v.id AND os.order_id=$1",[orderId,ids]);
+        await writeAudit(client,{actorUserId:request.user!.userId,actorEmployeeId:request.user!.employeeId,action:"edit",module:"orders",entityType:"production_order",entityId:orderId,beforeData:{stage_order:currentIds},afterData:{stage_order:ids},ipAddress:request.ip,userAgent:request.headers["user-agent"]??null});
+      }
+      return {changed:!unchanged,implicit_final_changed:before!==after};
+    });
+    return {data:result};
+  });
+
   app.patch("/api/order-stages/:id", { preHandler: [authenticateRequest, requirePermission("orders.manage_stages")] }, async (request) => {
     const id=(request.params as {id:string}).id;
-    const parsed=z.object({stageId:z.string().uuid().optional(),stageName:z.string().trim().min(2).max(200).optional(),outputProductId:z.string().uuid().nullable().optional(),outputProductName:z.string().trim().min(2).max(200).optional(),sequenceNo:z.number().int().positive().optional(),plannedQuantity:z.number().nonnegative().nullable().optional(),status:z.enum(["PENDING","READY","IN_PROGRESS","COMPLETED","CANCELLED"]).optional(),notes:z.string().trim().max(500).nullable().optional(),stageRate:z.number().nonnegative().nullable().optional(),stageRateMethod:z.enum(["PER_PIECE","PER_1000","PER_HOUR","PER_DAY","PERCENTAGE"]).nullable().optional(),productionTypeId:z.string().uuid().nullable().optional(),isFinalProduct:z.boolean().optional()}).safeParse(request.body);
+    const parsed=z.object({stageId:z.string().uuid().optional(),stageName:z.string().trim().min(2).max(200).optional(),outputProductId:z.string().uuid().nullable().optional(),outputProductName:z.string().trim().min(2).max(200).optional(),sequenceNo:z.number().int().positive().optional(),plannedQuantity:z.number().nonnegative().nullable().optional(),status:z.enum(["PENDING","READY","IN_PROGRESS","COMPLETED","CANCELLED"]).optional(),notes:z.string().trim().max(500).nullable().optional(),stageRate:z.number().nonnegative().nullable().optional(),stageRateMethod:z.enum(["PER_PIECE","PER_1000","PER_HOUR","PER_DAY","PERCENTAGE"]).nullable().optional(),productionTypeId:z.string().uuid().nullable().optional(),isFinalProduct:z.boolean().optional(),reason:z.string().trim().min(2).max(500).optional()}).safeParse(request.body);
     if(!parsed.success) throw new AppError("VALIDATION_ERROR","بيانات تعديل المرحلة غير صحيحة",422);
     if((parsed.data.stageRate!==undefined||parsed.data.stageRateMethod!==undefined)&&!await canViewOrderFinancials(request.user!.userId))
       throw new AppError("FINANCIAL_PERMISSION_REQUIRED","تعديل سعر المرحلة وطريقة احتسابه متاح للمخولين ماليًا فقط",403);
@@ -530,15 +573,58 @@ export async function orderRoutes(app: FastifyInstance) {
       if(parentOrder.rows[0].status==="COMPLETED")throw new AppError("ORDER_COMPLETED_LOCKED","أعد فتح الطلبية قبل تعديل مراحلها",409);
       const current=await client.query("SELECT * FROM order_stages WHERE id=$1 FOR UPDATE",[id]);
       if(!current.rowCount)throw new AppError("ORDER_STAGE_NOT_FOUND","مرحلة الطلب غير موجودة",404);
-      if(p.status==="COMPLETED"&&current.rows[0].planned_quantity!=null&&Number(current.rows[0].completed_quantity||0)+1e-9<Number(current.rows[0].planned_quantity)){
+      const effectivePlanned=p.plannedQuantity??current.rows[0].planned_quantity;
+      if(p.status==="COMPLETED"&&effectivePlanned!=null&&Number(current.rows[0].completed_quantity||0)+1e-9<Number(effectivePlanned)){
         throw new AppError("ORDER_STAGE_QUANTITY_INCOMPLETE","لا يمكن إكمال المرحلة قبل تحقيق الكمية المخططة",409);
       }
       const stage= p.stageId||p.stageName ? await ensureStage(client,{stageId:p.stageId,stageName:p.stageName}) : {id:current.rows[0].stage_id};
       let outputProductId=p.outputProductId;
       if(!outputProductId&&p.outputProductName)outputProductId=(await ensureProduct(client,{productName:p.outputProductName})).id;
-      const x=await client.query("UPDATE order_stages SET stage_id=COALESCE($1,stage_id),output_product_id=COALESCE($2,output_product_id),sequence_no=COALESCE($3,sequence_no),planned_quantity=COALESCE($4,planned_quantity),status=COALESCE($5,status),notes=COALESCE($6,notes),stage_rate=COALESCE($7,stage_rate),stage_rate_method=COALESCE($8,stage_rate_method),production_type_id=COALESCE($9,production_type_id),is_final_product=COALESCE($10,is_final_product),order_item_id=CASE WHEN $10=FALSE OR $5='CANCELLED' THEN NULL ELSE order_item_id END WHERE id=$11 RETURNING *",[stage.id,outputProductId??null,p.sequenceNo??null,p.plannedQuantity??null,p.status??null,p.notes??null,p.stageRate??null,p.stageRateMethod??null,p.productionTypeId??null,p.isFinalProduct??null,id]);
+      await client.query("UPDATE order_stages SET stage_id=COALESCE($1,stage_id),output_product_id=COALESCE($2,output_product_id),sequence_no=COALESCE($3,sequence_no),planned_quantity=COALESCE($4,planned_quantity),status=COALESCE($5,status),notes=COALESCE($6,notes),stage_rate=COALESCE($7,stage_rate),stage_rate_method=COALESCE($8,stage_rate_method),production_type_id=COALESCE($9,production_type_id),is_final_product=COALESCE($10,is_final_product),order_item_id=CASE WHEN $10=FALSE OR $5='CANCELLED' THEN NULL ELSE order_item_id END WHERE id=$11 RETURNING *",[stage.id,outputProductId??null,p.sequenceNo??null,p.plannedQuantity??null,p.status??null,p.notes??null,p.stageRate??null,p.stageRateMethod??null,p.productionTypeId??null,p.isFinalProduct??null,id]);
       if(outputProductId)await client.query("INSERT INTO stage_outputs(stage_id,product_id,is_default) VALUES($1,$2,TRUE) ON CONFLICT(stage_id,product_id) DO UPDATE SET is_default=EXCLUDED.is_default",[stage.id,outputProductId]);
-      if((p.isFinalProduct!==undefined && p.isFinalProduct!==current.rows[0].is_final_product) || (current.rows[0].is_final_product && (p.outputProductName!==undefined || p.outputProductId!==undefined || p.plannedQuantity!==undefined || p.status==="CANCELLED"))) await syncOrderLinesFromFinalStages(client,current.rows[0].order_id);
+      const productChanged=outputProductId!==undefined&&outputProductId!==null&&String(outputProductId)!==String(current.rows[0].output_product_id);
+      const structuralChange=(p.isFinalProduct!==undefined&&p.isFinalProduct!==current.rows[0].is_final_product)
+        ||(current.rows[0].is_final_product&&(productChanged||p.status==="CANCELLED"));
+      const quantityChange=Boolean(current.rows[0].is_final_product)
+        &&p.plannedQuantity!==undefined&&p.plannedQuantity!==null
+        &&Number(p.plannedQuantity)!==Number(current.rows[0].planned_quantity??NaN);
+      if(structuralChange){
+        await syncOrderLinesFromFinalStages(client,current.rows[0].order_id);
+      }else if(quantityChange){
+        const activity=await client.query(
+          `SELECT
+             EXISTS(SELECT 1 FROM production_entries pe JOIN order_stages os ON os.id=pe.order_stage_id WHERE os.order_id=$1 AND pe.status <> 'CANCELLED') AS has_production,
+             EXISTS(SELECT 1 FROM machine_productions mp JOIN order_stages os ON os.id=mp.order_stage_id WHERE os.order_id=$1 AND mp.status <> 'CANCELLED') AS has_machine_production,
+             EXISTS(SELECT 1 FROM stock_movements WHERE order_id=$1) AS has_stock_movements,
+             EXISTS(SELECT 1 FROM delivery_permissions WHERE order_id=$1 AND status <> 'CANCELLED') AS has_deliveries`,
+          [current.rows[0].order_id]
+        );
+        const hasActivity=activity.rows[0].has_production||activity.rows[0].has_machine_production||activity.rows[0].has_stock_movements||activity.rows[0].has_deliveries;
+        if(!current.rows[0].order_item_id||!hasActivity){
+          await syncOrderLinesFromFinalStages(client,current.rows[0].order_id);
+        }else{
+          if(!await hasPermission(client,request.user!.userId,"orders.edit_agreed_quantity"))
+            throw new AppError("AGREED_QUANTITY_PERMISSION_REQUIRED","تعديل الكمية المتفق عليها بعد بدء الإنتاج أو التسليم متاح لمن لديه صلاحية تعديل الكمية المتفق عليها فقط",403);
+          if(!p.reason)
+            throw new AppError("AGREED_QUANTITY_REASON_REQUIRED","اكتب سبب تعديل الكمية المتفق عليها",422);
+          const newQuantity=Number(p.plannedQuantity);
+          if(!Number.isFinite(newQuantity)||newQuantity<=0)
+            throw new AppError("AGREED_QUANTITY_INVALID","الكمية المتفق عليها يجب أن تكون رقمًا موجبًا",422);
+          const floorResult=await client.query(
+            `SELECT GREATEST(
+               (SELECT COALESCE(SUM(pe.quantity),0) FROM production_entries pe JOIN order_stages os2 ON os2.id=pe.order_stage_id WHERE os2.order_item_id=$1 AND pe.status='APPROVED'),
+               (SELECT COALESCE(SUM(mp.quantity),0) FROM machine_productions mp JOIN order_stages os3 ON os3.id=mp.order_stage_id WHERE os3.order_item_id=$1 AND mp.status<>'CANCELLED'),
+               (SELECT COALESCE(SUM(dl.quantity),0) FROM delivery_permission_lines dl JOIN delivery_permissions dp ON dp.id=dl.delivery_permission_id WHERE dl.order_item_id=$1 AND dp.status<>'CANCELLED')
+             ) AS floor`,[current.rows[0].order_item_id]);
+          const recordedFloor=Number(floorResult.rows[0].floor||0);
+          if(newQuantity+1e-9<recordedFloor)
+            throw new AppError("AGREED_QUANTITY_BELOW_RECORDED","لا يمكن أن تقل الكمية المتفق عليها عن المسجل فعليًا على الطلبية ("+recordedFloor+"): إنتاج معتمد أو إنتاج ماكينات أو أذونات تسليم غير ملغاة",409);
+          const line=await client.query("SELECT quantity FROM production_order_lines WHERE id=$1 AND order_id=$2 FOR UPDATE",[current.rows[0].order_item_id,current.rows[0].order_id]);
+          if(!line.rowCount)throw new AppError("ORDER_LINE_NOT_FOUND","سطر المنتج النهائي غير موجود",404);
+          await client.query("UPDATE production_order_lines SET quantity=$1 WHERE id=$2",[newQuantity,current.rows[0].order_item_id]);
+          await writeAudit(client,{actorUserId:request.user!.userId,actorEmployeeId:request.user!.employeeId??null,action:"update_agreed_quantity",module:"orders",entityType:"production_order_line",entityId:current.rows[0].order_item_id,beforeData:{quantity:Number(line.rows[0].quantity),stagePlannedQuantity:Number(current.rows[0].planned_quantity)},afterData:{quantity:newQuantity,stagePlannedQuantity:newQuantity},metadata:{reason:p.reason,orderStageId:id,recordedFloor},ipAddress:request.ip,userAgent:request.headers["user-agent"]??null});
+        }
+      }
       if(current.rows[0].order_item_id && (p.isFinalProduct===false || p.status==="CANCELLED")) {
         await client.query(
           "DELETE FROM production_order_lines pol WHERE pol.id=$1 AND pol.order_id=$2 AND NOT EXISTS(SELECT 1 FROM order_stages os WHERE os.order_item_id=pol.id)",
@@ -557,12 +643,18 @@ export async function orderRoutes(app: FastifyInstance) {
       orderStageId:z.string().uuid(),
       newRate:z.number().nonnegative(),
       newRateMethod:z.enum(["PER_PIECE","PER_1000","PER_HOUR","PER_DAY","PERCENTAGE"]).optional(),
-      scope:z.enum(["NEW_ONLY","UNPAID_ONLY","ALL"]),
+      scope:z.enum(["NEW_ONLY","UNPAID_ONLY","ALL","NEW_AND_PAID","PAST_UNPAID_ONLY","PAST_PAID_ONLY","PAST_ALL"]),
       reason:z.string().trim().min(2).max(500)
     }).safeParse(request.body);
     if(!parsed.success)throw new AppError("VALIDATION_ERROR","بيانات تغيير سعر الطلبية غير صحيحة",422);
     if(!await canViewOrderFinancials(request.user!.userId))
       throw new AppError("FINANCIAL_PERMISSION_REQUIRED","تغيير أسعار المراحل وإعادة احتساب المستحقات متاح للمخولين ماليًا فقط",403);
+    // Scope groups are independent: "new production" moves the going-forward
+    // stage rate, the other two recalculate already-recorded production.
+    const scope=parsed.data.scope;
+    const includeNew=["NEW_ONLY","UNPAID_ONLY","ALL","NEW_AND_PAID"].includes(scope);
+    const includeUnpaid=["UNPAID_ONLY","ALL","PAST_UNPAID_ONLY","PAST_ALL"].includes(scope);
+    const includePaid=["ALL","NEW_AND_PAID","PAST_PAID_ONLY","PAST_ALL"].includes(scope);
     const result=await withTransaction(async client=>{
       const order=await client.query("SELECT id,code,order_name,status FROM production_orders WHERE id=$1 FOR UPDATE",[orderId]);
       if(!order.rowCount)throw new AppError("ORDER_NOT_FOUND","الطلبية غير موجودة",404);
@@ -573,13 +665,16 @@ export async function orderRoutes(app: FastifyInstance) {
       if(!stage.rowCount)throw new AppError("ORDER_STAGE_NOT_FOUND","المرحلة لا تتبع هذه الطلبية",404);
       const oldRate=stage.rows[0].stage_rate==null?null:Number(stage.rows[0].stage_rate);
       const newRate=parsed.data.newRate;
-      await client.query("UPDATE order_stages SET stage_rate=$1,stage_rate_method=COALESCE($2,stage_rate_method) WHERE id=$3",[newRate,parsed.data.newRateMethod??null,parsed.data.orderStageId]);
+      // Past-only scopes reprice recorded production while the going-forward
+      // stage price stays fixed.
+      if(includeNew)
+        await client.query("UPDATE order_stages SET stage_rate=$1,stage_rate_method=COALESCE($2,stage_rate_method) WHERE id=$3",[newRate,parsed.data.newRateMethod??null,parsed.data.orderStageId]);
       const created=await client.query(
         "INSERT INTO order_price_changes(order_id,order_stage_id,previous_rate,new_rate,new_rate_method,scope,reason,created_by) VALUES($1,$2,$3,$4,$5,$6,$7,$8) RETURNING *",
         [orderId,parsed.data.orderStageId,oldRate,newRate,parsed.data.newRateMethod??stage.rows[0].stage_rate_method??null,parsed.data.scope,parsed.data.reason,request.user!.userId]
       );
       let affected=0,totalDelta=0;
-      if(parsed.data.scope!=="NEW_ONLY"){
+      if(includeUnpaid||includePaid){
         // Serialize price recalculation against payouts by locking affected employees first,
         // using the same employee-before-production lock order as settlement operations.
         await client.query("SELECT e.id FROM employees e WHERE e.id IN (SELECT DISTINCT pe.employee_id FROM production_entries pe WHERE pe.order_stage_id=$1 AND pe.status IN ('PENDING','APPROVED')) ORDER BY e.id FOR UPDATE",[parsed.data.orderStageId]);
@@ -600,7 +695,7 @@ export async function orderRoutes(app: FastifyInstance) {
                   COALESCE((SELECT pci.revised_earning FROM order_price_change_items pci WHERE pci.production_entry_id=pe.id ORDER BY pci.created_at DESC,pci.id DESC LIMIT 1),pe.earning_amount) AS effective_earning
              FROM production_entries pe
             WHERE pe.order_stage_id=$1 AND pe.status IN ('PENDING','APPROVED')
-            ${parsed.data.scope==="UNPAID_ONLY"?`AND (${paidAmountSql})=0`:""}
+            ${includeUnpaid&&!includePaid?`AND (${paidAmountSql})=0`:includePaid&&!includeUnpaid?`AND (${paidAmountSql})>0`:""}
             ORDER BY pe.created_at,pe.id
             FOR UPDATE OF pe`,
           [parsed.data.orderStageId]
@@ -710,7 +805,7 @@ export async function orderRoutes(app: FastifyInstance) {
       ) effective GROUP BY production_entry_id`,[id]),
       pool.query("SELECT p.id AS product_id,p.name AS product_name,pol.quantity,pol.unit_id,u.name AS unit_name FROM production_order_lines pol JOIN products p ON p.id=pol.product_id JOIN units u ON u.id=pol.unit_id WHERE pol.order_id=$1 ORDER BY pol.id",[id])
     ]);
-    const totals=await pool.query(`SELECT COALESCE((SELECT SUM(COALESCE(pe.total_earning_amount,pe.earning_amount)) FROM production_entries pe JOIN order_stages os ON os.id=pe.order_stage_id WHERE os.order_id=$1 AND pe.status='APPROVED'),0)+COALESCE((SELECT SUM(pci.delta_amount) FROM order_price_change_items pci JOIN production_entries pe ON pe.id=pci.production_entry_id JOIN order_stages os ON os.id=pe.order_stage_id WHERE os.order_id=$1 AND pe.status='APPROVED' AND pci.ledger_adjustment=TRUE),0) AS production_cost,COALESCE((SELECT SUM(total_cost) FROM stock_movements WHERE order_id=$1 AND movement_type='OUT' AND reference_type IS DISTINCT FROM 'DELIVERY'),0) AS stock_out_cost,COALESCE((SELECT SUM(ae.amount-COALESCE((SELECT SUM(er.amount) FROM accounting_expense_reversals er WHERE er.expense_id=ae.id),0)) FROM accounting_expenses ae WHERE ae.order_id=$1 AND ae.category IS DISTINCT FROM 'WORKER_PAYMENT'),0)+COALESCE((SELECT SUM(ev.amount) FROM worker_payment_settlement_difference_events ev WHERE ev.target_order_id=$1 AND ev.event_type='TRANSFERRED_TO_SOURCE_ORDER' AND NOT EXISTS(SELECT 1 FROM worker_payment_settlement_difference_events rv WHERE rv.reverses_event_id=ev.id)),0) AS order_expenses`,[id]);
+    const totals=await pool.query(`SELECT COALESCE((SELECT SUM(COALESCE(pe.total_earning_amount,pe.earning_amount)) FROM production_entries pe JOIN order_stages os ON os.id=pe.order_stage_id WHERE os.order_id=$1 AND pe.status='APPROVED'),0)+COALESCE((SELECT SUM(pci.delta_amount) FROM order_price_change_items pci JOIN production_entries pe ON pe.id=pci.production_entry_id JOIN order_stages os ON os.id=pe.order_stage_id WHERE os.order_id=$1 AND pe.status='APPROVED' AND pci.ledger_adjustment=TRUE),0) AS production_cost,(COALESCE((SELECT SUM(total_cost) FROM stock_movements WHERE order_id=$1 AND movement_type='OUT' AND reference_type IS DISTINCT FROM 'DELIVERY'),0)-${stockCountReversalSql("$1")}) AS stock_out_cost,COALESCE((SELECT SUM(ae.amount-COALESCE((SELECT SUM(er.amount) FROM accounting_expense_reversals er WHERE er.expense_id=ae.id),0)) FROM accounting_expenses ae WHERE ae.order_id=$1 AND ae.category IS DISTINCT FROM 'WORKER_PAYMENT'),0)+COALESCE((SELECT SUM(ev.amount) FROM worker_payment_settlement_difference_events ev WHERE ev.target_order_id=$1 AND ev.event_type='TRANSFERRED_TO_SOURCE_ORDER' AND NOT EXISTS(SELECT 1 FROM worker_payment_settlement_difference_events rv WHERE rv.reverses_event_id=ev.id)),0) AS order_expenses`,[id]);
     const paidMap=new Map<string,number>(payments.rows.map((x:{production_entry_id:string;paid_amount:string|number})=>[x.production_entry_id,Number(x.paid_amount)]));
     const productionWithPayments=production.rows.map((x:{id:string;total_earning_amount?:string|number;earning_amount:string|number;price_adjustment_amount?:string|number})=>({
       ...x,
@@ -721,9 +816,9 @@ export async function orderRoutes(app: FastifyInstance) {
     const canViewFinancials=await canViewOrderFinancials(request.user!.userId);
     if(!canViewFinancials){
       const {contract_value:_contractValue,...safeOrder}=dashboardData.order;
-      const safeStages=dashboardData.stages.map(({stage_rate,stage_rate_method,stage_expense_cost,...stage}:Record<string,unknown>)=>stage);
-      const safeProduction=dashboardData.production.map(({earning_amount,bonus_amount,deduction_amount,total_earning_amount,price_adjustment_amount,paid_amount,remaining_amount,...entry}:Record<string,unknown>)=>entry);
-      const safeMovements=dashboardData.movements.map(({unit_cost,total_cost,...movement}:Record<string,unknown>)=>movement);
+      const safeStages=dashboardData.stages.map(({stage_rate:_stageRate,stage_rate_method:_stageRateMethod,stage_expense_cost:_stageExpenseCost,...stage}:Record<string,unknown>)=>stage);
+      const safeProduction=dashboardData.production.map(({earning_amount:_earningAmount,bonus_amount:_bonusAmount,deduction_amount:_deductionAmount,total_earning_amount:_totalEarningAmount,price_adjustment_amount:_priceAdjustmentAmount,paid_amount:_paidAmount,remaining_amount:_remainingAmount,...entry}:Record<string,unknown>)=>entry);
+      const safeMovements=dashboardData.movements.map(({unit_cost:_unitCost,total_cost:_totalCost,...movement}:Record<string,unknown>)=>movement);
       return {data:{...dashboardData,order:safeOrder,stages:safeStages,production:safeProduction,movements:safeMovements,totals:null}};
     }
     return {data:dashboardData};
@@ -992,7 +1087,7 @@ export async function orderRoutes(app: FastifyInstance) {
     return reply.code(idempotentReplay?200:201).send({data:row,idempotentReplay});
   });
 
-  app.get("/api/machine-production", { preHandler: [authenticateRequest, requirePermission("machine_production.view")] }, async (request) => {
+  app.get("/api/machine-production", { preHandler: [authenticateRequest, requirePermission("machine_production.view")] }, async () => {
     const r=await pool.query(
       `SELECT mp.id,mp.code,mp.machine_id,mp.employee_id,mp.order_stage_id,mp.production_type_id,
               mp.laser_design_version_id,mp.cycles_count,mp.expected_quantity,

@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import type { FastifyInstance } from "fastify";
 import { createHash } from "node:crypto";
 import { z } from "zod";
@@ -19,10 +20,26 @@ function cairoWallTimeToUtc(wall:Date):Date{const parts=new Intl.DateTimeFormat(
 function parseTimestamp(raw:string):Date|null{if(!raw)return null;if(/(?:Z|[+-]\d{2}:?\d{2})$/i.test(raw)){const absolute=new Date(raw);return Number.isNaN(absolute.getTime())?null:absolute;}let wall:Date;if(/^\d+(?:\.\d+)?$/.test(raw)){const n=Number(raw);if(n<=20000||n>=80000)return null;wall=new Date(Date.UTC(1899,11,30)+n*86400000);}else if(/^\d{4}-\d{2}-\d{2}(?:[ T]+\d{1,2}:\d{2}(?::\d{2})?)?$/.test(raw)){const m=raw.match(/^(\d{4})-(\d{2})-(\d{2})(?:[ T]+(\d{1,2}):(\d{2})(?::(\d{2}))?)?$/);if(!m)return null;const year=Number(m[1]),month=Number(m[2]),day=Number(m[3]);wall=new Date(Date.UTC(year,month-1,day,Number(m[4]??0),Number(m[5]??0),Number(m[6]??0)));if(wall.getUTCFullYear()!==year||wall.getUTCMonth()!==month-1||wall.getUTCDate()!==day)return null;}else{const m=raw.match(/^(\d{1,2})[/.-](\d{1,2})[/.-](\d{4})(?:[ T]+(\d{1,2}):(\d{2})(?::(\d{2}))?)?(?:\s*(AM|PM))?$/i);if(m){const a=Number(m[1]),b=Number(m[2]);let month:number,day:number;if(a>12){day=a;month=b;}else if(b>12){month=a;day=b;}else{day=a;month=b;}let hour=Number(m[4]??0);const ampm=(m[7]??"").toUpperCase();if(ampm==="PM"&&hour<12)hour+=12;if(ampm==="AM"&&hour===12)hour=0;wall=new Date(Date.UTC(Number(m[3]),month-1,day,hour,Number(m[5]??0),Number(m[6]??0)));if(wall.getUTCFullYear()!==Number(m[3])||wall.getUTCMonth()!==month-1||wall.getUTCDate()!==day)return null;}else{const parsed=new Date(raw);if(Number.isNaN(parsed.getTime()))return null;wall=new Date(Date.UTC(parsed.getFullYear(),parsed.getMonth(),parsed.getDate(),parsed.getHours(),parsed.getMinutes(),parsed.getSeconds(),parsed.getMilliseconds()));}}return cairoWallTimeToUtc(wall);}
 function statusFrom(raw:string):string{const s=raw.toLowerCase().replace(/[_-]+/g," ").replace(/\s+/g," ").trim();if(s==="c/in"||s==="in"||s==="check in"||s.includes("check in "))return "IN";if(s==="c/out"||s==="out"||s==="check out"||s.includes("check out "))return "OUT";if(s.includes("overtime in"))return "OVERTIME_IN";if(s.includes("overtime out"))return "OVERTIME_OUT";return "UNKNOWN";}
 
-function cairoDateKey(date:Date):string{const parts=new Intl.DateTimeFormat("en-CA",{timeZone:"Africa/Cairo",year:"numeric",month:"2-digit",day:"2-digit"}).formatToParts(date);const get=(type:string)=>parts.find(p=>p.type===type)?.value??"";return get("year")+"-"+get("month")+"-"+get("day");}
-function cairoMinute(date:Date):number{const parts=new Intl.DateTimeFormat("en-GB",{timeZone:"Africa/Cairo",hour:"2-digit",minute:"2-digit",hourCycle:"h23"}).formatToParts(date);return Number(parts.find(p=>p.type==="hour")?.value??0)*60+Number(parts.find(p=>p.type==="minute")?.value??0);}
 function addDateKey(key:string,days:number):string{const d=new Date(key+"T00:00:00Z");d.setUTCDate(d.getUTCDate()+days);return d.toISOString().slice(0,10);}
 function minutesOfTime(value:string|null|undefined):number|null{if(!value)return null;const parts=value.slice(0,5).split(":");const h=Number(parts[0]??0),m=Number(parts[1]??0);return h*60+m;}
+
+// Compares permission windows on the requested date's minute axis: a cross-midnight row
+// (end before start) extends past 1440, and a row dated the previous day shifts back by 1440
+// so its after-midnight spill is still caught. Checks the requested date and the day before.
+async function permissionWindowOverlaps(client:{query:(sql:string,args?:unknown[])=>Promise<{rows:Array<{permission_date:string;starts_at:string;ends_at:string}>}>},employeeId:string,date:string,start:number,end:number):Promise<boolean>{
+ const rows=(await client.query(`SELECT permission_date::text,starts_at::text,ends_at::text FROM attendance_permission_requests
+  WHERE employee_id=$1 AND permission_date IN ($2::date,$2::date-1) AND status IN ('PENDING','APPROVED')`,[employeeId,date])).rows;
+ const newEnd=end>start?end:end+1440;
+ for(const row of rows){
+  const s=minutesOfTime(String(row.starts_at)),e=minutesOfTime(String(row.ends_at));
+  if(s===null||e===null)continue;
+  const rowEnd=e>s?e:e+1440;
+  const dayOffset=Math.round((new Date(String(row.permission_date).slice(0,10)+"T00:00:00Z").getTime()-new Date(date+"T00:00:00Z").getTime())/86400000);
+  const shift=dayOffset*1440;
+  if(start<rowEnd+shift&&s+shift<newEnd)return true;
+ }
+ return false;
+}
 
 export async function attendanceRoutes(app:FastifyInstance){
  app.get("/api/attendance",{preHandler:[authenticateRequest,requirePermission("attendance.view")]},async request=>{
@@ -113,9 +130,9 @@ export async function attendanceRoutes(app:FastifyInstance){
  });
  app.delete("/api/attendance/imported-data",{preHandler:[authenticateRequest,requirePermission("attendance.manage")]},async request=>{
   const result=await withTransaction(async client=>{
-   const counts=(await client.query("SELECT (SELECT count(*)::int FROM attendance_punches) punches,(SELECT count(*)::int FROM attendance_import_batches) batches")).rows[0] as {punches:number;batches:number};
+   const counts=(await client.query("SELECT (SELECT count(*)::int FROM attendance_punches WHERE batch_id IS NOT NULL) punches,(SELECT count(*)::int FROM attendance_import_batches) batches")).rows[0] as {punches:number;batches:number};
    // Keep schedule/device mappings and the audit trail; remove only imported punches and their batch history.
-   await client.query("DELETE FROM attendance_punches");
+   await client.query("DELETE FROM attendance_punches WHERE batch_id IS NOT NULL");
    await client.query("DELETE FROM attendance_import_batches");
    await writeAudit(client,{actorUserId:request.user!.userId,actorEmployeeId:request.user!.employeeId,action:"clear_imported_data",module:"attendance",entityType:"attendance_import_batch",metadata:{deletedPunches:counts.punches,deletedBatches:counts.batches,scope:"attendance imports only"},ipAddress:request.ip,userAgent:request.headers["user-agent"]??null});
    return counts;
@@ -169,9 +186,34 @@ export async function attendanceRoutes(app:FastifyInstance){
   return {data:result};
  });
 
+ app.post("/api/attendance/punches/manual",{preHandler:[authenticateRequest,requirePermission("attendance.review")]},async request=>{
+  const parsed=z.object({
+   employeeId:z.string().uuid(),
+   status:z.enum(["IN","OUT","OVERTIME_IN","OVERTIME_OUT"]),
+   punchAt:z.string().datetime({offset:true}),
+   reason:z.string().trim().min(2).max(500)
+  }).safeParse(request.body);
+  if(!parsed.success)throw new AppError("VALIDATION_ERROR","اختر الموظف والنوع والوقت واكتب سبب الإضافة",422);
+  const d=parsed.data,at=new Date(d.punchAt);
+  if(at.getTime()>Date.now()+5*60*1000)throw new AppError("PUNCH_IN_FUTURE","لا يمكن إضافة بصمة بوقت في المستقبل",422);
+  const saved=await withTransaction(async client=>{
+   const employee=await client.query("SELECT e.id,s.device_code FROM employees e LEFT JOIN attendance_employee_settings s ON s.employee_id=e.id WHERE e.id=$1",[d.employeeId]);
+   if(!employee.rowCount)throw new AppError("EMPLOYEE_NOT_FOUND","الموظف غير موجود",404);
+   const near=await client.query("SELECT id FROM attendance_punches WHERE employee_id=$1 AND status=$2 AND review_status<>'REJECTED' AND punch_at BETWEEN $3::timestamptz-interval '2 minutes' AND $3::timestamptz+interval '2 minutes' LIMIT 1",[d.employeeId,d.status,d.punchAt]);
+   if(near.rowCount)throw new AppError("DUPLICATE_PUNCH","يوجد بصمة بنفس النوع في نفس الوقت تقريبًا",409);
+   const deviceCode=(employee.rows[0].device_code as string|null)||"MANUAL";
+   const inserted=await client.query(`INSERT INTO attendance_punches(batch_id,employee_id,device_code,punch_at,status,verify_method,suspicious,review_status,raw_record,external_key,reviewed_by,reviewed_at)
+    VALUES(NULL,$1,$2,$3::timestamptz,$4,'UNKNOWN',false,'APPROVED',$5::jsonb,$6,$7,now()) RETURNING id,employee_id,device_code,punch_at,status,review_status`,
+    [d.employeeId,deviceCode,d.punchAt,d.status,JSON.stringify({manual:true,reason:d.reason,addedBy:request.user!.userId}),"manual:"+randomUUID(),request.user!.userId]);
+   await writeAudit(client,{actorUserId:request.user!.userId,actorEmployeeId:request.user!.employeeId,action:"add_manual_attendance_punch",module:"attendance",entityType:"attendance_punch",entityId:inserted.rows[0].id,ipAddress:request.ip,userAgent:request.headers["user-agent"]??null,afterData:inserted.rows[0],metadata:{reason:d.reason,employeeId:d.employeeId,status:d.status,punchAt:d.punchAt}});
+   return inserted.rows[0];
+  });
+  return {data:saved};
+ });
+
  const manualDaySchema=z.object({
   employeeId:z.string().uuid(),date:z.string().date(),
-  status:z.enum(["PRESENT","ABSENT","DAY_OFF","MISSING_PUNCH","MANUAL"]),
+  status:z.enum(["PRESENT","ABSENT","DAY_OFF","MISSING_PUNCH","MANUAL","UNPAID_LEAVE"]),
   firstIn:z.string().regex(timePattern).nullable().optional(),
   lastOut:z.string().regex(timePattern).nullable().optional(),
   workedMinutes:z.number().int().min(0).max(1440),
@@ -233,14 +275,12 @@ export async function attendanceRoutes(app:FastifyInstance){
   if(!parsed.success)throw new AppError("VALIDATION_ERROR","بيانات طلب الإذن غير صحيحة؛ يجب تحديد التاريخ والوقت والسبب",422);
   const employeeId=request.user!.employeeId;if(!employeeId)throw new AppError("EMPLOYEE_LINK_REQUIRED","الحساب غير مرتبط بملف موظف",403);
   const d=parsed.data;const start=minutesOfTime(d.startsAt),end=minutesOfTime(d.endsAt);
-  if(start===null||end===null||end<=start)throw new AppError("INVALID_PERMISSION_TIME","وقت نهاية الإذن يجب أن يكون بعد بدايته في نفس اليوم",422);
-  const duration=end-start;if(duration>720)throw new AppError("PERMISSION_TOO_LONG","مدة الإذن لا يمكن أن تتجاوز 12 ساعة",422);
+  // End before start means the permission crosses midnight into the next day (23:30 -> 00:30).
+  if(start===null||end===null||end===start)throw new AppError("INVALID_PERMISSION_TIME","وقت نهاية الإذن يجب أن يختلف عن وقت بدايتها؛ لو الإذن يمتد بعد منتصف الليل حدد وقت النهاية في اليوم التالي",422);
+  const duration=end>start?end-start:1440-start+end;if(duration>720)throw new AppError("PERMISSION_TOO_LONG","مدة الإذن لا يمكن أن تتجاوز 12 ساعة",422);
   const saved=await withTransaction(async client=>{
    await client.query("SELECT pg_advisory_xact_lock(hashtext($1),hashtext($2))",[employeeId,d.date]);
-   const overlap=await client.query(`SELECT id FROM attendance_permission_requests
-    WHERE employee_id=$1 AND permission_date=$2::date AND status IN ('PENDING','APPROVED')
-      AND starts_at < $4::time AND ends_at > $3::time LIMIT 1`,[employeeId,d.date,d.startsAt,d.endsAt]);
-   if(overlap.rowCount)throw new AppError("PERMISSION_OVERLAP","يوجد طلب إذن آخر متداخل في نفس اليوم",409);
+   if(await permissionWindowOverlaps(client,employeeId,d.date,start,end))throw new AppError("PERMISSION_OVERLAP","يوجد طلب إذن آخر متداخل في نفس اليوم",409);
    const result=await client.query(`INSERT INTO attendance_permission_requests(employee_id,permission_date,starts_at,ends_at,duration_minutes,permission_type,reason,requested_by)
     VALUES($1,$2::date,$3::time,$4::time,$5,NULL,$6,$7) RETURNING *`,[employeeId,d.date,d.startsAt,d.endsAt,duration,d.reason,request.user!.userId]);
    await writeAudit(client,{actorUserId:request.user!.userId,actorEmployeeId:employeeId,action:"create_attendance_permission",module:"attendance",entityType:"attendance_permission_request",entityId:result.rows[0].id,afterData:result.rows[0],ipAddress:request.ip,userAgent:request.headers["user-agent"]??null});
@@ -252,14 +292,12 @@ export async function attendanceRoutes(app:FastifyInstance){
   const parsed=z.object({employeeId:z.string().uuid(),date:z.string().date(),startsAt:z.string().regex(timePattern),endsAt:z.string().regex(timePattern),type:z.enum(["PAID","UNPAID"]),reason:z.string().trim().min(2).max(500)}).safeParse(request.body);
   if(!parsed.success)throw new AppError("VALIDATION_ERROR","بيانات الإذن الإداري غير صحيحة",422);
   const d=parsed.data,start=minutesOfTime(d.startsAt),end=minutesOfTime(d.endsAt);
-  if(start===null||end===null||end<=start)throw new AppError("INVALID_PERMISSION_TIME","وقت نهاية الإذن يجب أن يكون بعد بدايته في نفس اليوم",422);
-  const duration=end-start;if(duration>720)throw new AppError("PERMISSION_TOO_LONG","مدة الإذن لا يمكن أن تتجاوز 12 ساعة",422);
+  if(start===null||end===null||end===start)throw new AppError("INVALID_PERMISSION_TIME","وقت نهاية الإذن يجب أن يختلف عن وقت بدايتها؛ لو الإذن يمتد بعد منتصف الليل حدد وقت النهاية في اليوم التالي",422);
+  const duration=end>start?end-start:1440-start+end;if(duration>720)throw new AppError("PERMISSION_TOO_LONG","مدة الإذن لا يمكن أن تتجاوز 12 ساعة",422);
   const saved=await withTransaction(async client=>{
    await client.query("SELECT pg_advisory_xact_lock(hashtext($1),hashtext($2))",[d.employeeId,d.date]);
    if(!(await client.query("SELECT id FROM employees WHERE id=$1",[d.employeeId])).rowCount)throw new AppError("EMPLOYEE_NOT_FOUND","الموظف غير موجود",404);
-   const overlap=await client.query(`SELECT id FROM attendance_permission_requests WHERE employee_id=$1 AND permission_date=$2::date
-    AND status IN ('PENDING','APPROVED') AND starts_at < $4::time AND ends_at > $3::time LIMIT 1`,[d.employeeId,d.date,d.startsAt,d.endsAt]);
-   if(overlap.rowCount)throw new AppError("PERMISSION_OVERLAP","يوجد إذن آخر متداخل مع الفترة المحددة",409);
+   if(await permissionWindowOverlaps(client,d.employeeId,d.date,start,end))throw new AppError("PERMISSION_OVERLAP","يوجد إذن آخر متداخل مع الفترة المحددة",409);
    const result=await client.query(`INSERT INTO attendance_permission_requests(employee_id,permission_date,starts_at,ends_at,duration_minutes,permission_type,reason,status,requested_by,reviewed_by,reviewed_at,review_note)
     VALUES($1,$2::date,$3::time,$4::time,$5,$6,$7,'APPROVED',$8,$8,now(),'تم الإنشاء والاعتماد مباشرة بواسطة مسؤول الحضور') RETURNING *`,
     [d.employeeId,d.date,d.startsAt,d.endsAt,duration,d.type,d.reason,request.user!.userId]);

@@ -1,3 +1,5 @@
+import { findAutoBonusRule, previewAutoBonusRule } from "./bonus-rules.routes.js";
+import { productionPaidSql, paymentAllocatedSql } from "../payments/settlement-calculation.js";
 import type { FastifyInstance } from "fastify";
 
 const differenceAllocatedSql = `COALESCE((SELECT SUM(ev.amount)
@@ -14,6 +16,7 @@ import { AppError } from "../../http/errors.js";
 import { writeAudit } from "../audit/audit.service.js";
 import { authenticateRequest } from "../auth/auth.middleware.js";
 import { requireAnyPermission, requirePermission } from "../rbac/permission.guard.js";
+import { parseBulkMessage } from "./bulk-entry.js";
 import { verifyPassword } from "../auth/auth.service.js";
 import { hasPermission } from "../rbac/rbac.service.js";
 import { createInventoryLot } from "../warehouse/inventory-lots.service.js";
@@ -108,6 +111,66 @@ export async function productionRoutes(app: FastifyInstance) {
     return { data: result.rows };
   });
 
+  // Minimal lookup bundle for production entry/recording roles that lack the
+  // master-data view permissions (orders.view, products.view, shifts.view, employees.lookup).
+  // Returns identifiers and display names only — no rates, costs, or financial fields.
+  // orderStages mirrors the non-financial /api/order-stages shape: stage_rate and
+  // stage_rate_unit_id are never included; stage_rate_method stays because the
+  // non-financial order-stages response already exposes it and the production form
+  // needs it to resolve the wage calculation method.
+  // Bulk entry step 1: turn a pasted message into draft rows. Read-only, writes nothing.
+  // Rows are registered afterwards one by one through the normal POST /api/production,
+  // so every business rule, period lock and duplicate check still applies per row.
+  app.post("/api/production/bulk-parse", {
+    preHandler: [authenticateRequest, requirePermission("production.create")]
+  }, async (request) => {
+    const parsed = z.object({ message: z.string().trim().min(5).max(20000) }).safeParse(request.body);
+    if (!parsed.success) throw new AppError("VALIDATION_ERROR", "الصق رسالة الإنتاج", 422);
+    const [employees, orders, shifts, shiftLeaders, orderStages] = await Promise.all([
+      pool.query("SELECT id,code,full_name FROM employees WHERE is_active=TRUE"),
+      pool.query("SELECT id,code,order_name FROM production_orders WHERE status NOT IN ('CANCELLED','COMPLETED') ORDER BY created_at DESC LIMIT 500"),
+      pool.query("SELECT id,name FROM shifts WHERE is_active=TRUE"),
+      pool.query(`SELECT sl.shift_id,sl.employee_id,e.full_name AS employee_name
+        FROM shift_leaders sl JOIN employees e ON e.id=sl.employee_id WHERE sl.is_active=TRUE`),
+      pool.query(`SELECT os.id,os.order_id,s.id AS stage_id,s.name AS stage_name,os.output_product_id
+        FROM order_stages os JOIN production_orders o ON o.id=os.order_id JOIN stages s ON s.id=os.stage_id
+        WHERE os.status <> 'CANCELLED' AND o.status NOT IN ('COMPLETED','CANCELLED')
+        ORDER BY o.created_at DESC,os.sequence_no LIMIT 3000`)
+    ]);
+    return { data: parseBulkMessage(parsed.data.message, {
+      employees: employees.rows, orders: orders.rows, shifts: shifts.rows,
+      shiftLeaders: shiftLeaders.rows, orderStages: orderStages.rows
+    }) };
+  });
+
+  app.get("/api/production/lookup-data", {
+    preHandler: [authenticateRequest, requireAnyPermission(["production.create","all"],["production.view","all"],["machine_production.create","all"],["machine_production.view","all"])]
+  }, async () => {
+    const [employees, orders, products, shifts, shiftLeaders, orderStages] = await Promise.all([
+      pool.query("SELECT id,code,full_name,is_active FROM employees WHERE is_active=TRUE ORDER BY code"),
+      pool.query("SELECT id,code,order_name,status FROM production_orders WHERE status <> 'CANCELLED' ORDER BY created_at DESC LIMIT 500"),
+      pool.query("SELECT id,code,name FROM products WHERE is_active=TRUE ORDER BY code"),
+      pool.query(`SELECT s.id,s.code,s.name,g.name AS rate_group_name
+        FROM shifts s LEFT JOIN rate_groups g ON g.id=s.rate_group_id
+        WHERE s.is_active=TRUE ORDER BY s.code`),
+      pool.query(`SELECT sl.id,sl.shift_id,s.name AS shift_name,sl.employee_id,e.full_name AS employee_name,sl.assignment_type
+        FROM shift_leaders sl JOIN shifts s ON s.id=sl.shift_id JOIN employees e ON e.id=sl.employee_id
+        WHERE sl.is_active=TRUE ORDER BY s.code,e.code`),
+      pool.query(`SELECT os.id,os.order_id,o.code AS order_code,o.order_name,s.id AS stage_id,s.name AS stage_name,p.id AS output_product_id,p.name AS output_product_name,os.sequence_no,os.status,os.planned_quantity,os.completed_quantity,os.stage_rate_method,os.production_type_id,os.is_final_product
+        FROM order_stages os JOIN production_orders o ON o.id=os.order_id JOIN stages s ON s.id=os.stage_id LEFT JOIN products p ON p.id=os.output_product_id
+        WHERE os.status <> 'CANCELLED' AND o.status NOT IN ('COMPLETED','CANCELLED')
+        ORDER BY o.created_at DESC,os.sequence_no LIMIT 2000`)
+    ]);
+    return { data: {
+      employees: employees.rows,
+      orders: orders.rows,
+      products: products.rows,
+      shifts: shifts.rows,
+      shiftLeaders: shiftLeaders.rows,
+      orderStages: orderStages.rows
+    } };
+  });
+
   app.get("/api/production", {
     preHandler: [authenticateRequest, requirePermission("production.view")]
   }, async (request) => {
@@ -134,8 +197,14 @@ export async function productionRoutes(app: FastifyInstance) {
 
     const client = await pool.connect();
     let workerOnly = false;
+    let canViewFinancials = false;
+    let canEditAll = false;
+    let canEditOwn = false;
     try {
       workerOnly = await isWorker(client, request.user!.userId);
+      canViewFinancials = await hasPermission(client, request.user!.userId, "worker_payments.pay", "all");
+      canEditAll = await hasPermission(client, request.user!.userId, "production.edit", "all");
+      canEditOwn = await hasPermission(client, request.user!.userId, "production.edit_own", "own");
     } finally {
       client.release();
     }
@@ -169,6 +238,11 @@ export async function productionRoutes(app: FastifyInstance) {
     }
     if (query.data.from) { params.push(query.data.from); where.push(`p.work_date >= $${params.length}`); }
     if (query.data.to) { params.push(query.data.to); where.push(`p.work_date <= $${params.length}`); }
+
+    const paidSql = `COALESCE((SELECT SUM(a.amount-COALESCE((SELECT SUM(r.amount) FROM worker_payment_allocation_reversals r WHERE r.allocation_source='WORKER_PAYMENT_ORDER' AND r.source_allocation_id=a.id),0)) FROM worker_payment_order_allocations a WHERE a.production_entry_id=p.id AND NOT EXISTS(SELECT 1 FROM employee_earnings_settlements es_dupe JOIN employee_earnings_settlement_allocations esa_dupe ON esa_dupe.settlement_id=es_dupe.id WHERE es_dupe.worker_payment_id=a.worker_payment_id)),0)
+      + COALESCE((SELECT SUM(wpa.amount-COALESCE((SELECT SUM(r.amount) FROM worker_payment_allocation_reversals r WHERE r.allocation_source='WORKER_PAYMENT_LEGACY' AND r.source_allocation_id=wpa.id),0)) FROM worker_payment_allocations wpa WHERE wpa.production_entry_id=p.id AND NOT EXISTS(SELECT 1 FROM employee_earnings_settlements es_dupe JOIN employee_earnings_settlement_allocations esa_dupe ON esa_dupe.settlement_id=es_dupe.id WHERE es_dupe.worker_payment_id=wpa.worker_payment_id) AND NOT EXISTS(SELECT 1 FROM worker_payment_order_allocations owa WHERE owa.worker_payment_id=wpa.worker_payment_id)),0)
+      + COALESCE((SELECT SUM(a.amount-COALESCE((SELECT SUM(r.amount) FROM worker_payment_allocation_reversals r WHERE r.allocation_source='EMPLOYEE_EARNINGS_SETTLEMENT' AND r.source_allocation_id=a.id),0)) FROM employee_earnings_settlement_allocations a WHERE a.production_entry_id=p.id),0)
+        + ${differenceAllocatedSql}`;
 
     const paymentStatusSql = `CASE
       WHEN EXISTS(SELECT 1 FROM worker_payments wp
@@ -207,25 +281,15 @@ export async function productionRoutes(app: FastifyInstance) {
       filterParams
     );
     const total = Number(countResult.rows[0]?.total ?? 0);
-    const weeksResult = await pool.query("SELECT COUNT(DISTINCT date_trunc('week', work_date))::int AS total_weeks FROM production_entries WHERE status <> 'CANCELLED'");
-    const totalWeeks = Number(weeksResult.rows[0]?.total_weeks ?? 0);
-    params.push(query.data.limit, (query.data.page - 1) * query.data.limit);
 
-    const result = await pool.query(
-      `SELECT p.id,p.code,to_char(p.work_date,'YYYY-MM-DD') AS work_date,p.responsible_name,p.employee_id,p.shift_id,p.shift_leader_employee_id,p.product_id,p.stage_id,p.base_amount,p.hours_worked,p.quantity,p.rate_snapshot,p.wage_type_method_snapshot AS rate_method,p.earning_amount,p.bonus_amount,p.deduction_amount,
-              (SELECT a.reason FROM employee_earnings_adjustments a WHERE a.production_entry_id=p.id AND a.adjustment_type='BONUS' ORDER BY a.created_at DESC LIMIT 1) AS bonus_reason,
-              (SELECT a.reason FROM employee_earnings_adjustments a WHERE a.production_entry_id=p.id AND a.adjustment_type='DEDUCTION' ORDER BY a.created_at DESC LIMIT 1) AS deduction_reason,
-              p.total_earning_amount,p.status,
-              COALESCE((SELECT SUM(a.amount-COALESCE((SELECT SUM(r.amount) FROM worker_payment_allocation_reversals r WHERE r.allocation_source='WORKER_PAYMENT_ORDER' AND r.source_allocation_id=a.id),0)) FROM worker_payment_order_allocations a WHERE a.production_entry_id=p.id AND NOT EXISTS(SELECT 1 FROM employee_earnings_settlements es_dupe JOIN employee_earnings_settlement_allocations esa_dupe ON esa_dupe.settlement_id=es_dupe.id WHERE es_dupe.worker_payment_id=a.worker_payment_id)),0)
-                + COALESCE((SELECT SUM(wpa.amount-COALESCE((SELECT SUM(r.amount) FROM worker_payment_allocation_reversals r WHERE r.allocation_source='WORKER_PAYMENT_LEGACY' AND r.source_allocation_id=wpa.id),0)) FROM worker_payment_allocations wpa WHERE wpa.production_entry_id=p.id AND NOT EXISTS(SELECT 1 FROM employee_earnings_settlements es_dupe JOIN employee_earnings_settlement_allocations esa_dupe ON esa_dupe.settlement_id=es_dupe.id WHERE es_dupe.worker_payment_id=wpa.worker_payment_id) AND NOT EXISTS(SELECT 1 FROM worker_payment_order_allocations owa WHERE owa.worker_payment_id=wpa.worker_payment_id)),0)
-                + COALESCE((SELECT SUM(a.amount-COALESCE((SELECT SUM(r.amount) FROM worker_payment_allocation_reversals r WHERE r.allocation_source='EMPLOYEE_EARNINGS_SETTLEMENT' AND r.source_allocation_id=a.id),0)) FROM employee_earnings_settlement_allocations a WHERE a.production_entry_id=p.id),0)
-        + ${differenceAllocatedSql} AS paid_amount,
-              GREATEST(COALESCE(p.total_earning_amount,p.earning_amount,0)
+    // Do not execute per-row payment/reversal aggregates for users who cannot see them.
+    // The paymentStatus filter remains unchanged and is evaluated only when explicitly requested.
+    const remainingDetailSql = canViewFinancials ? `GREATEST(COALESCE(p.total_earning_amount,p.earning_amount,0)
                 - COALESCE((SELECT SUM(a.amount-COALESCE((SELECT SUM(r.amount) FROM worker_payment_allocation_reversals r WHERE r.allocation_source='WORKER_PAYMENT_ORDER' AND r.source_allocation_id=a.id),0)) FROM worker_payment_order_allocations a WHERE a.production_entry_id=p.id AND NOT EXISTS(SELECT 1 FROM employee_earnings_settlements es_dupe JOIN employee_earnings_settlement_allocations esa_dupe ON esa_dupe.settlement_id=es_dupe.id WHERE es_dupe.worker_payment_id=a.worker_payment_id)),0)
                 - COALESCE((SELECT SUM(wpa.amount-COALESCE((SELECT SUM(r.amount) FROM worker_payment_allocation_reversals r WHERE r.allocation_source='WORKER_PAYMENT_LEGACY' AND r.source_allocation_id=wpa.id),0)) FROM worker_payment_allocations wpa WHERE wpa.production_entry_id=p.id AND NOT EXISTS(SELECT 1 FROM employee_earnings_settlements es_dupe JOIN employee_earnings_settlement_allocations esa_dupe ON esa_dupe.settlement_id=es_dupe.id WHERE es_dupe.worker_payment_id=wpa.worker_payment_id) AND NOT EXISTS(SELECT 1 FROM worker_payment_order_allocations owa WHERE owa.worker_payment_id=wpa.worker_payment_id)),0)
                 - COALESCE((SELECT SUM(a.amount-COALESCE((SELECT SUM(r.amount) FROM worker_payment_allocation_reversals r WHERE r.allocation_source='EMPLOYEE_EARNINGS_SETTLEMENT' AND r.source_allocation_id=a.id),0)) FROM employee_earnings_settlement_allocations a WHERE a.production_entry_id=p.id),0)
-                - ${differenceAllocatedSql},0) AS remaining_amount,
-              CASE
+                - ${differenceAllocatedSql},0)` : "NULL::numeric";
+    const paymentStatusDetailSql = canViewFinancials ? `CASE
                 WHEN EXISTS(SELECT 1 FROM worker_payments wp
                   JOIN accounting_expenses ae ON ae.idempotency_key=wp.idempotency_key AND ae.source_worker_payment_id IS NULL
                   JOIN order_stages os2 ON os2.id=p.order_stage_id
@@ -253,7 +317,22 @@ export async function productionRoutes(app: FastifyInstance) {
                    + COALESCE((SELECT SUM(a.amount-COALESCE((SELECT SUM(r.amount) FROM worker_payment_allocation_reversals r WHERE r.allocation_source='EMPLOYEE_EARNINGS_SETTLEMENT' AND r.source_allocation_id=a.id),0)) FROM employee_earnings_settlement_allocations a WHERE a.production_entry_id=p.id),0)
         + ${differenceAllocatedSql}>0.009 THEN 'PARTIAL'
                 ELSE 'UNPAID'
-              END AS payment_status,
+              END` : "NULL::text";
+
+    const result = await pool.query(
+      `WITH page AS (
+         SELECT p.id
+           FROM production_entries p ${where.length ? "WHERE " + where.join(" AND ") : ""}
+          ORDER BY p.work_date DESC,p.created_at DESC,p.id DESC
+          LIMIT ${query.data.limit} OFFSET ${(query.data.page - 1) * query.data.limit}
+       )
+       SELECT p.id,p.code,to_char(p.work_date,'YYYY-MM-DD') AS work_date,p.responsible_name,p.employee_id,p.shift_id,p.shift_leader_employee_id,p.product_id,p.stage_id,p.base_amount,p.hours_worked,p.quantity,p.rate_snapshot,p.wage_type_method_snapshot AS rate_method,p.earning_amount,p.bonus_amount,p.deduction_amount,
+              (SELECT a.reason FROM employee_earnings_adjustments a WHERE a.production_entry_id=p.id AND a.adjustment_type='BONUS' ORDER BY a.created_at DESC LIMIT 1) AS bonus_reason,
+              (SELECT a.reason FROM employee_earnings_adjustments a WHERE a.production_entry_id=p.id AND a.adjustment_type='DEDUCTION' ORDER BY a.created_at DESC LIMIT 1) AS deduction_reason,
+              p.total_earning_amount,p.status,
+payment_totals.paid_amount,
+              ${remainingDetailSql} AS remaining_amount,
+              ${paymentStatusDetailSql} AS payment_status,
               e.code AS employee_code,e.full_name AS employee_name,
               sle.full_name AS shift_leader_name,
               pr.code AS product_code,pr.name AS product_name,
@@ -261,8 +340,9 @@ export async function productionRoutes(app: FastifyInstance) {
               pt.name AS production_type_name,
               sh.code AS shift_code,sh.name AS shift_name,
               u.code AS unit_code,u.name AS unit_name,
-              p.wage_type_code_snapshot,p.wage_type_method_snapshot,p.order_stage_id,p.production_type_id
-         FROM production_entries p
+              p.wage_type_code_snapshot,p.wage_type_method_snapshot,p.order_stage_id,p.production_type_id,p.submitted_by
+         FROM page page_rows
+         JOIN production_entries p ON p.id=page_rows.id
          JOIN employees e ON e.id=p.employee_id
          LEFT JOIN employees sle ON sle.id=p.shift_leader_employee_id
          JOIN products pr ON pr.id=p.product_id
@@ -270,42 +350,42 @@ export async function productionRoutes(app: FastifyInstance) {
          JOIN shifts sh ON sh.id=p.shift_id
          JOIN units u ON u.id=p.unit_id
          LEFT JOIN production_types pt ON pt.id=p.production_type_id
-        ${where.length ? "WHERE " + where.join(" AND ") : ""}
-        ORDER BY p.work_date DESC,p.created_at DESC
-        LIMIT $${params.length - 1} OFFSET $${params.length}`,
+         CROSS JOIN LATERAL (SELECT ${canViewFinancials ? paidSql : "NULL::numeric"} AS paid_amount) payment_totals
+        ORDER BY p.work_date DESC,p.created_at DESC,p.id DESC`,
       params
     );
 
-    const permissionClient=await pool.connect();
-    let canViewFinancials=false;
-    try{canViewFinancials=await hasPermission(permissionClient,request.user!.userId,"worker_payments.pay","all")}
-    finally{permissionClient.release()}
-    const paidSql = `COALESCE((SELECT SUM(a.amount-COALESCE((SELECT SUM(r.amount) FROM worker_payment_allocation_reversals r WHERE r.allocation_source='WORKER_PAYMENT_ORDER' AND r.source_allocation_id=a.id),0)) FROM worker_payment_order_allocations a WHERE a.production_entry_id=p.id AND NOT EXISTS(SELECT 1 FROM employee_earnings_settlements es_dupe JOIN employee_earnings_settlement_allocations esa_dupe ON esa_dupe.settlement_id=es_dupe.id WHERE es_dupe.worker_payment_id=a.worker_payment_id)),0)
-      + COALESCE((SELECT SUM(wpa.amount-COALESCE((SELECT SUM(r.amount) FROM worker_payment_allocation_reversals r WHERE r.allocation_source='WORKER_PAYMENT_LEGACY' AND r.source_allocation_id=wpa.id),0)) FROM worker_payment_allocations wpa WHERE wpa.production_entry_id=p.id AND NOT EXISTS(SELECT 1 FROM employee_earnings_settlements es_dupe JOIN employee_earnings_settlement_allocations esa_dupe ON esa_dupe.settlement_id=es_dupe.id WHERE es_dupe.worker_payment_id=wpa.worker_payment_id) AND NOT EXISTS(SELECT 1 FROM worker_payment_order_allocations owa WHERE owa.worker_payment_id=wpa.worker_payment_id)),0)
-      + COALESCE((SELECT SUM(a.amount-COALESCE((SELECT SUM(r.amount) FROM worker_payment_allocation_reversals r WHERE r.allocation_source='EMPLOYEE_EARNINGS_SETTLEMENT' AND r.source_allocation_id=a.id),0)) FROM employee_earnings_settlement_allocations a WHERE a.production_entry_id=p.id),0)
-        + ${differenceAllocatedSql}`;
     const remainingSql = `GREATEST(COALESCE(p.total_earning_amount,p.earning_amount,0)
       - COALESCE((SELECT SUM(a.amount-COALESCE((SELECT SUM(r.amount) FROM worker_payment_allocation_reversals r WHERE r.allocation_source='WORKER_PAYMENT_ORDER' AND r.source_allocation_id=a.id),0)) FROM worker_payment_order_allocations a WHERE a.production_entry_id=p.id AND NOT EXISTS(SELECT 1 FROM employee_earnings_settlements es_dupe JOIN employee_earnings_settlement_allocations esa_dupe ON esa_dupe.settlement_id=es_dupe.id WHERE es_dupe.worker_payment_id=a.worker_payment_id)),0)
       - COALESCE((SELECT SUM(wpa.amount-COALESCE((SELECT SUM(r.amount) FROM worker_payment_allocation_reversals r WHERE r.allocation_source='WORKER_PAYMENT_LEGACY' AND r.source_allocation_id=wpa.id),0)) FROM worker_payment_allocations wpa WHERE wpa.production_entry_id=p.id AND NOT EXISTS(SELECT 1 FROM employee_earnings_settlements es_dupe JOIN employee_earnings_settlement_allocations esa_dupe ON esa_dupe.settlement_id=es_dupe.id WHERE es_dupe.worker_payment_id=wpa.worker_payment_id) AND NOT EXISTS(SELECT 1 FROM worker_payment_order_allocations owa WHERE owa.worker_payment_id=wpa.worker_payment_id)),0)
       - COALESCE((SELECT SUM(a.amount-COALESCE((SELECT SUM(r.amount) FROM worker_payment_allocation_reversals r WHERE r.allocation_source='EMPLOYEE_EARNINGS_SETTLEMENT' AND r.source_allocation_id=a.id),0)) FROM employee_earnings_settlement_allocations a WHERE a.production_entry_id=p.id),0)
       - ${differenceAllocatedSql},0)`;
-    const summaryResult=await pool.query(
-      `SELECT COALESCE(SUM(p.quantity),0)::float8 AS quantity,
-              COALESCE(SUM(COALESCE(p.total_earning_amount,p.earning_amount,0)),0)::float8 AS earned,
-              COALESCE(SUM(${paidSql}),0)::float8 AS paid,
-              COALESCE(SUM(${remainingSql}),0)::float8 AS remaining
-         FROM production_entries p ${where.length ? "WHERE " + where.join(" AND ") : ""}`,
-      filterParams
-    );
+    // Users without financial permission only need the production quantity summary.
+    // Avoid running correlated payment/reversal subqueries across the full filtered dataset.
+    const summaryResult=canViewFinancials
+      ? await pool.query(
+          `SELECT COALESCE(SUM(p.quantity),0)::float8 AS quantity,
+                  COALESCE(SUM(COALESCE(p.total_earning_amount,p.earning_amount,0)),0)::float8 AS earned,
+                  COALESCE(SUM(${paidSql}),0)::float8 AS paid,
+                  COALESCE(SUM(${remainingSql}),0)::float8 AS remaining
+             FROM production_entries p ${where.length ? "WHERE " + where.join(" AND ") : ""}`,
+          filterParams
+        )
+      : await pool.query(
+          `SELECT COALESCE(SUM(p.quantity),0)::float8 AS quantity
+             FROM production_entries p ${where.length ? "WHERE " + where.join(" AND ") : ""}`,
+          filterParams
+        );
     const rawSummary=summaryResult.rows[0]??{};
     const summary=canViewFinancials
       ? {quantity:Number(rawSummary.quantity??0),earned:Number(rawSummary.earned??0),paid:Number(rawSummary.paid??0),remaining:Number(rawSummary.remaining??0)}
       : {quantity:Number(rawSummary.quantity??0)};
+    const withEditScope=(rows:Record<string,unknown>[])=>rows.map(row=>({...row,can_edit:canEditAll||(canEditOwn&&row.submitted_by===request.user!.userId)}));
     if(!canViewFinancials){
-      const data=result.rows.map(({base_amount,rate_snapshot,earning_amount,bonus_amount,deduction_amount,bonus_reason,deduction_reason,total_earning_amount,paid_amount,remaining_amount,payment_status,...safe}:Record<string,unknown>)=>safe);
-      return {data, summary, page: query.data.page, limit: query.data.limit, total, totalPages: Math.ceil(total / query.data.limit), totalWeeks};
+      const data=result.rows.map(({base_amount:_baseAmount,rate_snapshot:_rateSnapshot,earning_amount:_earningAmount,bonus_amount:_bonusAmount,deduction_amount:_deductionAmount,bonus_reason:_bonusReason,deduction_reason:_deductionReason,total_earning_amount:_totalEarningAmount,paid_amount:_paidAmount,remaining_amount:_remainingAmount,payment_status:_paymentStatus,...safe}:Record<string,unknown>)=>safe);
+      return {data:withEditScope(data), summary, page: query.data.page, limit: query.data.limit, total, totalPages: Math.ceil(total / query.data.limit)};
     }
-    return { data: result.rows, summary, page: query.data.page, limit: query.data.limit, total, totalPages: Math.ceil(total / query.data.limit), totalWeeks };
+    return { data: withEditScope(result.rows), summary, page: query.data.page, limit: query.data.limit, total, totalPages: Math.ceil(total / query.data.limit) };
   });
 
   app.get("/api/production/my", {
@@ -391,6 +471,28 @@ export async function productionRoutes(app: FastifyInstance) {
       [request.user.employeeId,parsed.data.from??null,parsed.data.to??null]
     );
     return {data:result.rows,adjustments:adjustments.rows,daily:daily.rows,filters:parsed.data};
+  });
+
+  // Read-only preview. Saving always evaluates the same matcher again inside its transaction.
+  app.get("/api/production/auto-bonus-preview", {
+    preHandler: [authenticateRequest, requirePermission("production.create"), requireAnyPermission(["production.entry_adjust","all"],["production.adjustments.create","all"])]
+  }, async request => {
+    const q=z.object({stageId:z.string().uuid(),productId:z.string().uuid(),orderStageId:z.string().uuid().optional(),quantity:z.coerce.number().positive()}).safeParse(request.query);
+    if(!q.success)throw new AppError("VALIDATION_ERROR","بيانات معاينة البونص غير صحيحة",422);
+    const input=q.data;
+    const client=await pool.connect();
+    try {
+      let stageId=input.stageId,productId=input.productId;
+      if(input.orderStageId){
+        const os=(await client.query("SELECT stage_id,output_product_id FROM order_stages WHERE id=$1",[input.orderStageId])).rows[0];
+        if(!os)throw new AppError("ORDER_STAGE_NOT_FOUND","مرحلة الطلب غير موجودة",422);
+        if(os.stage_id!==stageId)throw new AppError("ORDER_STAGE_MISMATCH","المرحلة لا تطابق مرحلة الطلبية",422);
+        if(!os.output_product_id)throw new AppError("ORDER_STAGE_PRODUCT_REQUIRED","المرحلة لا تحتوي على منتج ناتج محدد",422);
+        stageId=os.stage_id;productId=os.output_product_id;
+      }
+      const rule=await previewAutoBonusRule(client,{stageId,productId,quantity:input.quantity});
+      return {data:rule?{amount:rule.bonus_amount,description:rule.description}:null};
+    }finally{client.release();}
   });
 
   app.post("/api/production", {
@@ -623,8 +725,31 @@ export async function productionRoutes(app: FastifyInstance) {
       if (!Number.isFinite(earning) || earning < 0) {
         throw new AppError("EARNING_CALCULATION_ERROR", "تعذر حساب مستحق الإنتاج بشكل صحيح", 422);
       }
+      // Automatic count-based bonus: only when nobody typed a manual bonus. The result is written into the normal bonus fields,
+      // so it is an ordinary editable/deletable adjustment; deleting it later simply leaves the record without a bonus.
+      let autoBonusRuleId: string | null = null;
+      if (!(Number(parsed.data.bonusAmount ?? 0) > 0) && !parsed.data.bonusReason?.trim()) {
+        const rule = await findAutoBonusRule(client, { stageId: parsed.data.stageId, productId: parsed.data.productId, quantity: parsed.data.quantity });
+        if (rule) {
+          parsed.data.bonusAmount = rule.bonus_amount;
+          parsed.data.bonusReason = rule.description;
+          autoBonusRuleId = rule.id;
+        }
+      }
       if (earning + Number(parsed.data.bonusAmount ?? 0) < Number(parsed.data.deductionAmount ?? 0)) {
         throw new AppError("DEDUCTION_EXCEEDS_EARNING", "الخصم لا يمكن أن يجعل إجمالي مستحق الإنتاج بالسالب", 422);
+      }
+
+      // Bonus/deduction on registration changes the worker's earnings, so it needs its
+      // own permission: production.entry_adjust (granted to shift_leader) or the
+      // broader production.adjustments.create. The statement (reason) stays mandatory
+      // below for any non-zero amount.
+      if (Number(parsed.data.bonusAmount ?? 0) > 0 || Number(parsed.data.deductionAmount ?? 0) > 0) {
+        const canEntryAdjust = (await hasPermission(client, request.user!.userId, "production.entry_adjust"))
+          || (await hasPermission(client, request.user!.userId, "production.adjustments.create"));
+        if (!canEntryAdjust) {
+          throw new AppError("PRODUCTION_ENTRY_ADJUST_FORBIDDEN", "إضافة بونص أو خصم مع تسجيل الإنتاج تحتاج صلاحية تعديل مستحق الإنتاج", 403);
+        }
       }
 
       const unitId = rate.unit_id ?? product.rows[0].unit_id;
@@ -708,6 +833,9 @@ export async function productionRoutes(app: FastifyInstance) {
         );
       }
 
+      if (autoBonusRuleId) {
+        await client.query("UPDATE employee_earnings_adjustments SET bonus_rule_id=$1,auto_generated=TRUE WHERE production_entry_id=$2 AND adjustment_type='BONUS' AND ledger_id IS NULL",[autoBonusRuleId,created.id]);
+      }
       await writeAudit(client, {
         actorUserId: request.user!.userId,
         actorEmployeeId: request.user!.employeeId,
@@ -716,6 +844,7 @@ export async function productionRoutes(app: FastifyInstance) {
         entityType: "production_entry",
         entityId: created.id,
         afterData: created,
+        metadata: autoBonusRuleId ? { autoBonusRuleId, autoBonusAmount: parsed.data.bonusAmount } : {},
         ipAddress: request.ip,
         userAgent: request.headers["user-agent"] ?? null
       });
@@ -726,7 +855,7 @@ export async function productionRoutes(app: FastifyInstance) {
     return reply.code(201).send({ data: row });
   });
 
-  app.delete("/api/production/:id",{preHandler:[authenticateRequest,requirePermission("production.edit")]},async(request)=>{
+  app.delete("/api/production/:id",{preHandler:[authenticateRequest,requireAnyPermission(["production.edit","all"],["production.edit_own","own"])]},async(request)=>{
     const id=(request.params as {id:string}).id;
     const parsed=z.object({password:z.string().min(1).max(200)}).safeParse(request.body);
     if(!parsed.success)throw new AppError("PASSWORD_REQUIRED","أدخل كلمة مرور حسابك لتأكيد حذف سجل الإنتاج",422);
@@ -735,6 +864,7 @@ export async function productionRoutes(app: FastifyInstance) {
       if(!actor.rowCount || !verifyPassword(parsed.data.password,actor.rows[0].password_hash))throw new AppError("INVALID_PASSWORD","كلمة المرور غير صحيحة؛ لم يتم حذف سجل الإنتاج",401);
       const current=await getEntry(client,id,true);
       if(!current)throw new AppError("PRODUCTION_NOT_FOUND","سجل الإنتاج غير موجود",404);
+      if(!(await hasPermission(client,request.user!.userId,"production.edit"))&&current.submitted_by!==request.user!.userId)throw new AppError("PRODUCTION_EDIT_OWN_ONLY","يمكنك حذف سجلات الإنتاج التي سجّلتها أنت فقط",403);
       await assertAccountingPeriodOpen(client,current.work_date instanceof Date?current.work_date.toISOString().slice(0,10):String(current.work_date).slice(0,10));
       if(current.status!=="PENDING")throw new AppError("PRODUCTION_DELETE_LOCKED","يمكن حذف الإنتاج المعلّق فقط. الإنتاج المعتمد له أثر مخزني ومستحقات، ويحتاج إجراء عكس معتمد حتى لا تتلخبط الأرصدة.",409);
       const updated=await client.query("UPDATE production_entries SET status='CANCELLED',updated_at=now() WHERE id=$1 RETURNING id,code,status,employee_id,order_stage_id,quantity,work_date",[id]);
@@ -744,7 +874,7 @@ export async function productionRoutes(app: FastifyInstance) {
     return {data:row};
   });
 
-  app.patch("/api/production/:id",{preHandler:[authenticateRequest,requirePermission("production.edit")]},async(request)=>{
+  app.patch("/api/production/:id",{preHandler:[authenticateRequest,requireAnyPermission(["production.edit","all"],["production.edit_own","own"])]},async(request)=>{
     const id=(request.params as {id:string}).id;
     const parsed=z.object({
       employeeId:z.string().uuid().optional(),
@@ -762,19 +892,31 @@ export async function productionRoutes(app: FastifyInstance) {
       bonusAmount:z.number().nonnegative().optional(),
       bonusReason:z.string().trim().max(500).nullable().optional(),
       deductionAmount:z.number().nonnegative().optional(),
-      deductionReason:z.string().trim().max(500).nullable().optional()
+      deductionReason:z.string().trim().max(500).nullable().optional(),
+      editReason:z.string().trim().min(2).max(500).optional()
     }).refine(v=>Object.keys(v).length>0).safeParse(request.body);
     if(!parsed.success)throw new AppError("VALIDATION_ERROR","بيانات تعديل الإنتاج غير صحيحة",422);
     const row=await withTransaction(async client=>{
       const current=await getEntry(client,id,true);
       if(!current)throw new AppError("PRODUCTION_NOT_FOUND","سجل الإنتاج غير موجود",404);
+      if(!(await hasPermission(client,request.user!.userId,"production.edit"))&&current.submitted_by!==request.user!.userId)throw new AppError("PRODUCTION_EDIT_OWN_ONLY","يمكنك تعديل سجلات الإنتاج التي سجّلتها أنت فقط",403);
       const originalWorkDate=current.work_date instanceof Date?current.work_date.toISOString().slice(0,10):String(current.work_date).slice(0,10);
       await assertAccountingPeriodOpen(client,originalWorkDate);
-      if(current.status!=="PENDING")throw new AppError("PRODUCTION_EDIT_LOCKED","لا يمكن تعديل إنتاج تم اعتماده أو رفضه. استخدم إجراء العكس المعتمد بدل تعديل سجل مرحّل.",409);
+      // APPROVED entries are editable only through the correcting-entry path: a dedicated
+      // permission, a mandatory reason, an immutable before/after record, and a ledger
+      // adjustment for the net earnings delta.
+      const isApprovedCorrection=current.status==="APPROVED";
+      if(current.status!=="PENDING"&&!isApprovedCorrection)throw new AppError("PRODUCTION_EDIT_LOCKED","لا يمكن تعديل إنتاج تم اعتماده أو رفضه. استخدم إجراء العكس المعتمد بدل تعديل سجل مرحّل.",409);
+      let correctionReason="";
+      if(isApprovedCorrection){
+        if(!(await hasPermission(client,request.user!.userId,"production.edit_approved")))throw new AppError("PRODUCTION_EDIT_LOCKED","تعديل إنتاج معتمد يحتاج صلاحية خاصة؛ استخدم إجراء العكس المعتمد أو اطلب الصلاحية من الإدارة.",403);
+        correctionReason=(parsed.data.editReason??"").trim();
+        if(correctionReason.length<2)throw new AppError("CORRECTION_REASON_REQUIRED","اكتب سبب تعديل سجل الإنتاج المعتمد",422);
+      }
       const data=parsed.data;
       const employeeId=data.employeeId??current.employee_id;
       const shiftId=data.shiftId??current.shift_id;
-      const workDate=data.workDate??String(current.work_date).slice(0,10);
+      const workDate=data.workDate??originalWorkDate;
       if(workDate!==originalWorkDate)await assertAccountingPeriodOpen(client,workDate);
       const quantity=data.quantity??Number(current.quantity);
       const baseAmount=data.baseAmount===undefined?(current.base_amount==null?null:Number(current.base_amount)):data.baseAmount;
@@ -877,7 +1019,7 @@ export async function productionRoutes(app: FastifyInstance) {
       const rate=rateResult.rows[0];
       const method=String(rate.method);
       const rateContextChanged=productId!==current.product_id||stageId!==current.stage_id||shiftId!==current.shift_id||
-        workDate!==String(current.work_date).slice(0,10)||productionTypeId!==current.production_type_id||orderStageId!==current.order_stage_id;
+        workDate!==originalWorkDate||productionTypeId!==current.production_type_id||orderStageId!==current.order_stage_id;
       const canUseOverride=!stagePrice&&data.rateOverride!=null;
       const submittedRate=Number(data.rateOverride);
       const preservesExistingRate=canUseOverride&&!rateContextChanged&&submittedRate===Number(current.rate_snapshot);
@@ -909,19 +1051,40 @@ export async function productionRoutes(app: FastifyInstance) {
          data.shiftLeaderEmployeeId===undefined?current.shift_leader_employee_id:data.shiftLeaderEmployeeId,
          rate.id??null,effectiveRate,rate.wage_type_id,rate.wage_type_code,method,rate.percentage_base??null,baseAmount,earning,bonusAmount,deductionAmount,id]
       );
-      await client.query("DELETE FROM employee_earnings_adjustments WHERE production_entry_id=$1 AND ledger_id IS NULL",[id]);
-      if(bonusAmount>0)await client.query(
-        `INSERT INTO employee_earnings_adjustments(employee_id,shift_id,production_entry_id,adjustment_type,amount,reason,adjustment_date,created_by)
-         VALUES($1,$2,$3,'BONUS',$4,$5,$6,$7)`,
-        [employeeId,shiftId,id,bonusAmount,finalBonusReason!,workDate,request.user!.userId]
+      const keptRuleId=(await client.query("SELECT bonus_rule_id FROM employee_earnings_adjustments WHERE production_entry_id=$1 AND ledger_id IS NULL AND adjustment_type='BONUS' AND bonus_rule_id IS NOT NULL LIMIT 1",[id])).rows[0]?.bonus_rule_id??null;
+      // On an approved correction the posted (ledger-linked) adjustment rows stay untouched;
+      // the net earnings delta is posted as a single ledger adjustment below instead.
+      if(!isApprovedCorrection)await client.query("DELETE FROM employee_earnings_adjustments WHERE production_entry_id=$1 AND ledger_id IS NULL",[id]);
+      // An automatic bonus is kept as an ordinary adjustment on edit (not silently recalculated); its rule link is preserved while the bonus is unchanged.
+      if(!isApprovedCorrection&&bonusAmount>0)await client.query(
+        `INSERT INTO employee_earnings_adjustments(employee_id,shift_id,production_entry_id,adjustment_type,amount,reason,adjustment_date,created_by,bonus_rule_id,auto_generated)
+         VALUES($1,$2,$3,'BONUS',$4,$5,$6,$7,$8::uuid,$8::uuid IS NOT NULL)`,
+        [employeeId,shiftId,id,bonusAmount,finalBonusReason!,workDate,request.user!.userId,data.bonusAmount===undefined?keptRuleId:null]
       );
-      if(deductionAmount>0)await client.query(
+      if(!isApprovedCorrection&&deductionAmount>0)await client.query(
         `INSERT INTO employee_earnings_adjustments(employee_id,shift_id,production_entry_id,adjustment_type,amount,reason,adjustment_date,created_by)
          VALUES($1,$2,$3,'DEDUCTION',$4,$5,$6,$7)`,
         [employeeId,shiftId,id,deductionAmount,finalDeductionReason!,workDate,request.user!.userId]
       );
       const updated=await getEntry(client,id);
-      await writeAudit(client,{actorUserId:request.user!.userId,actorEmployeeId:request.user!.employeeId,action:"edit",module:"production",entityType:"production_entry",entityId:id,beforeData:current,afterData:updated,metadata:{editedFields:Object.keys(data)},ipAddress:request.ip,userAgent:request.headers["user-agent"]??null});
+      if(isApprovedCorrection){
+        const oldNet=Number(current.earning_amount??0)+Number(current.bonus_amount??0)-Number(current.deduction_amount??0);
+        const newNet=Number(updated.earning_amount??0)+Number(updated.bonus_amount??0)-Number(updated.deduction_amount??0);
+        const netDelta=Math.round((newNet-oldNet+Number.EPSILON)*100)/100;
+        await client.query(
+          "INSERT INTO production_entry_corrections(production_entry_id,before_data,after_data,earning_delta,reason,created_by) VALUES($1,$2::jsonb,$3::jsonb,$4,$5,$6)",
+          [id,JSON.stringify(current),JSON.stringify(updated),netDelta,correctionReason,request.user!.userId]
+        );
+        if(Math.abs(netDelta)>=0.005){
+          const credit=netDelta>0?netDelta:0;
+          const debit=netDelta<0?Math.abs(netDelta):0;
+          await client.query(
+            "INSERT INTO employee_earnings_ledger(employee_id,entry_type,credit_amount,debit_amount,created_by,notes) VALUES($1,'ADJUSTMENT',$2,$3,$4,$5)",
+            [current.employee_id,credit,debit,request.user!.userId,(netDelta<0?"خصم فرق تعديل إنتاج معتمد ":"تسوية فرق تعديل إنتاج معتمد ")+(current.code??id)+" — "+correctionReason]
+          );
+        }
+      }
+      await writeAudit(client,{actorUserId:request.user!.userId,actorEmployeeId:request.user!.employeeId,action:isApprovedCorrection?"correct_approved_production":"edit",module:"production",entityType:"production_entry",entityId:id,beforeData:current,afterData:updated,metadata:{editedFields:Object.keys(data),...(isApprovedCorrection?{correctionReason}:{})},ipAddress:request.ip,userAgent:request.headers["user-agent"]??null});
       return updated;
     });
     return {data:row};
@@ -1424,7 +1587,7 @@ export async function productionRoutes(app: FastifyInstance) {
     if(q.data.from){params.push(q.data.from);where.push("a.adjustment_date>=$"+params.length);}
     if(q.data.to){params.push(q.data.to);where.push("a.adjustment_date<=$"+params.length);}
     const r=await pool.query(`
-      SELECT a.id,a.code,a.adjustment_date,a.adjustment_type,a.amount,a.reason,
+      SELECT a.id,a.code,a.adjustment_date,a.adjustment_type,a.amount,a.reason,a.auto_generated,
              e.code AS employee_code,e.full_name AS employee_name,
              s.code AS shift_code,s.name AS shift_name,
              p.code AS production_code
@@ -1502,53 +1665,24 @@ export async function productionRoutes(app: FastifyInstance) {
         SELECT e.id AS employee_id,e.code AS employee_code,e.full_name AS employee_name,
                o.id AS order_id,o.code AS order_code,o.order_name,
                p.id AS production_entry_id,p.code AS production_code,p.work_date,
-               GREATEST(COALESCE(p.total_earning_amount,p.earning_amount),0)::numeric(14,2) AS earned,
-               COALESCE(a.paid_amount,0)::numeric(14,2) AS allocated_paid
+               COALESCE(p.total_earning_amount,p.earning_amount,0) AS earned,
+               COALESCE(a.paid_amount,0) AS allocated_paid
           FROM production_entries p
           JOIN employees e ON e.id=p.employee_id
           JOIN order_stages os ON os.id=p.order_stage_id
           JOIN production_orders o ON o.id=os.order_id
-          LEFT JOIN LATERAL (
-            SELECT
-              COALESCE((SELECT SUM(sa.amount-COALESCE((SELECT SUM(r.amount) FROM worker_payment_allocation_reversals r WHERE r.allocation_source='EMPLOYEE_EARNINGS_SETTLEMENT' AND r.source_allocation_id=sa.id),0)) FROM employee_earnings_settlement_allocations sa
-                         WHERE sa.production_entry_id=p.id),0)
-              + COALESCE((SELECT SUM(wpa.amount-COALESCE((SELECT SUM(r.amount) FROM worker_payment_allocation_reversals r WHERE r.allocation_source='WORKER_PAYMENT_ORDER' AND r.source_allocation_id=wpa.id),0)) FROM worker_payment_order_allocations wpa
-                           WHERE wpa.production_entry_id=p.id
-                             AND NOT EXISTS(SELECT 1 FROM employee_earnings_settlements es
-                               JOIN employee_earnings_settlement_allocations esa ON esa.settlement_id=es.id
-                              WHERE es.worker_payment_id=wpa.worker_payment_id)),0)
-              + COALESCE((SELECT SUM(legacy.amount-COALESCE((SELECT SUM(r.amount) FROM worker_payment_allocation_reversals r WHERE r.allocation_source='WORKER_PAYMENT_LEGACY' AND r.source_allocation_id=legacy.id),0)) FROM worker_payment_allocations legacy
-                           WHERE legacy.production_entry_id=p.id
-                             AND NOT EXISTS(SELECT 1 FROM employee_earnings_settlements es
-                               JOIN employee_earnings_settlement_allocations esa ON esa.settlement_id=es.id
-                              WHERE es.worker_payment_id=legacy.worker_payment_id)
-                             AND NOT EXISTS(SELECT 1 FROM worker_payment_order_allocations order_alloc
-                              WHERE order_alloc.worker_payment_id=legacy.worker_payment_id)),0)
-              + ${differenceAllocatedSql} AS paid_amount
-          ) a ON TRUE
+          LEFT JOIN LATERAL (SELECT ${productionPaidSql("p.id")} AS paid_amount) a ON TRUE
          WHERE p.status='APPROVED'
       ),
       unallocated_order_payments AS (
         SELECT wp.employee_id,ae.order_id,
                SUM(GREATEST(wp.gross_amount
                  -COALESCE((SELECT SUM(rl.amount) FROM financial_reversal_lines rl WHERE rl.source_type='WORKER_PAYMENT' AND rl.source_id=wp.id),0)
-                 -COALESCE((
-                   SELECT SUM(esa.amount-COALESCE((SELECT SUM(r.amount) FROM worker_payment_allocation_reversals r WHERE r.allocation_source='EMPLOYEE_EARNINGS_SETTLEMENT' AND r.source_allocation_id=esa.id),0))
-                     FROM employee_earnings_settlements es
-                     JOIN employee_earnings_settlement_allocations esa ON esa.settlement_id=es.id
-                    WHERE es.worker_payment_id=wp.id
-                 ),0),0))::numeric(14,2) AS amount
+                 -(${paymentAllocatedSql("wp.id")}),0)) AS amount
           FROM worker_payments wp
-          JOIN accounting_expenses ae ON ae.idempotency_key=wp.idempotency_key AND ae.source_worker_payment_id IS NULL
-         WHERE (EXISTS(SELECT 1 FROM employee_earnings_settlements es
-                       WHERE es.worker_payment_id=wp.id)
-            OR (
-              NOT EXISTS(SELECT 1 FROM worker_payment_order_allocations order_alloc
-                          WHERE order_alloc.worker_payment_id=wp.id)
-              AND NOT EXISTS(SELECT 1 FROM worker_payment_allocations legacy
-                              WHERE legacy.worker_payment_id=wp.id)
-            ))
-           AND NOT EXISTS(SELECT 1 FROM worker_payment_settlement_differences d
+          JOIN (SELECT DISTINCT idempotency_key,order_id FROM accounting_expenses
+            WHERE source_worker_payment_id IS NULL) ae ON ae.idempotency_key=wp.idempotency_key
+         WHERE NOT EXISTS(SELECT 1 FROM worker_payment_settlement_differences d
                            WHERE d.worker_payment_id=wp.id)
          GROUP BY wp.employee_id,ae.order_id
       )
@@ -1557,7 +1691,7 @@ export async function productionRoutes(app: FastifyInstance) {
              COUNT(*)::int AS production_records,
              SUM(earned)::numeric(14,2) AS total_earned,
              (SUM(allocated_paid)+COALESCE(MAX(uop.amount),0))::numeric(14,2) AS paid_amount,
-             GREATEST(SUM(earned)-SUM(allocated_paid)-COALESCE(MAX(uop.amount),0),0)::numeric(14,2) AS remaining_amount,
+             ROUND(SUM(earned)-SUM(allocated_paid)-COALESCE(MAX(uop.amount),0),2) AS remaining_amount,
              CASE WHEN SUM(earned)-SUM(allocated_paid)-COALESCE(MAX(uop.amount),0)<=0.009 THEN 'PAID'
                   WHEN SUM(allocated_paid)+COALESCE(MAX(uop.amount),0)>0.009 THEN 'PARTIAL'
                   ELSE 'UNPAID' END AS payment_status

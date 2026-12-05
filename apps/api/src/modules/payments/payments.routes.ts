@@ -1,18 +1,23 @@
+import { amountUnits, roundedAmount } from "./settlement-money.js";
 import type { FastifyInstance } from "fastify";
-import { createHash } from "node:crypto";
+import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 import { z } from "zod";
 import { pool, withTransaction } from "../../db/pool.js";
 import { AppError } from "../../http/errors.js";
 import { writeAudit } from "../audit/audit.service.js";
 import { authenticateRequest } from "../auth/auth.middleware.js";
-import { requirePermission } from "../rbac/permission.guard.js";
+import { requireAnyPermission, requirePermission } from "../rbac/permission.guard.js";
 import { assertAccountingPeriodOpen } from "../accounting/period-lock.service.js";
 import { hasPermission } from "../rbac/rbac.service.js";
+
+import { orderAccountSql, projectionAdjustmentBridgeSql, getSettlementReconciliation } from "./settlement-calculation.js";
+import { distributeProportionally } from "./overpayment-distribution.js";
 
 const requestSchema = z.object({
   amount: z.number().positive(),
   method: z.string().trim().min(1).max(50),
-  transferReference: z.string().trim().min(3).max(120).nullable().optional()
+  transferReference: z.string().trim().min(3).max(120).nullable().optional(),
+  beneficiaryName: z.string().trim().min(2, "اسم المستفيد مطلوب").max(120)
 }).superRefine((value, ctx) => {
   if (["VODAFONE_CASH", "INSTAPAY", "BANK"].includes(value.method) && !value.transferReference?.trim()) {
     ctx.addIssue({ code: "custom", path: ["transferReference"], message: "رقم التحويل أو الحساب مطلوب لطريقة القبض المختارة" });
@@ -31,14 +36,26 @@ function isUniqueViolation(error: unknown): boolean {
   return code==="23505";
 }
 
-async function isWorker(userId:string) {
+// Own-scope access follows the account's employee link, never a role code:
+// any role granted an own-scoped payment permission sees only its own rows.
+async function ownEmployeeId(userId:string) {
+  const r=await pool.query("SELECT employee_id FROM users WHERE id=$1",[userId]);
+  return (r.rows[0]?.employee_id as string|null|undefined) ?? null;
+}
+
+// COMPAT (rolling deploy before migration 2026112501 runs in production):
+// the legacy worker role still holds the broad payment_requests.view grant.
+// Until the migration swaps it to view_own, keep its historical own-only
+// filtering so pre-migration production never widens to all requests.
+// After the migration this check is inert (worker no longer holds view)
+// and can be removed in a later cleanup.
+async function hasLegacyWorkerRole(userId:string) {
   const r=await pool.query(
-    `SELECT u.employee_id, EXISTS(
+    `SELECT EXISTS(
        SELECT 1 FROM user_roles ur JOIN roles r ON r.id=ur.role_id
        WHERE ur.user_id=$1 AND r.code='worker' AND r.is_active=TRUE
-     ) AS is_worker
-     FROM users u WHERE u.id=$1`,[userId]);
-  return r.rows[0] ?? null;
+     ) AS legacy`,[userId]);
+  return Boolean(r.rows[0]?.legacy);
 }
 
 async function lockEmployee(client: import("pg").PoolClient, employeeId:string) {
@@ -95,7 +112,7 @@ function activeDifferencePaymentProductionAllocationSql(paymentIdExpr:string,set
   END`;
 }
 
-async function getAvailableEarnings(client:import("pg").PoolClient,employeeId:string) {
+export async function getAvailableEarnings(client:import("pg").PoolClient,employeeId:string) {
   // An explicit employee closure freezes only production approved at closure time.
   // Earnings approved afterwards remain payable and are calculated independently.
   const closure=await client.query(
@@ -136,13 +153,13 @@ async function getAvailableEarnings(client:import("pg").PoolClient,employeeId:st
             AND l.payroll_adjustment_line_id IS NULL
             AND l.payroll_payment_id IS NULL
             AND l.settlement_id IS NULL AND l.financial_reversal_id IS NULL
-            AND NOT EXISTS(SELECT 1 FROM employee_earnings_adjustments a WHERE a.ledger_id=l.id)),0) AS adjustments
+            AND NOT EXISTS(SELECT 1 FROM employee_earnings_adjustments a WHERE a.ledger_id=l.id)),0) + ${projectionAdjustmentBridgeSql("$1","$2")} AS adjustments
       FROM production_entries pe
       WHERE pe.employee_id=$1 AND pe.status='APPROVED' AND pe.approved_at>$2
     `,[employeeId,cutoff]);
-    return Math.round((Number(future.rows[0].earned)+Number(future.rows[0].adjustments)
-      -Number(future.rows[0].settled)-Number(future.rows[0].legacy_paid)
-      -Number(future.rows[0].historical_paid))*100)/100;
+    return roundedAmount(amountUnits(future.rows[0].earned)+amountUnits(future.rows[0].adjustments)
+      -amountUnits(future.rows[0].settled)-amountUnits(future.rows[0].legacy_paid)
+      -amountUnits(future.rows[0].historical_paid));
   }
   // Gross approved earnings less unified settlements and legacy payments that predate settlement links.
   const totals=await client.query(`
@@ -159,7 +176,7 @@ async function getAvailableEarnings(client:import("pg").PoolClient,employeeId:st
           AND l.payroll_adjustment_line_id IS NULL
           AND l.payroll_payment_id IS NULL
           AND l.settlement_id IS NULL AND l.financial_reversal_id IS NULL
-          AND NOT EXISTS(SELECT 1 FROM employee_earnings_adjustments a WHERE a.ledger_id=l.id)),0) AS adjustments,
+          AND NOT EXISTS(SELECT 1 FROM employee_earnings_adjustments a WHERE a.ledger_id=l.id)),0) + ${projectionAdjustmentBridgeSql("$1")} AS adjustments,
       COALESCE((SELECT SUM(CASE
         WHEN s.worker_payment_id IS NOT NULL AND EXISTS(SELECT 1 FROM worker_payment_settlement_differences d WHERE d.worker_payment_id=s.worker_payment_id)
           THEN ${activeDifferencePaymentProductionAllocationSql("s.worker_payment_id","s.id")}
@@ -178,9 +195,8 @@ async function getAvailableEarnings(client:import("pg").PoolClient,employeeId:st
     FROM production_entries pe WHERE pe.employee_id=$1
   `,[employeeId]);
   if(Number(totals.rows[0]?.approved_count??0)>0) {
-    const available=Number(totals.rows[0].production_earned)+Number(totals.rows[0].adjustments)
-      -Number(totals.rows[0].settled)-Number(totals.rows[0].legacy_paid)-Number(totals.rows[0].historical_paid);
-    return Math.round(available*100)/100;
+    return roundedAmount(amountUnits(totals.rows[0].production_earned)+amountUnits(totals.rows[0].adjustments)
+      -amountUnits(totals.rows[0].settled)-amountUnits(totals.rows[0].legacy_paid)-amountUnits(totals.rows[0].historical_paid));
   }
   // Imported ledger-only balances remain supported where no approved production rows exist.
   const balance=await getBalance(client,employeeId);
@@ -335,50 +351,9 @@ async function recordCashCustodyOut(client:import("pg").PoolClient,userId:string
   return row.rows[0];
 }
 
-async function executeWorkerPayment(
-  client:import("pg").PoolClient,
-  input:{userId:string;actorEmployeeId:string|null;ipAddress:string|null;userAgent:string|null;custodyEmployeeId:string;employeeId:string;requestId:string|null;requestCode:string;grossAmount:number;method:string;transferReference:string|null;manualRepaymentAmount:number;settlementSource?:"CURRENT_CUSTODY"|"PREVIOUS_CUSTODY";idempotencyKey?:string|null;idempotencyFingerprint?:string|null;skipCashCustodyOut?:boolean;allowOverpayment?:boolean;skipProductionAllocations?:boolean;productionEntryIds?:string[]|null;availableBalanceOverride?:number|null}
-){
-  const available=input.availableBalanceOverride??await getAvailableEarnings(client,input.employeeId);
-  if(!input.allowOverpayment&&input.grossAmount>available+0.009)throw new AppError("INSUFFICIENT_BALANCE",`المتاح للتسوية ${available.toFixed(2)} ج.م فقط`,409);
-  const paymentDate=new Date().toISOString().slice(0,10);
-  const planned=await planAdvanceRepayments(client,input.employeeId,input.grossAmount,input.manualRepaymentAmount,paymentDate);
-  const payment=await client.query(
-    `INSERT INTO worker_payments(employee_id,amount,gross_amount,advance_repayment_amount,method,payment_request_id,paid_by,notes,transfer_reference,idempotency_key,idempotency_fingerprint,settlement_source)
-     VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) RETURNING *`,
-    [input.employeeId,planned.cashPaid,input.grossAmount,planned.total,input.method,input.requestId,input.userId,
-      planned.total>0?`إجمالي المستحق ${input.grossAmount.toFixed(2)} ج.م؛ استرداد سلف ${planned.total.toFixed(2)} ج.م؛ صافي المدفوع ${planned.cashPaid.toFixed(2)} ج.م`:null,
-      input.transferReference,input.idempotencyKey??null,input.idempotencyFingerprint??null,input.settlementSource??"CURRENT_CUSTODY"]);
-  const settlement=await client.query(
-    `INSERT INTO employee_earnings_settlements(employee_id,gross_amount,cash_paid_amount,advance_repayment_amount,settlement_date,notes,created_by,worker_payment_id)
-     VALUES($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id`,
-    [input.employeeId,input.grossAmount,planned.cashPaid,planned.total,paymentDate,`تسوية طلب قبض ${input.requestCode}`,input.userId,payment.rows[0].id]);
-  for(const item of planned.plan){
-    const repayment=await client.query(
-      `INSERT INTO advance_repayments(advance_id,amount,repayment_type,payment_date,notes,created_by,source_worker_payment_id,settlement_id)
-       VALUES($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id`,
-      [item.advance.id,item.amount,item.repaymentType,paymentDate,
-       `سداد سلفة ${item.advance.code} من طلب قبض ${input.requestCode}`,input.userId,payment.rows[0].id,settlement.rows[0].id]);
-    await client.query(
-      `INSERT INTO employee_earnings_ledger(employee_id,entry_type,credit_amount,advance_repayment_id,created_by,notes)
-       VALUES($1,'ADJUSTMENT',$2,$3,$4,$5)
-       ON CONFLICT (advance_repayment_id) WHERE advance_repayment_id IS NOT NULL DO NOTHING`,
-      [input.employeeId,item.amount,repayment.rows[0].id,input.userId,`سداد سلفة ${item.advance.code} من مستحقات طلب قبض ${input.requestCode}`]);
-    const next=Number(item.advance.outstanding)-item.amount;
-    await client.query("UPDATE advance_requests SET repayment_status=$1,updated_at=now() WHERE id=$2",[next<=0.009?"SETTLED":"OPEN",item.advance.id]);
-    await writeAudit(client,{actorUserId:input.userId,actorEmployeeId:input.actorEmployeeId,action:"worker_payment_advance_repayment",module:"advances",entityType:"advance_request",entityId:item.advance.id,metadata:{workerPaymentId:payment.rows[0].id,requestId:input.requestId,amount:item.amount,remaining:Math.max(0,next)},ipAddress:input.ipAddress,userAgent:input.userAgent});
-  }
-  await client.query(
-    `INSERT INTO employee_earnings_ledger(employee_id,entry_type,debit_amount,worker_payment_id,settlement_id,created_by,notes)
-     VALUES($1,'WORKER_PAYMENT',$2,$3,$4,$5,$6)
-     ON CONFLICT (worker_payment_id) WHERE worker_payment_id IS NOT NULL DO NOTHING`,
-    [input.employeeId,input.grossAmount,payment.rows[0].id,settlement.rows[0].id,input.userId,
-      planned.total>0?`تسوية إجمالي مستحقات طلب قبض ${input.requestCode}؛ سداد سلف ${planned.total.toFixed(2)} ج.م؛ صافي نقد مدفوع ${planned.cashPaid.toFixed(2)} ج.م`:`تسوية إجمالي مستحقات طلب قبض ${input.requestCode}`]);
-  if(!input.skipCashCustodyOut) await recordCashCustodyOut(client,input.userId,input.custodyEmployeeId,planned.cashPaid,input.requestCode,payment.rows[0].id,input.grossAmount,planned.total);
+export async function allocateSettlementToProduction(client:import("pg").PoolClient,employeeId:string,settlementId:string,grossAmount:number,selectedIds:string[]|null){
 
-  if(!input.skipProductionAllocations){
-    let allocationRemaining=input.grossAmount;
-    const selectedIds=input.productionEntryIds??null;
+    let allocationRemaining=grossAmount;
     const productions=await client.query(
       `SELECT pe.id,
         GREATEST(0,COALESCE(pe.total_earning_amount,pe.earning_amount,0)
@@ -404,7 +379,7 @@ async function executeWorkerPayment(
          AND ($2::uuid[] IS NULL OR pe.id=ANY($2::uuid[]))
        ORDER BY pe.work_date ASC,pe.created_at ASC,pe.id ASC
        FOR UPDATE`,
-      [input.employeeId,selectedIds]);
+      [employeeId,selectedIds]);
     if(selectedIds && productions.rowCount!==new Set(selectedIds).size){
       throw new AppError("PRODUCTION_SELECTION_INVALID","بعض سجلات الإنتاج المختارة لا تخص العامل أو لم تعد معتمدة",409);
     }
@@ -414,12 +389,164 @@ async function executeWorkerPayment(
       if(take<=0.009)continue;
       await client.query(
         "INSERT INTO employee_earnings_settlement_allocations(settlement_id,production_entry_id,amount) VALUES($1,$2,$3)",
-        [settlement.rows[0].id,production.id,take]);
+        [settlementId,production.id,take]);
       allocationRemaining=Math.round((allocationRemaining-take)*100)/100;
     }
   }
 
-  return {payment:payment.rows[0],grossAmount:input.grossAmount,advanceRepaymentAmount:planned.total,cashPaid:planned.cashPaid,repayments:planned.plan.map(x=>({advanceCode:x.advance.code,amount:x.amount,remaining:Math.max(0,Number(x.advance.outstanding)-x.amount)}))};
+async function executeWorkerPayment(
+  client:import("pg").PoolClient,
+  input:{userId:string;actorEmployeeId:string|null;ipAddress:string|null;userAgent:string|null;custodyEmployeeId:string;employeeId:string;requestId:string|null;requestCode:string;grossAmount:number;method:string;transferReference:string|null;manualRepaymentAmount:number;settlementSource?:"CURRENT_CUSTODY"|"PREVIOUS_CUSTODY";idempotencyKey?:string|null;idempotencyFingerprint?:string|null;skipCashCustodyOut?:boolean;allowOverpayment?:boolean;carryForwardOverpayment?:boolean;skipProductionAllocations?:boolean;productionEntryIds?:string[]|null;availableBalanceOverride?:number|null}
+){
+  const available=input.availableBalanceOverride??await getAvailableEarnings(client,input.employeeId);
+  if(!input.allowOverpayment&&input.grossAmount>available+0.009)throw new AppError("INSUFFICIENT_BALANCE",`المتاح للتسوية ${available.toFixed(2)} ج.م فقط`,409);
+  const carryForwardAmount=input.carryForwardOverpayment
+    ? Math.max(0,Math.round((input.grossAmount-available)*100)/100)
+    : 0;
+  const paymentDate=new Date().toISOString().slice(0,10);
+  const planned=await planAdvanceRepayments(client,input.employeeId,input.grossAmount,input.manualRepaymentAmount,paymentDate);
+  const payment=await client.query(
+    `INSERT INTO worker_payments(employee_id,amount,gross_amount,advance_repayment_amount,method,payment_request_id,paid_by,notes,transfer_reference,idempotency_key,idempotency_fingerprint,settlement_source)
+     VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) RETURNING *`,
+    [input.employeeId,planned.cashPaid,input.grossAmount,planned.total,input.method,input.requestId,input.userId,
+      [planned.total>0?`إجمالي المستحق ${input.grossAmount.toFixed(2)} ج.م؛ استرداد سلف ${planned.total.toFixed(2)} ج.م؛ صافي المدفوع ${planned.cashPaid.toFixed(2)} ج.م`:null,
+       carryForwardAmount>0?`زيادة تسوية مرحّلة على حساب العامل: ${carryForwardAmount.toFixed(2)} ج.م`:null].filter(Boolean).join("؛ ")||null,
+      input.transferReference,input.idempotencyKey??null,input.idempotencyFingerprint??null,input.settlementSource??"CURRENT_CUSTODY"]);
+  const settlement=await client.query(
+    `INSERT INTO employee_earnings_settlements(employee_id,gross_amount,cash_paid_amount,advance_repayment_amount,settlement_date,notes,created_by,worker_payment_id)
+     VALUES($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id`,
+    [input.employeeId,input.grossAmount,planned.cashPaid,planned.total,paymentDate,
+      carryForwardAmount>0?`تسوية طلب قبض ${input.requestCode}؛ زيادة مرحّلة ${carryForwardAmount.toFixed(2)} ج.م`:`تسوية طلب قبض ${input.requestCode}`,input.userId,payment.rows[0].id]);
+  for(const item of planned.plan){
+    const repayment=await client.query(
+      `INSERT INTO advance_repayments(advance_id,amount,repayment_type,payment_date,notes,created_by,source_worker_payment_id,settlement_id)
+       VALUES($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id`,
+      [item.advance.id,item.amount,item.repaymentType,paymentDate,
+       `سداد سلفة ${item.advance.code} من طلب قبض ${input.requestCode}`,input.userId,payment.rows[0].id,settlement.rows[0].id]);
+    await client.query(
+      `INSERT INTO employee_earnings_ledger(employee_id,entry_type,credit_amount,advance_repayment_id,created_by,notes)
+       VALUES($1,'ADJUSTMENT',$2,$3,$4,$5)
+       ON CONFLICT (advance_repayment_id) WHERE advance_repayment_id IS NOT NULL DO NOTHING`,
+      [input.employeeId,item.amount,repayment.rows[0].id,input.userId,`سداد سلفة ${item.advance.code} من مستحقات طلب قبض ${input.requestCode}`]);
+    const next=Number(item.advance.outstanding)-item.amount;
+    await client.query("UPDATE advance_requests SET repayment_status=$1,updated_at=now() WHERE id=$2",[next<=0.009?"SETTLED":"OPEN",item.advance.id]);
+    await writeAudit(client,{actorUserId:input.userId,actorEmployeeId:input.actorEmployeeId,action:"worker_payment_advance_repayment",module:"advances",entityType:"advance_request",entityId:item.advance.id,metadata:{workerPaymentId:payment.rows[0].id,requestId:input.requestId,amount:item.amount,remaining:Math.max(0,next)},ipAddress:input.ipAddress,userAgent:input.userAgent});
+  }
+  await client.query(
+    `INSERT INTO employee_earnings_ledger(employee_id,entry_type,debit_amount,worker_payment_id,settlement_id,created_by,notes)
+     VALUES($1,'WORKER_PAYMENT',$2,$3,$4,$5,$6)
+     ON CONFLICT (worker_payment_id) WHERE worker_payment_id IS NOT NULL DO NOTHING`,
+    [input.employeeId,input.grossAmount,payment.rows[0].id,settlement.rows[0].id,input.userId,
+      [planned.total>0?`تسوية إجمالي مستحقات طلب قبض ${input.requestCode}؛ سداد سلف ${planned.total.toFixed(2)} ج.م؛ صافي نقد مدفوع ${planned.cashPaid.toFixed(2)} ج.م`:`تسوية إجمالي مستحقات طلب قبض ${input.requestCode}`,
+       carryForwardAmount>0?`زيادة مرحّلة ${carryForwardAmount.toFixed(2)} ج.م`:null].filter(Boolean).join("؛ ")]);
+  if(!input.skipCashCustodyOut) await recordCashCustodyOut(client,input.userId,input.custodyEmployeeId,planned.cashPaid,input.requestCode,payment.rows[0].id,input.grossAmount,planned.total);
+
+  if(!input.skipProductionAllocations)await allocateSettlementToProduction(client,input.employeeId,settlement.rows[0].id,input.grossAmount,input.productionEntryIds??null);
+
+  return {payment:payment.rows[0],grossAmount:input.grossAmount,advanceRepaymentAmount:planned.total,cashPaid:planned.cashPaid,carryForwardAmount,repayments:planned.plan.map(x=>({advanceCode:x.advance.code,amount:x.amount,remaining:Math.max(0,Number(x.advance.outstanding)-x.amount)}))};
+}
+
+// In-memory limiter for the public receipt route (no new dependency). Keyed by the proxy-appended client IP, plus a global ceiling.
+const publicReceiptHits = new Map<string, number[]>();
+const PUBLIC_RECEIPT_WINDOW_MS = 60_000;
+const PUBLIC_RECEIPT_PER_IP = 20;
+const PUBLIC_RECEIPT_GLOBAL = 600;
+function publicReceiptRateLimit(request: { ip: string; headers: Record<string, unknown> }) {
+  const now = Date.now();
+  const forwarded = String(request.headers["x-forwarded-for"] ?? "").split(",").map(x => x.trim()).filter(Boolean);
+  const key = forwarded[forwarded.length - 1] ?? request.ip;
+  const recent = (publicReceiptHits.get(key) ?? []).filter(t => now - t < PUBLIC_RECEIPT_WINDOW_MS);
+  const globalRecent = (publicReceiptHits.get("*") ?? []).filter(t => now - t < PUBLIC_RECEIPT_WINDOW_MS);
+  if (recent.length >= PUBLIC_RECEIPT_PER_IP || globalRecent.length >= PUBLIC_RECEIPT_GLOBAL) throw new AppError("RATE_LIMITED", "محاولات كثيرة، حاول بعد دقيقة", 429);
+  recent.push(now); globalRecent.push(now);
+  publicReceiptHits.set(key, recent); publicReceiptHits.set("*", globalRecent);
+  if (publicReceiptHits.size > 5000) for (const [k, v] of publicReceiptHits) if (k !== "*" && v.every(t => now - t >= PUBLIC_RECEIPT_WINDOW_MS)) publicReceiptHits.delete(k);
+}
+const RECEIPT_LINK_TTL_MS = 14 * 24 * 60 * 60 * 1000;
+// Fail closed: without a real signing secret no link may be signed or accepted (no empty-key fallback).
+function receiptSecret(): string {
+  const secret = process.env.SESSION_SECRET;
+  if (!secret || secret.length < 32) throw new AppError("RECEIPT_SIGNING_UNAVAILABLE", "تعذر إنشاء رابط الفاتورة: مفتاح التوقيع غير مهيأ على الخادم", 503);
+  return secret;
+}
+function receiptSignature(body: Buffer): Buffer {
+  return createHmac("sha256", receiptSecret()).update("settlement-receipt:").update(body).digest().subarray(0, 16);
+}
+// Compact token (uuid 16 bytes + expiry seconds 4 bytes + 16-byte signature, ~54 chars) so it fits the router's default 100-char param limit.
+function signReceiptToken(paymentId: string, expiresAt: number): string {
+  const body = Buffer.concat([Buffer.from(paymentId.replace(/-/g, ""), "hex"), Buffer.alloc(4)]);
+  body.writeUInt32BE(Math.floor(expiresAt / 1000), 16);
+  return Buffer.concat([body, receiptSignature(body)]).toString("base64url");
+}
+function verifyReceiptToken(token: string): string | null {
+  let raw: Buffer;
+  try { raw = Buffer.from(token, "base64url"); } catch { return null; }
+  if (raw.length !== 36) return null;
+  receiptSecret();
+  const body = raw.subarray(0, 20);
+  const supplied = raw.subarray(20);
+  const expected = receiptSignature(body);
+  if (!timingSafeEqual(supplied, expected)) return null;
+  if (body.readUInt32BE(16) * 1000 < Date.now()) return null;
+  const h = body.subarray(0, 16).toString("hex");
+  return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`;
+}
+
+async function buildSettlementReceipt(paymentId: string) {
+    const payment = await pool.query(
+      `SELECT wp.id,wp.code,wp.employee_id,wp.amount::float8 AS amount,wp.gross_amount::float8 AS gross_amount,wp.advance_repayment_amount::float8 AS advance_amount,wp.method,wp.paid_at,wp.notes,
+              e.full_name AS employee_name,e.code AS employee_code,e.phone AS employee_phone
+         FROM worker_payments wp JOIN employees e ON e.id=wp.employee_id WHERE wp.id=$1`,
+      [paymentId]
+    );
+    if (!payment.rowCount) throw new AppError("PAYMENT_NOT_FOUND", "الدفعة غير موجودة", 404);
+    const detail = (allocationFrom: string, allocationWhere: string) => `
+      SELECT a.amount::float8 AS amount,p.id AS production_id,p.code AS production_code,
+             to_char(p.work_date,'YYYY-MM-DD') AS work_date,p.quantity::float8 AS quantity,
+             o.id AS order_id,o.code AS order_code,o.order_name,os.id AS order_stage_id,os.sequence_no,s.name AS stage_name
+        FROM ${allocationFrom}
+        JOIN production_entries p ON p.id=a.production_entry_id
+        LEFT JOIN order_stages os ON os.id=p.order_stage_id
+        LEFT JOIN production_orders o ON o.id=os.order_id
+        LEFT JOIN stages s ON s.id=os.stage_id
+       WHERE ${allocationWhere}
+       ORDER BY p.work_date,p.created_at,p.id`;
+    // Same source precedence used elsewhere: settlement allocations, then order allocations, then legacy ones.
+    const sources = [
+      detail("employee_earnings_settlement_allocations a JOIN employee_earnings_settlements es ON es.id=a.settlement_id", "es.worker_payment_id=$1"),
+      detail("worker_payment_order_allocations a", "a.worker_payment_id=$1"),
+      detail("worker_payment_allocations a", "a.worker_payment_id=$1")
+    ];
+    let rows: Array<Record<string, unknown>> = [];
+    for (const sql of sources) {
+      const found = await pool.query(sql, [paymentId]);
+      if (found.rowCount) { rows = found.rows; break; }
+    }
+    const round = (n: number) => Math.round(n * 100) / 100;
+    const orders = new Map<string, { orderId: string | null; orderCode: string | null; orderName: string | null; total: number; lines: Array<Record<string, unknown>> }>();
+    for (const r of rows) {
+      const key = String(r.order_id ?? "none");
+      let group = orders.get(key);
+      if (!group) {
+        group = { orderId: (r.order_id as string | null) ?? null, orderCode: (r.order_code as string | null) ?? null, orderName: (r.order_name as string | null) ?? null, total: 0, lines: [] };
+        orders.set(key, group);
+      }
+      const amount = Number(r.amount);
+      group.total = round(group.total + amount);
+      group.lines.push({
+        productionId: r.production_id, productionCode: r.production_code, workDate: r.work_date, quantity: r.quantity,
+        orderStageId: r.order_stage_id ?? null, stageSequence: r.sequence_no ?? null, stageName: r.stage_name ?? null, amount: round(amount)
+      });
+    }
+    const allocated = round([...orders.values()].reduce((sum, g) => sum + g.total, 0));
+    const pay = payment.rows[0];
+    return { data: {
+      payment: { id: pay.id, code: pay.code, method: pay.method, paidAt: pay.paid_at, notes: pay.notes, amount: round(Number(pay.amount)), grossAmount: round(Number(pay.gross_amount) || Number(pay.amount)), advanceAmount: round(Number(pay.advance_amount) || 0) },
+      employee: { id: pay.employee_id, code: pay.employee_code, name: pay.employee_name, phone: pay.employee_phone ?? null },
+      orders: [...orders.values()],
+      allocatedTotal: allocated,
+      unallocatedAmount: round(Math.max(0, (Number(pay.gross_amount) || Number(pay.amount)) - allocated))
+    }};
 }
 
 export async function paymentsRoutes(app:FastifyInstance){
@@ -439,27 +566,17 @@ export async function paymentsRoutes(app:FastifyInstance){
     return reply.code(201).send({data:r.rows[0]});
   });
   app.get("/api/payment-requests/pending-count", {
-    preHandler:[authenticateRequest,requirePermission("payment_requests.view")]
+    preHandler:[authenticateRequest,requireAnyPermission(["payment_requests.view","all"],["payment_requests.view_own","own"])]
   }, async request => {
     // Worker accounts must always receive their own count, matching the
     // employee scoping applied by GET /api/payment-requests.
-    const user=await isWorker(request.user!.userId);
-    const isWorkerAccount=Boolean(user?.is_worker);
-    const permissionScope= isWorkerAccount ? null : await pool.query(
-      `SELECT EXISTS (
-         SELECT 1 FROM user_roles ur
-         JOIN role_permissions rp ON rp.role_id=ur.role_id
-         JOIN permissions p ON p.id=rp.permission_id
-         JOIN roles r ON r.id=ur.role_id
-         WHERE ur.user_id=$1 AND p.code='payment_requests.view'
-           AND (p.scope IS NULL OR p.scope='all') AND r.is_active=TRUE
-       ) AS can_view_all`,
-      [request.user!.userId]
-    );
+    const countClient=await pool.connect();
+    let canViewAllCount=false;
+    try{canViewAllCount=await hasPermission(countClient,request.user!.userId,"payment_requests.view","all")&&!(await hasLegacyWorkerRole(request.user!.userId));}finally{countClient.release();}
     const params:unknown[]=[];
     let scope="";
-    if(isWorkerAccount || !permissionScope?.rows[0]?.can_view_all){
-      const employeeId=user?.employee_id ?? request.user!.employeeId;
+    if(!canViewAllCount){
+      const employeeId=await ownEmployeeId(request.user!.userId);
       if(!employeeId)throw new AppError("EMPLOYEE_LINK_REQUIRED","الحساب غير مرتبط بموظف",403);
       params.push(employeeId);
       scope=" AND employee_id=$1";
@@ -473,15 +590,18 @@ export async function paymentsRoutes(app:FastifyInstance){
   });
 
   app.get("/api/payment-requests",{
-    preHandler:[authenticateRequest,requirePermission("payment_requests.view")]
+    preHandler:[authenticateRequest,requireAnyPermission(["payment_requests.view","all"],["payment_requests.view_own","own"])]
   },async(request)=>{
     const q=z.object({status:z.enum(["PENDING","APPROVED","REJECTED","CANCELLED","PAID"]).optional()}).safeParse(request.query);
     if(!q.success) throw new AppError("VALIDATION_ERROR","الفلاتر غير صحيحة",422);
-    const user=await isWorker(request.user!.userId);
+    const listClient=await pool.connect();
+    let canViewAllList=false;
+    try{canViewAllList=await hasPermission(listClient,request.user!.userId,"payment_requests.view","all")&&!(await hasLegacyWorkerRole(request.user!.userId));}finally{listClient.release();}
     const params:unknown[]=[]; const where:string[]=[];
-    if(user?.is_worker){
-      if(!user.employee_id) throw new AppError("EMPLOYEE_LINK_REQUIRED","الحساب غير مرتبط بموظف",403);
-      params.push(user.employee_id); where.push(`pr.employee_id=$${params.length}`);
+    if(!canViewAllList){
+      const employeeId=await ownEmployeeId(request.user!.userId);
+      if(!employeeId) throw new AppError("EMPLOYEE_LINK_REQUIRED","الحساب غير مرتبط بموظف",403);
+      params.push(employeeId); where.push(`pr.employee_id=$${params.length}`);
     }
     if(q.data.status){params.push(q.data.status);where.push(`pr.status=$${params.length}`);}
     const r=await pool.query(
@@ -508,17 +628,17 @@ export async function paymentsRoutes(app:FastifyInstance){
   });
 
   app.get("/api/payments/my-balance",{
-    preHandler:[authenticateRequest,requirePermission("payment_requests.view")]
+    preHandler:[authenticateRequest,requireAnyPermission(["payment_requests.view","all"],["payment_requests.view_own","own"])]
   },async(request)=>{
-    const user=await isWorker(request.user!.userId);
-    if(!user?.employee_id) throw new AppError("EMPLOYEE_LINK_REQUIRED","الحساب غير مرتبط بموظف",403);
+    const balanceEmployeeId=await ownEmployeeId(request.user!.userId);
+    if(!balanceEmployeeId) throw new AppError("EMPLOYEE_LINK_REQUIRED","الحساب غير مرتبط بموظف",403);
     const client=await pool.connect();
     try{
-      const due=await getDueProductionAdvanceRepayment(client,user.employee_id,new Date().toISOString().slice(0,10));
+      const due=await getDueProductionAdvanceRepayment(client,balanceEmployeeId,new Date().toISOString().slice(0,10));
       return {data:{
-        balance:await getBalance(client,user.employee_id),
-        availableEarnings:await getAvailableEarnings(client,user.employee_id),
-        outstandingAdvanceAmount:await getOutstandingAdvanceAmount(client,user.employee_id),
+        balance:await getBalance(client,balanceEmployeeId),
+        availableEarnings:await getAvailableEarnings(client,balanceEmployeeId),
+        outstandingAdvanceAmount:await getOutstandingAdvanceAmount(client,balanceEmployeeId),
         dueAdvanceRepaymentAmount:due.total,
         dueAdvanceRepayments:due.items
       }};
@@ -533,24 +653,24 @@ export async function paymentsRoutes(app:FastifyInstance){
     const method=await pool.query("SELECT code FROM payment_methods WHERE code=$1 AND is_active=TRUE",[parsed.data.method]);
     if(!method.rowCount) throw new AppError("PAYMENT_METHOD_NOT_FOUND","طريقة القبض غير متاحة",422);
 
-    const user=await isWorker(request.user!.userId);
-    if(!user?.is_worker || !user.employee_id) throw new AppError("WORKER_ONLY","طلب القبض متاح للعامل فقط",403);
+    const requesterEmployeeId=await ownEmployeeId(request.user!.userId);
+    if(!requesterEmployeeId) throw new AppError("EMPLOYEE_LINK_REQUIRED","الحساب غير مرتبط بموظف؛ اطلب من الإدارة ربط الحساب بملف موظف",403);
 
     let row;
     try {
       row=await withTransaction(async(client)=>{
-      await lockEmployee(client,user.employee_id);
-      const available=await getAvailableEarnings(client,user.employee_id);
+      await lockEmployee(client,requesterEmployeeId);
+      const available=await getAvailableEarnings(client,requesterEmployeeId);
       if(parsed.data.amount>available+0.009) throw new AppError("INSUFFICIENT_BALANCE",`المبلغ المطلوب أكبر من مستحقات الإنتاج غير المصروفة (${available.toFixed(2)} ج.م)`,409);
       const open=await client.query(
         "SELECT id FROM payment_requests WHERE employee_id=$1 AND status IN ('PENDING','APPROVED') LIMIT 1 FOR UPDATE",
-        [user.employee_id]);
+        [requesterEmployeeId]);
       if(open.rowCount) throw new AppError("OPEN_REQUEST_EXISTS","يوجد طلب قبض مفتوح بالفعل",409);
 
       const inserted=await client.query(
-        `INSERT INTO payment_requests(employee_id,amount,method,transfer_reference,requested_by)
-         VALUES($1,$2,$3,$4,$5) RETURNING *`,
-        [user.employee_id,parsed.data.amount,parsed.data.method,parsed.data.transferReference?.trim() || null,request.user!.userId]);
+        `INSERT INTO payment_requests(employee_id,amount,method,transfer_reference,beneficiary_name,requested_by)
+         VALUES($1,$2,$3,$4,$5,$6) RETURNING *`,
+        [requesterEmployeeId,parsed.data.amount,parsed.data.method,parsed.data.transferReference?.trim() || null,parsed.data.beneficiaryName,request.user!.userId]);
       await client.query(
         `INSERT INTO user_notifications(user_id,type,title,message,entity_type,entity_id)
          SELECT DISTINCT u.id,'PAYMENT_REQUEST_CREATED','طلب قبض جديد للمراجعة',
@@ -564,7 +684,7 @@ export async function paymentsRoutes(app:FastifyInstance){
          WHERE u.is_active=TRUE AND u.id<>$3`,
         [inserted.rows[0].id, inserted.rows[0].amount, request.user!.userId]
       );
-      await writeAudit(client,{actorUserId:request.user!.userId,actorEmployeeId:user.employee_id,action:"create",module:"payments",entityType:"payment_request",entityId:inserted.rows[0].id,afterData:inserted.rows[0],ipAddress:request.ip,userAgent:request.headers["user-agent"]??null});
+      await writeAudit(client,{actorUserId:request.user!.userId,actorEmployeeId:requesterEmployeeId,action:"create",module:"payments",entityType:"payment_request",entityId:inserted.rows[0].id,afterData:inserted.rows[0],ipAddress:request.ip,userAgent:request.headers["user-agent"]??null});
       return inserted.rows[0];
       });
     } catch(error) {
@@ -959,6 +1079,76 @@ export async function paymentsRoutes(app:FastifyInstance){
   }, async () => {
     const result = await pool.query("SELECT id,code,full_name,is_active FROM employees WHERE is_active=TRUE ORDER BY full_name,code");
     return {data:result.rows};
+  });
+
+  // Custody sources for paying workers: only active employees who hold a positive cash-custody balance.
+  // Access follows the custody payout permissions that recordCashCustodyOut enforces. Users with the all-scope payout permission see every holder; own-scope users see only their own custody.
+  app.get("/api/worker-payments/custody-sources", {
+    preHandler: [authenticateRequest]
+  }, async (request) => {
+    const client = await pool.connect();
+    try {
+      const userId = request.user!.userId;
+      const canAll = await hasPermission(client, userId, "cash_custody.worker_payment_out", "all");
+      const canOwn = await hasPermission(client, userId, "cash_custody.worker_payment_out_own", "own");
+      if (!canAll && !canOwn) return { data: [] };
+      const result = await client.query(
+        `SELECT e.id,e.code,e.full_name,
+                ROUND(SUM(CASE WHEN c.direction='IN' THEN c.amount ELSE -c.amount END),2)::float8 AS balance
+           FROM employees e
+           JOIN cash_custody_transactions c ON c.employee_id=e.id AND c.transaction_date<=CURRENT_DATE
+          WHERE e.is_active=TRUE
+            AND ($1::boolean OR e.id=(SELECT employee_id FROM users WHERE id=$2))
+          GROUP BY e.id,e.code,e.full_name
+         HAVING SUM(CASE WHEN c.direction='IN' THEN c.amount ELSE -c.amount END)>0.009
+          ORDER BY e.full_name,e.code`,
+        [canAll, userId]
+      );
+      return { data: result.rows };
+    } finally {
+      client.release();
+    }
+  });
+
+  // Invoice-style receipt of one settlement: every production record and stage that received money in it,
+  // grouped per order with each order's total. Orders that received nothing are not listed.
+  app.get("/api/worker-payments/:paymentId/settlement-receipt", {
+    preHandler: [authenticateRequest, requirePermission("worker_payments.pay")]
+  }, async (request) => {
+    const parsed = z.object({ paymentId: z.string().uuid() }).safeParse(request.params);
+    if (!parsed.success) throw new AppError("VALIDATION_ERROR", "رقم الدفعة غير صحيح", 422);
+    return buildSettlementReceipt(parsed.data.paymentId);
+  });
+
+  // Creates a signed, expiring view link for one settlement receipt (the worker opens it without logging in).
+  app.post("/api/worker-payments/:paymentId/settlement-receipt/share", {
+    preHandler: [authenticateRequest, requirePermission("worker_payments.pay")]
+  }, async (request) => {
+    const parsed = z.object({ paymentId: z.string().uuid() }).safeParse(request.params);
+    if (!parsed.success) throw new AppError("VALIDATION_ERROR", "رقم الدفعة غير صحيح", 422);
+    const exists = await pool.query("SELECT 1 FROM worker_payments WHERE id=$1", [parsed.data.paymentId]);
+    if (!exists.rowCount) throw new AppError("PAYMENT_NOT_FOUND", "الدفعة غير موجودة", 404);
+    const expiresAt = Date.now() + RECEIPT_LINK_TTL_MS;
+    const auditClient = await pool.connect();
+    try {
+      await writeAudit(auditClient, {
+        actorUserId: request.user!.userId, actorEmployeeId: request.user!.employeeId, action: "share_settlement_receipt", module: "payments",
+        entityType: "worker_payment", entityId: parsed.data.paymentId, metadata: { expiresAt }, ipAddress: request.ip, userAgent: request.headers["user-agent"] ?? null
+      });
+    } finally { auditClient.release(); }
+    return { data: { token: signReceiptToken(parsed.data.paymentId, expiresAt), expiresAt: new Date(expiresAt).toISOString() } };
+  });
+
+  // Public (no login) read of a shared receipt. Only the signed token grants access; it exposes no phone number or notes.
+  app.get("/api/public/settlement-receipts/:token", async (request, reply) => {
+    publicReceiptRateLimit(request as never);
+    reply.header("Cache-Control", "no-store, private").header("Pragma", "no-cache").header("Referrer-Policy", "no-referrer").header("X-Robots-Tag", "noindex, nofollow");
+    const parsed = z.object({ token: z.string().min(20).max(300) }).safeParse(request.params);
+    const paymentId = parsed.success ? verifyReceiptToken(parsed.data.token) : null;
+    if (!paymentId) throw new AppError("RECEIPT_LINK_INVALID", "رابط الفاتورة غير صالح أو منتهي", 404);
+    const receipt = await buildSettlementReceipt(paymentId);
+    const employee = { id: receipt.data.employee.id, code: receipt.data.employee.code, name: receipt.data.employee.name };
+    return { data: { ...receipt.data, employee, payment: { ...receipt.data.payment, notes: null } } };
   });
 
   // Return every approved production record with its reconciled paid amount and derived payment status.
@@ -1465,13 +1655,13 @@ export async function paymentsRoutes(app:FastifyInstance){
   }, async (request) => {
     const parsed=z.object({employeeId:z.string().uuid().optional()}).safeParse(request.query);
     if(!parsed.success)throw new AppError("VALIDATION_ERROR","اختيار العامل غير صحيح",422);
-    const actor=await isWorker(request.user!.userId);
-    const employeeId=parsed.data.employeeId??(actor?.is_worker?actor.employee_id:null);
+    const ownId=await ownEmployeeId(request.user!.userId);
+    const employeeId=parsed.data.employeeId??ownId;
     if(!employeeId)throw new AppError("EMPLOYEE_REQUIRED","اختار العامل لعرض كشف الحساب",422);
     const client=await pool.connect();
     try{
       const canManage=await hasPermission(client,request.user!.userId,"worker_payments.pay");
-      if(!canManage&&(!actor?.is_worker||actor.employee_id!==employeeId))throw new AppError("EMPLOYEE_STATEMENT_FORBIDDEN","يمكنك عرض كشف حسابك أنت فقط",403);
+      if(!canManage&&ownId!==employeeId)throw new AppError("EMPLOYEE_STATEMENT_FORBIDDEN","يمكنك عرض كشف حسابك أنت فقط",403);
       const employee=await client.query("SELECT id,code,full_name FROM employees WHERE id=$1 AND is_active=TRUE",[employeeId]);
       if(!employee.rowCount)throw new AppError("EMPLOYEE_NOT_FOUND","العامل غير موجود أو غير نشط",404);
       const [production,orders,payments,priceChanges,ledgerEntries,totals]=await Promise.all([
@@ -1629,7 +1819,9 @@ export async function paymentsRoutes(app:FastifyInstance){
       const advances=await getOutstandingAdvanceAmount(client,employeeId);
       const availableForSettlement=await getAvailableEarnings(client,employeeId);
       const ledger=await getBalance(client,employeeId);
+      const reconciliation=await getSettlementReconciliation(client,employeeId,availableForSettlement);
       return {data:{
+        reconciliation,
         employee:employee.rows[0],
         totals:{
           approvedEarnings:Number(totals.rows[0]?.approved_earnings??0),
@@ -1692,82 +1884,7 @@ export async function paymentsRoutes(app:FastifyInstance){
         client.query(`SELECT COALESCE(SUM(credit_amount),0) AS credits,
           COALESCE(SUM(debit_amount),0) AS debits
           FROM employee_earnings_ledger WHERE employee_id=$1`, [parsed.data.employeeId]),
-        parsed.data.orderId ? client.query(`
-          SELECT
-            COALESCE((SELECT SUM(COALESCE(p.total_earning_amount,p.earning_amount))
-              FROM production_entries p LEFT JOIN order_stages os ON os.id=p.order_stage_id
-              WHERE p.employee_id=$1 AND p.status='APPROVED' AND os.order_id=$2
-                AND ($3::uuid IS NULL OR p.order_stage_id=$3)),0) AS earned,
-          COALESCE((SELECT COUNT(*)::int FROM production_entries p LEFT JOIN order_stages os ON os.id=p.order_stage_id
-              WHERE p.employee_id=$1 AND p.status='APPROVED' AND os.order_id=$2
-                AND ($3::uuid IS NULL OR p.order_stage_id=$3)),0) AS production_count,
-            (
-              COALESCE((SELECT SUM(a.amount-COALESCE((SELECT SUM(r.amount) FROM worker_payment_allocation_reversals r WHERE r.allocation_source='EMPLOYEE_EARNINGS_SETTLEMENT' AND r.source_allocation_id=a.id),0)) FROM employee_earnings_settlement_allocations a
-                JOIN employee_earnings_settlements es ON es.id=a.settlement_id
-                JOIN production_entries p ON p.id=a.production_entry_id
-                LEFT JOIN order_stages os ON os.id=p.order_stage_id
-                WHERE es.employee_id=$1 AND os.order_id=$2 AND ($3::uuid IS NULL OR p.order_stage_id=$3)),0)
-              + COALESCE((SELECT SUM(a.amount-COALESCE((SELECT SUM(r.amount) FROM worker_payment_allocation_reversals r WHERE r.allocation_source='WORKER_PAYMENT_ORDER' AND r.source_allocation_id=a.id),0)) FROM worker_payment_order_allocations a
-                JOIN worker_payments wp ON wp.id=a.worker_payment_id
-                JOIN production_entries p ON p.id=a.production_entry_id
-                LEFT JOIN order_stages os ON os.id=p.order_stage_id
-                WHERE wp.employee_id=$1 AND os.order_id=$2 AND ($3::uuid IS NULL OR p.order_stage_id=$3)
-                  AND NOT EXISTS(SELECT 1 FROM employee_earnings_settlements es
-                    JOIN employee_earnings_settlement_allocations esa ON esa.settlement_id=es.id
-                    WHERE es.worker_payment_id=wp.id)),0)
-              + COALESCE((SELECT SUM(a.amount-COALESCE((SELECT SUM(r.amount) FROM worker_payment_allocation_reversals r WHERE r.allocation_source='WORKER_PAYMENT_LEGACY' AND r.source_allocation_id=a.id),0)) FROM worker_payment_allocations a
-                JOIN worker_payments wp ON wp.id=a.worker_payment_id
-                JOIN production_entries p ON p.id=a.production_entry_id
-                LEFT JOIN order_stages os ON os.id=p.order_stage_id
-                WHERE wp.employee_id=$1 AND os.order_id=$2 AND ($3::uuid IS NULL OR p.order_stage_id=$3)
-                  AND NOT EXISTS(SELECT 1 FROM employee_earnings_settlements es
-                    JOIN employee_earnings_settlement_allocations esa ON esa.settlement_id=es.id
-                    WHERE es.worker_payment_id=wp.id)
-                  AND NOT EXISTS(SELECT 1 FROM worker_payment_order_allocations oa WHERE oa.worker_payment_id=wp.id)),0)
-            ) + COALESCE((SELECT SUM(hm.amount_snapshot) FROM historical_production_settlement_marks hm
-                 JOIN production_entries hp ON hp.id=hm.production_entry_id
-                 LEFT JOIN order_stages hos ON hos.id=hp.order_stage_id
-                WHERE hm.employee_id=$1 AND hm.status='PAID_PREVIOUSLY'
-                  AND hos.order_id=$2 AND ($3::uuid IS NULL OR hp.order_stage_id=$3)),0)
-              + COALESCE((SELECT SUM(ev.amount)
-                FROM worker_payment_settlement_difference_events ev
-                JOIN production_entries dp ON dp.id=ev.production_entry_id
-                LEFT JOIN order_stages dos ON dos.id=dp.order_stage_id
-                WHERE ev.worker_payment_id IN (SELECT worker_payment_id FROM worker_payment_settlement_differences WHERE employee_id=$1)
-                  AND ev.event_type='ALLOCATED_TO_PRODUCTION'
-                  AND dp.employee_id=$1 AND dos.order_id=$2
-                  AND ($3::uuid IS NULL OR dp.order_stage_id=$3)
-                  AND EXISTS(SELECT 1 FROM employee_earnings_settlements es_difference
-                    JOIN employee_earnings_settlement_allocations esa_difference ON esa_difference.settlement_id=es_difference.id
-                    WHERE es_difference.worker_payment_id=ev.worker_payment_id)
-                  AND NOT EXISTS(SELECT 1 FROM worker_payment_settlement_difference_events rv
-                    WHERE rv.reverses_event_id=ev.id AND rv.event_type='REVERSED')),0) AS allocated_paid,
-            COALESCE((SELECT SUM(GREATEST(wp.gross_amount
-              -COALESCE((SELECT SUM(a.amount-COALESCE((SELECT SUM(r.amount) FROM worker_payment_allocation_reversals r WHERE r.allocation_source='EMPLOYEE_EARNINGS_SETTLEMENT' AND r.source_allocation_id=a.id),0)) FROM employee_earnings_settlement_allocations a
-                JOIN employee_earnings_settlements es ON es.id=a.settlement_id
-                JOIN production_entries p ON p.id=a.production_entry_id
-                LEFT JOIN order_stages os ON os.id=p.order_stage_id
-                WHERE es.worker_payment_id=wp.id AND os.order_id=$2 AND ($3::uuid IS NULL OR p.order_stage_id=$3)),0)
-              -COALESCE((SELECT SUM(a.amount-COALESCE((SELECT SUM(r.amount) FROM worker_payment_allocation_reversals r WHERE r.allocation_source='WORKER_PAYMENT_ORDER' AND r.source_allocation_id=a.id),0)) FROM worker_payment_order_allocations a
-                JOIN production_entries p ON p.id=a.production_entry_id
-                LEFT JOIN order_stages os ON os.id=p.order_stage_id
-                WHERE a.worker_payment_id=wp.id AND os.order_id=$2 AND ($3::uuid IS NULL OR p.order_stage_id=$3)
-                  AND NOT EXISTS(SELECT 1 FROM employee_earnings_settlements es
-                    JOIN employee_earnings_settlement_allocations esa ON esa.settlement_id=es.id
-                    WHERE es.worker_payment_id=wp.id)),0)
-              -COALESCE((SELECT SUM(a.amount-COALESCE((SELECT SUM(r.amount) FROM worker_payment_allocation_reversals r WHERE r.allocation_source='WORKER_PAYMENT_LEGACY' AND r.source_allocation_id=a.id),0)) FROM worker_payment_allocations a
-                JOIN production_entries p ON p.id=a.production_entry_id
-                LEFT JOIN order_stages os ON os.id=p.order_stage_id
-                WHERE a.worker_payment_id=wp.id AND os.order_id=$2 AND ($3::uuid IS NULL OR p.order_stage_id=$3)
-                  AND NOT EXISTS(SELECT 1 FROM employee_earnings_settlements es
-                    JOIN employee_earnings_settlement_allocations esa ON esa.settlement_id=es.id
-                    WHERE es.worker_payment_id=wp.id)
-                  AND NOT EXISTS(SELECT 1 FROM worker_payment_order_allocations oa WHERE oa.worker_payment_id=wp.id)),0),0))
-              FROM worker_payments wp
-              JOIN accounting_expenses ae ON ae.idempotency_key=wp.idempotency_key AND ae.source_worker_payment_id IS NULL
-              WHERE wp.employee_id=$1 AND ae.order_id=$2 AND ($3::uuid IS NULL OR ae.order_stage_id=$3)
-                AND NOT EXISTS(SELECT 1 FROM employee_earnings_settlements es_legacy WHERE es_legacy.worker_payment_id=wp.id)),0) AS legacy_order_paid
-        `,[parsed.data.employeeId,parsed.data.orderId,parsed.data.orderStageId??null]) : Promise.resolve({rows:[{earned:null,allocated_paid:null,legacy_order_paid:null}]}),
+        parsed.data.orderId ? client.query(orderAccountSql(),[parsed.data.employeeId,parsed.data.orderId,parsed.data.orderStageId??null]) : Promise.resolve({rows:[{earned:null,allocated_paid:null,legacy_order_paid:null}]}),
         client.query(`
           SELECT
             (SELECT COUNT(*)::int FROM production_entries p WHERE p.employee_id=$1 AND p.status='APPROVED') AS approved_count,
@@ -1784,7 +1901,7 @@ export async function paymentsRoutes(app:FastifyInstance){
                 AND l.payroll_adjustment_line_id IS NULL
                 AND l.payroll_payment_id IS NULL
                 AND l.settlement_id IS NULL AND l.financial_reversal_id IS NULL
-                AND NOT EXISTS(SELECT 1 FROM employee_earnings_adjustments a WHERE a.ledger_id=l.id)),0) AS ledger_only_adjustments_net,
+                AND NOT EXISTS(SELECT 1 FROM employee_earnings_adjustments a WHERE a.ledger_id=l.id)),0) + ${projectionAdjustmentBridgeSql("$1")} AS ledger_only_adjustments_net,
             COALESCE((SELECT json_agg(json_build_object(
               'id',l.id,'code',l.code,'createdAt',l.created_at,
               'credit',l.credit_amount,'debit',l.debit_amount,
@@ -1815,9 +1932,12 @@ export async function paymentsRoutes(app:FastifyInstance){
       const legacyPaid = Number(legacyPayments.rows[0]?.amount ?? 0);
       const historicalPaid = Number(availabilityBreakdown.rows[0]?.historical_paid ?? 0);
       const available = parsed.data.orderId
-        ? Math.round((Number(orderAccount.rows[0]?.earned??0)-Number(orderAccount.rows[0]?.allocated_paid??0)-Number(orderAccount.rows[0]?.legacy_order_paid??0))*100)/100
+        ? Number(orderAccount.rows[0]?.remaining??0)
         : await getAvailableEarnings(client, parsed.data.employeeId);
+      const globalAvailable=parsed.data.orderId?await getAvailableEarnings(client,parsed.data.employeeId):available;
+      const reconciliation=await getSettlementReconciliation(client,parsed.data.employeeId,globalAvailable);
       return { data: {
+        reconciliation,
         employee: employee.rows[0],
         productionEarnings: earned,
         bonuses: bonus,
@@ -1836,9 +1956,7 @@ export async function paymentsRoutes(app:FastifyInstance){
           approvedProductionCount: Number(availabilityBreakdown.rows[0]?.approved_count ?? 0),
           ledgerBalance: Number(ledger.rows[0]?.credits ?? 0) - Number(ledger.rows[0]?.debits ?? 0),
           outstandingAdvances: Number(advances.rows[0]?.amount ?? 0),
-          calculatedAvailable: Number(availabilityBreakdown.rows[0]?.approved_count ?? 0) > 0
-            ? Math.round((Number(availabilityBreakdown.rows[0]?.production_net ?? 0) + Number(availabilityBreakdown.rows[0]?.standalone_adjustments_net ?? 0) + Number(availabilityBreakdown.rows[0]?.ledger_only_adjustments_net ?? 0) - Number(availabilityBreakdown.rows[0]?.settled ?? 0) - Number(availabilityBreakdown.rows[0]?.legacy_paid ?? 0) - Number(availabilityBreakdown.rows[0]?.historical_paid ?? 0))*100)/100
-            : Math.round((Number(ledger.rows[0]?.credits ?? 0) - Number(ledger.rows[0]?.debits ?? 0) + Number(advances.rows[0]?.amount ?? 0))*100)/100
+          calculatedAvailable: globalAvailable
         },
         orderAccount: parsed.data.orderId ? {
           orderId: parsed.data.orderId,
@@ -1901,7 +2019,8 @@ export async function paymentsRoutes(app:FastifyInstance){
       transferReference: z.string().trim().max(120).nullable().optional(),
       advanceRepaymentAmount: z.number().nonnegative().default(0),
       notes: z.string().trim().max(500).nullable().optional(),
-      allowOverpayment: z.boolean().default(false)
+      allowOverpayment: z.boolean().default(false),
+      overpaymentMode: z.enum(["WITHIN", "CARRY_NEGATIVE", "ORDER_BORNE"]).default("WITHIN")
     }).superRefine((value, ctx) => {
       if (value.settlementSource === "CURRENT_CUSTODY" && !value.cashCustodyEmployeeId) {
         ctx.addIssue({ code: "custom", path: ["cashCustodyEmployeeId"], message: "اختار العهدة الحالية التي سيتم الخصم منها" });
@@ -1915,8 +2034,15 @@ export async function paymentsRoutes(app:FastifyInstance){
       if (value.productionEntryIds && new Set(value.productionEntryIds).size !== value.productionEntryIds.length) {
         ctx.addIssue({ code: "custom", path: ["productionEntryIds"], message: "لا يمكن تكرار سجل الإنتاج في التسوية نفسها" });
       }
-      if (value.allowOverpayment && (value.settlementSource !== "PREVIOUS_CUSTODY" || !value.orderId)) {
-        ctx.addIssue({ code: "custom", path: ["allowOverpayment"], message: "القبض بأكثر من المستحق متاح فقط في تسوية عهدة سابقة مرتبطة بطلبية" });
+      const requestedMode = value.allowOverpayment && value.overpaymentMode === "WITHIN" ? "CARRY_NEGATIVE" : value.overpaymentMode;
+      if (requestedMode === "CARRY_NEGATIVE" && !(
+        (value.settlementMode === "ALL_DUES" && !value.productionEntryIds?.length && !value.orderId)
+        || (value.settlementSource === "PREVIOUS_CUSTODY" && Boolean(value.orderId))
+      )) {
+        ctx.addIssue({ code: "custom", path: ["overpaymentMode"], message: "ترحيل زيادة التسوية على حساب العامل متاح مع التصفية الإجمالية للعامل، أو مع تسوية العهدة السابقة المرتبطة بطلبية" });
+      }
+      if (requestedMode === "ORDER_BORNE" && (value.orderId || !["ALL_DUES", "SELECTED_PRODUCTION"].includes(value.settlementMode))) {
+        ctx.addIssue({ code: "custom", path: ["overpaymentMode"], message: "تحميل فرق التسوية على الطلبيات متاح مع التصفية الإجمالية للعامل أو مع سجلات إنتاج مختارة، وليس مع طلبية محددة" });
       }
       if (["VODAFONE_CASH", "INSTAPAY", "BANK"].includes(value.method) && !value.transferReference?.trim()) {
         ctx.addIssue({ code: "custom", path: ["transferReference"], message: "رقم التحويل مطلوب لطريقة الدفع المختارة" });
@@ -1941,7 +2067,8 @@ export async function paymentsRoutes(app:FastifyInstance){
         transferReference: parsed.data.transferReference ?? null,
         advanceRepaymentAmount: parsed.data.advanceRepaymentAmount,
         notes: parsed.data.notes ?? null,
-        allowOverpayment: parsed.data.allowOverpayment
+        allowOverpayment: parsed.data.allowOverpayment,
+        overpaymentMode: parsed.data.overpaymentMode
       });
       const prior = await client.query(
         `SELECT wp.*,
@@ -2036,86 +2163,18 @@ export async function paymentsRoutes(app:FastifyInstance){
         if(unresolvedHistory.rowCount)throw new AppError("HISTORICAL_PAYMENTS_NEED_ALLOCATION","لدى العامل دفعة تاريخية تحتاج توزيعًا. وزّع الدفعة من قسم «مراجعة وتوزيع الدفعات القديمة غير الموزعة» أولًا حتى لا يتم صرف سجل إنتاج سبق دفعه.",409);
       }
       const available = await getAvailableEarnings(client, parsed.data.employeeId);
+      const overpaymentMode = parsed.data.allowOverpayment && parsed.data.overpaymentMode === "WITHIN"
+        ? "CARRY_NEGATIVE"
+        : parsed.data.overpaymentMode;
       let orderAvailable: number | null = null;
-      let orderLegacyPaid = 0;
       let orderProductionCount = 0;
+      let selectedProductionDue: number | null = null;
       if(parsed.data.orderId){
-        const orderDue=await client.query(`
-          SELECT
-            COALESCE((SELECT SUM(COALESCE(p.total_earning_amount,p.earning_amount))
-              FROM production_entries p LEFT JOIN order_stages os ON os.id=p.order_stage_id
-              WHERE p.employee_id=$1 AND p.status='APPROVED' AND os.order_id=$2
-                AND ($3::uuid IS NULL OR p.order_stage_id=$3)),0) AS earned,
-            COALESCE((SELECT COUNT(*)::int FROM production_entries p LEFT JOIN order_stages os ON os.id=p.order_stage_id
-              WHERE p.employee_id=$1 AND p.status='APPROVED' AND os.order_id=$2
-                AND ($3::uuid IS NULL OR p.order_stage_id=$3)),0) AS production_count,
-            (
-              COALESCE((SELECT SUM(a.amount-COALESCE((SELECT SUM(r.amount) FROM worker_payment_allocation_reversals r WHERE r.allocation_source='EMPLOYEE_EARNINGS_SETTLEMENT' AND r.source_allocation_id=a.id),0)) FROM employee_earnings_settlement_allocations a
-                JOIN employee_earnings_settlements es ON es.id=a.settlement_id
-                JOIN production_entries p ON p.id=a.production_entry_id
-                LEFT JOIN order_stages os ON os.id=p.order_stage_id
-                WHERE es.employee_id=$1 AND os.order_id=$2 AND ($3::uuid IS NULL OR p.order_stage_id=$3)),0)
-              + COALESCE((SELECT SUM(a.amount-COALESCE((SELECT SUM(r.amount) FROM worker_payment_allocation_reversals r WHERE r.allocation_source='WORKER_PAYMENT_ORDER' AND r.source_allocation_id=a.id),0)) FROM worker_payment_order_allocations a
-                JOIN worker_payments wp ON wp.id=a.worker_payment_id
-                JOIN production_entries p ON p.id=a.production_entry_id
-                LEFT JOIN order_stages os ON os.id=p.order_stage_id
-                WHERE wp.employee_id=$1 AND os.order_id=$2 AND ($3::uuid IS NULL OR p.order_stage_id=$3)
-                  AND NOT EXISTS(SELECT 1 FROM employee_earnings_settlements es
-                    JOIN employee_earnings_settlement_allocations esa ON esa.settlement_id=es.id
-                    WHERE es.worker_payment_id=wp.id)),0)
-              + COALESCE((SELECT SUM(a.amount-COALESCE((SELECT SUM(r.amount) FROM worker_payment_allocation_reversals r WHERE r.allocation_source='WORKER_PAYMENT_LEGACY' AND r.source_allocation_id=a.id),0)) FROM worker_payment_allocations a
-                JOIN worker_payments wp ON wp.id=a.worker_payment_id
-                JOIN production_entries p ON p.id=a.production_entry_id
-                LEFT JOIN order_stages os ON os.id=p.order_stage_id
-                WHERE wp.employee_id=$1 AND os.order_id=$2 AND ($3::uuid IS NULL OR p.order_stage_id=$3)
-                  AND NOT EXISTS(SELECT 1 FROM employee_earnings_settlements es
-                    JOIN employee_earnings_settlement_allocations esa ON esa.settlement_id=es.id
-                    WHERE es.worker_payment_id=wp.id)
-                  AND NOT EXISTS(SELECT 1 FROM worker_payment_order_allocations oa WHERE oa.worker_payment_id=wp.id)),0)
-            ) + COALESCE((SELECT SUM(hm.amount_snapshot) FROM historical_production_settlement_marks hm
-                 JOIN production_entries hp ON hp.id=hm.production_entry_id
-                 LEFT JOIN order_stages hos ON hos.id=hp.order_stage_id
-                WHERE hm.employee_id=$1 AND hm.status='PAID_PREVIOUSLY'
-                  AND hos.order_id=$2 AND ($3::uuid IS NULL OR hp.order_stage_id=$3)),0) AS allocated_paid,
-            COALESCE((SELECT SUM(GREATEST(wp.gross_amount
-              -COALESCE((SELECT SUM(a.amount-COALESCE((SELECT SUM(r.amount) FROM worker_payment_allocation_reversals r WHERE r.allocation_source='EMPLOYEE_EARNINGS_SETTLEMENT' AND r.source_allocation_id=a.id),0)) FROM employee_earnings_settlement_allocations a
-                JOIN employee_earnings_settlements es ON es.id=a.settlement_id
-                JOIN production_entries p ON p.id=a.production_entry_id
-                LEFT JOIN order_stages os ON os.id=p.order_stage_id
-                WHERE es.worker_payment_id=wp.id AND os.order_id=$2 AND ($3::uuid IS NULL OR p.order_stage_id=$3)),0)
-              -COALESCE((SELECT SUM(a.amount-COALESCE((SELECT SUM(r.amount) FROM worker_payment_allocation_reversals r WHERE r.allocation_source='WORKER_PAYMENT_ORDER' AND r.source_allocation_id=a.id),0)) FROM worker_payment_order_allocations a
-                JOIN production_entries p ON p.id=a.production_entry_id
-                LEFT JOIN order_stages os ON os.id=p.order_stage_id
-                WHERE a.worker_payment_id=wp.id AND os.order_id=$2 AND ($3::uuid IS NULL OR p.order_stage_id=$3)
-                  AND NOT EXISTS(SELECT 1 FROM employee_earnings_settlements es
-                    JOIN employee_earnings_settlement_allocations esa ON esa.settlement_id=es.id
-                    WHERE es.worker_payment_id=wp.id)),0)
-              -COALESCE((SELECT SUM(a.amount-COALESCE((SELECT SUM(r.amount) FROM worker_payment_allocation_reversals r WHERE r.allocation_source='WORKER_PAYMENT_LEGACY' AND r.source_allocation_id=a.id),0)) FROM worker_payment_allocations a
-                JOIN production_entries p ON p.id=a.production_entry_id
-                LEFT JOIN order_stages os ON os.id=p.order_stage_id
-                WHERE a.worker_payment_id=wp.id AND os.order_id=$2 AND ($3::uuid IS NULL OR p.order_stage_id=$3)
-                  AND NOT EXISTS(SELECT 1 FROM employee_earnings_settlements es
-                    JOIN employee_earnings_settlement_allocations esa ON esa.settlement_id=es.id
-                    WHERE es.worker_payment_id=wp.id)
-                  AND NOT EXISTS(SELECT 1 FROM worker_payment_order_allocations oa WHERE oa.worker_payment_id=wp.id)),0),0))
-              FROM worker_payments wp
-              JOIN accounting_expenses ae ON ae.idempotency_key=wp.idempotency_key AND ae.source_worker_payment_id IS NULL
-              WHERE wp.employee_id=$1 AND ae.order_id=$2 AND ($3::uuid IS NULL OR ae.order_stage_id=$3)
-                AND NOT EXISTS(SELECT 1 FROM employee_earnings_settlements es_legacy WHERE es_legacy.worker_payment_id=wp.id)),0) AS legacy_order_paid
-        `,[parsed.data.employeeId,parsed.data.orderId,parsed.data.orderStageId??null]);
-        orderLegacyPaid=Number(orderDue.rows[0]?.legacy_order_paid??0);
+        const orderDue=await client.query(orderAccountSql(),[parsed.data.employeeId,parsed.data.orderId,parsed.data.orderStageId??null]);
         orderProductionCount=Number(orderDue.rows[0]?.production_count??0);
-        orderAvailable=Math.max(0,Number(orderDue.rows[0]?.earned??0)-Number(orderDue.rows[0]?.allocated_paid??0)-orderLegacyPaid);
+        orderAvailable=Number(orderDue.rows[0]?.remaining??0);
         if(orderProductionCount===0)throw new AppError("ORDER_HAS_NO_WORKER_PRODUCTION","لا يمكن تحميل تسوية العامل على طلبية أو مرحلة لا تحتوي سجلات إنتاج معتمدة تخص هذا العامل؛ نفّذ التسوية العامة بدلًا من ذلك.",409);
-        if(orderProductionCount>0){
-          if(!parsed.data.allowOverpayment&&parsed.data.amount>orderAvailable+0.009)throw new AppError("ORDER_BALANCE_EXCEEDED",`المتبقي على الطلبية المختارة ${orderAvailable.toFixed(2)} ج.م فقط؛ راجع حساب الطلبية قبل الصرف.`,409);
-        }else if(!parsed.data.allowOverpayment&&parsed.data.amount>available+0.009){
-          throw new AppError("INSUFFICIENT_BALANCE", `المستحقات المتاحة ${available.toFixed(2)} ج.م فقط`, 409);
-        }
-      } else if(!parsed.data.allowOverpayment && parsed.data.amount > available + 0.009) {
-        throw new AppError("INSUFFICIENT_BALANCE", `المستحقات المتاحة ${available.toFixed(2)} ج.م فقط`, 409);
       }
-
       if (parsed.data.orderId) {
         const order = await client.query("SELECT id,code,order_name,status FROM production_orders WHERE id=$1 FOR UPDATE", [parsed.data.orderId]);
         if (!order.rowCount) throw new AppError("ORDER_NOT_FOUND", "الطلبية غير موجودة", 404);
@@ -2158,8 +2217,34 @@ export async function paymentsRoutes(app:FastifyInstance){
         if(parsed.data.settlementMode==="SELECTED_PRODUCTION"){
           const selectedDue=Math.round(selected.rows.reduce((sum,row)=>sum+Number(row.remaining??0),0)*100)/100;
           if(selectedDue<=0.009)throw new AppError("PRODUCTION_ALREADY_SETTLED","سجلات الإنتاج المختارة تمت تسويتها بالفعل",409);
-          if(Math.abs(parsed.data.amount-selectedDue)>0.009)throw new AppError("PRODUCTION_SETTLEMENT_AMOUNT_MISMATCH",`إجمالي السجلات المحددة ${selectedDue.toFixed(2)} ج.م؛ حدّث الاختيار قبل اعتماد التسوية.`,409);
+          selectedProductionDue=selectedDue;
+          // The records cover their own due. An order-borne settlement may pay more than that, with the excess
+          // charged to the orders those records belong to, so only the other modes must match the due exactly.
+          const selectedOverpayment = overpaymentMode==="ORDER_BORNE" && parsed.data.amount>selectedDue+0.009;
+          if(Math.abs(parsed.data.amount-selectedDue)>0.009 && !selectedOverpayment)throw new AppError("PRODUCTION_SETTLEMENT_AMOUNT_MISMATCH",`إجمالي السجلات المحددة ${selectedDue.toFixed(2)} ج.م؛ حدّث الاختيار قبل اعتماد التسوية.`,409);
         }
+      }
+
+      // Amount the worker account actually covers; anything above it is either carried on the
+      // worker (CARRY_NEGATIVE) or charged to the orders that carry the settlement (ORDER_BORNE).
+      // Selected records settle their own due; the worker-wide available balance is not the ceiling there.
+      const coveredAmount = Math.round(Math.max(0, parsed.data.orderId
+        ? (orderAvailable ?? 0)
+        : (selectedProductionDue ?? available)) * 100) / 100;
+      const orderBorneExcess = overpaymentMode === "ORDER_BORNE" && parsed.data.amount > coveredAmount + 0.009
+        ? Math.round((parsed.data.amount - coveredAmount) * 100) / 100
+        : 0;
+      if (overpaymentMode === "ORDER_BORNE" && orderBorneExcess > 0.009 && coveredAmount <= 0.009) {
+        throw new AppError("NO_AVAILABLE_BALANCE", "لا يوجد متاح للتسوية؛ سجّل التسوية في حدود المتاح أو راجع حساب العامل قبل تحميل فرق على الطلبيات.", 409);
+      }
+      if (overpaymentMode === "WITHIN" && parsed.data.amount > coveredAmount + 0.009) {
+        throw new AppError(
+          parsed.data.orderId ? "ORDER_BALANCE_EXCEEDED" : "INSUFFICIENT_BALANCE",
+          parsed.data.orderId
+            ? `المتبقي على الطلبية المختارة ${coveredAmount.toFixed(2)} ج.م فقط؛ راجع حساب الطلبية قبل الصرف.`
+            : `المستحقات المتاحة ${coveredAmount.toFixed(2)} ج.م فقط`,
+          409
+        );
       }
 
       const settlement = await executeWorkerPayment(client, {
@@ -2180,6 +2265,9 @@ export async function paymentsRoutes(app:FastifyInstance){
         idempotencyFingerprint: fingerprint,
         skipCashCustodyOut: parsed.data.settlementSource === "PREVIOUS_CUSTODY",
         allowOverpayment: parsed.data.allowOverpayment,
+        // Only CARRY_NEGATIVE parks the excess on the worker. An order-borne excess is carried by the orders, so it must not
+        // be described (or reported) as a worker carry-forward.
+        carryForwardOverpayment: overpaymentMode === "CARRY_NEGATIVE" && !parsed.data.orderId && parsed.data.settlementMode === "ALL_DUES",
         skipProductionAllocations: Boolean(parsed.data.orderId),
         availableBalanceOverride: parsed.data.orderId ? (orderProductionCount > 0 ? orderAvailable : available) : null,
         productionEntryIds: parsed.data.orderId ? null : parsed.data.productionEntryIds ?? null
@@ -2353,6 +2441,8 @@ export async function paymentsRoutes(app:FastifyInstance){
       }> = [];
       let generalExpenseAmount=0;
       let allocatedExpenseAmount=0;
+      const orderExpenseIds=new Map<string,{expenseId:string;amount:number}>();
+      const orderBorneParts:Array<{orderId:string;orderCode:string|null;orderName:string|null;amount:number}> = [];
       for(const row of expenseAllocations.rows){
         const amount=Math.round(Number(row.amount)*100)/100;
         if(amount<=0.009)continue;
@@ -2369,6 +2459,31 @@ export async function paymentsRoutes(app:FastifyInstance){
       }
       if(allocatedExpenseAmount>settlement.grossAmount+0.009){
         throw new AppError("WORKER_EXPENSE_ALLOCATION_EXCEEDED","توزيع تكلفة العامل تجاوز إجمالي التسوية؛ تم إلغاء العملية بالكامل.",409);
+      }
+      if(orderBorneExcess>0.009){
+        const orderWeights=new Map<string,{amount:number;code:string|null;name:string|null;bucketIndex:number}>();
+        expenseBuckets.forEach((bucket,index)=>{
+          if(!bucket.order_id)return;
+          const current=orderWeights.get(bucket.order_id);
+          if(current){
+            current.amount=Math.round((current.amount+bucket.amount)*100)/100;
+            if(bucket.amount>expenseBuckets[current.bucketIndex]!.amount)current.bucketIndex=index;
+          }else{
+            orderWeights.set(bucket.order_id,{amount:bucket.amount,code:bucket.order_code,name:bucket.order_name,bucketIndex:index});
+          }
+        });
+        if(!orderWeights.size){
+          throw new AppError("ORDER_BORNE_WITHOUT_ORDERS","التسوية مش مربوطة بأي طلبية، فمفيش جهة تتحمّل فرق الزيادة. اربط التسوية بطلبية أو راجع سجلات الإنتاج.",409);
+        }
+        const shares=distributeProportionally(orderBorneExcess,[...orderWeights.entries()].map(([orderId,info])=>({key:orderId,value:info.amount})));
+        for(const share of shares){
+          if(share.amount<=0.009)continue;
+          const info=orderWeights.get(share.key)!;
+          const bucket=expenseBuckets[info.bucketIndex]!;
+          bucket.amount=Math.round((bucket.amount+share.amount)*100)/100;
+          allocatedExpenseAmount=Math.round((allocatedExpenseAmount+share.amount)*100)/100;
+          orderBorneParts.push({orderId:share.key,orderCode:info.code,orderName:info.name,amount:share.amount});
+        }
       }
       generalExpenseAmount=Math.round((generalExpenseAmount+Math.max(0,settlement.grossAmount-allocatedExpenseAmount))*100)/100;
       if(generalExpenseAmount>0.009){
@@ -2426,6 +2541,11 @@ export async function paymentsRoutes(app:FastifyInstance){
             settlement.payment.id
           ]
         );
+        if(bucket.order_id){
+          const expenseId=String(insertedExpense.rows[0]?.id??"");
+          const previous=orderExpenseIds.get(bucket.order_id);
+          if(expenseId&&(!previous||bucket.amount>previous.amount))orderExpenseIds.set(bucket.order_id,{expenseId,amount:bucket.amount});
+        }
         if(bucket.scope==="GENERAL" && parsed.data.allowOverpayment && parsed.data.orderId && parsed.data.settlementSource==="PREVIOUS_CUSTODY"){
           if(settlementDifferenceExpenseId)throw new AppError("WORKER_PAYMENT_DIFFERENCE_EXPENSE_AMBIGUOUS","توجد أكثر من حركة مصروف عام لفرق التسوية؛ أوقفنا التسجيل للمراجعة.",409);
           settlementDifferenceExpenseId=insertedExpense.rows[0]?.id??null;
@@ -2450,6 +2570,27 @@ export async function paymentsRoutes(app:FastifyInstance){
         if(difference.rowCount!==1)throw new AppError("WORKER_PAYMENT_DIFFERENCE_ALREADY_EXISTS","يوجد فرق تسوية مسجل مسبقًا لهذه الدفعة؛ راجع سجل الفروق قبل المتابعة.",409);
         settlementDifferenceId=difference.rows[0].id;
       }
+      if(orderBorneParts.length&&orderBorneExcess>0.009){
+        const largest=[...orderExpenseIds.entries()].sort((left,right)=>right[1].amount-left[1].amount)[0];
+        if(!largest)throw new AppError("ORDER_BORNE_EXPENSE_MISSING","تعذر ربط فرق التسوية بمصروف الطلبية؛ تم إلغاء العملية بالكامل.",409);
+        const [sourceOrderId,sourceExpense]=largest;
+        const orderBorneDifference=await client.query(
+          `INSERT INTO worker_payment_settlement_differences(
+             worker_payment_id,employee_id,source_order_id,source_order_stage_id,source_expense_id,
+             original_amount,payment_date,eligible_at,created_by,status
+           ) VALUES($1,$2,$3,NULL,$4,$5,$6::date,$6::date+30,$7,'ALLOCATED')
+           ON CONFLICT(worker_payment_id) DO NOTHING
+           RETURNING id`,
+          [settlement.payment.id,parsed.data.employeeId,sourceOrderId,sourceExpense.expenseId,
+           orderBorneExcess,new Date(settlement.payment.created_at).toISOString().slice(0,10),request.user!.userId]
+        );
+        if(orderBorneDifference.rowCount!==1)throw new AppError("WORKER_PAYMENT_DIFFERENCE_ALREADY_EXISTS","يوجد فرق تسوية مسجل مسبقًا لهذه الدفعة؛ راجع سجل الفروق قبل المتابعة.",409);
+        settlementDifferenceId=orderBorneDifference.rows[0].id;
+        settlementDifferenceAmount=orderBorneExcess;
+        const borneNote=`فرق زيادة التسوية ${orderBorneExcess.toFixed(2)} ج.م محمّل على الطلبيات: ${orderBorneParts.map(part=>`${part.orderCode??part.orderId} ${part.amount.toFixed(2)}`).join("، ")}`;
+        await client.query("UPDATE worker_payments SET notes=concat_ws(' | ',notes,$1::text) WHERE id=$2",[borneNote,settlement.payment.id]);
+        await client.query("UPDATE employee_earnings_settlements SET notes=concat_ws(' | ',notes,$1::text) WHERE worker_payment_id=$2",[borneNote,settlement.payment.id]);
+      }
       if (parsed.data.notes?.trim()) {
         await client.query("UPDATE worker_payments SET notes=concat_ws(' | ',notes,$1::text) WHERE id=$2", [parsed.data.notes.trim(), settlement.payment.id]);
       }
@@ -2470,12 +2611,15 @@ export async function paymentsRoutes(app:FastifyInstance){
           cashPaid: settlement.cashPaid,
           advanceRepaymentAmount: settlement.advanceRepaymentAmount,
           settlementDifferenceId,
-          settlementDifferenceAmount
+          settlementDifferenceAmount,
+          overpaymentMode,
+          orderBorneParts
         },
         ipAddress: request.ip,
         userAgent: request.headers["user-agent"] ?? null
       });
-      return { ...settlement, replayed: false, settlementSource: parsed.data.settlementSource };
+      return { ...settlement, replayed: false, settlementSource: parsed.data.settlementSource,
+        overpayment:{mode:overpaymentMode,requestedAmount:parsed.data.amount,coveredAmount,excess:orderBorneExcess,parts:orderBorneParts} };
     });
     const { replayed, ...responseData } = result;
     return reply.code(replayed ? 200 : 201).send({ data: responseData });

@@ -158,6 +158,12 @@ test("approving a worker payout atomically marks it paid and debits the availabl
       }
 
       async function closePeriodWithApproval(periodId:string){
+        // The close check requires a stock count inside the period for any warehouse that holds stock.
+        await apiPool.query(
+          `INSERT INTO stock_counts(warehouse_id,count_date,created_by)
+           SELECT w.id,p.period_start,$2 FROM warehouses w CROSS JOIN accounting_periods p
+            WHERE p.id=$1 AND w.is_active=TRUE AND EXISTS(SELECT 1 FROM stock_balances sb WHERE sb.warehouse_id=w.id AND sb.quantity>0)`,
+          [periodId,manager.id]);
         const submitted=await app.inject({method:"POST",url:"/api/accounting/periods/"+periodId+"/submit-review",headers:{cookie:accountantCookie},payload:{}});
         assert.equal(submitted.statusCode,200,submitted.body);
         const reviewed=await app.inject({method:"POST",url:"/api/accounting/periods/"+periodId+"/approve-review",headers:{cookie:accountantCookie},payload:{}});
@@ -405,7 +411,7 @@ test("approving a worker payout atomically marks it paid and debits the availabl
       const availableBeforePayoutAmount=Number(availableBeforePayout.json().data.availableEarnings);
       const request=await app.inject({
         method:"POST",url:"/api/payment-requests",headers:{cookie:workerCookie},
-        payload:{amount:150,method:"INSTAPAY",transferReference:"IP-TEST-2026-001"}
+        payload:{amount:150,method:"INSTAPAY",transferReference:"IP-TEST-2026-001",beneficiaryName:"Test Worker"}
       });
       assert.equal(request.statusCode,201,request.body);
       assert.equal(request.json().data.transfer_reference,"IP-TEST-2026-001");
@@ -832,7 +838,7 @@ test("approving a worker payout atomically marks it paid and debits the availabl
 
       const nextRequest=await app.inject({
         method:"POST",url:"/api/payment-requests",headers:{cookie:workerCookie},
-        payload:{amount:200,method:"CASH"}
+        payload:{amount:200,method:"CASH",beneficiaryName:"Test Worker"}
       });
       assert.equal(nextRequest.statusCode,201,nextRequest.body,"paid requests must not block a new request");
       assert.equal(Number((await apiPool.query("SELECT COUNT(*)::int AS count FROM worker_payments WHERE payment_request_id=$1",[requestId])).rows[0].count),1);
@@ -1084,6 +1090,52 @@ test("approving a worker payout atomically marks it paid and debits the availabl
       assert.equal(Number((await apiPool.query("SELECT COUNT(*)::int AS count FROM worker_payments WHERE idempotency_key=$1",[unrelatedOrderKey])).rows[0].count),0);
       assert.equal(Number((await apiPool.query("SELECT COUNT(*)::int AS count FROM accounting_expenses WHERE idempotency_key=$1",[unrelatedOrderKey])).rows[0].count),0);
 
+      // An explicit all-dues overpayment becomes a negative employee balance and is
+      // automatically netted against the next settlement, without touching production cost allocations.
+      const carryWorker=(await apiPool.query("INSERT INTO employees(full_name) VALUES('Test Settlement Carry Forward Worker') RETURNING id")).rows[0];
+      await apiPool.query("INSERT INTO employee_earnings_ledger(employee_id,entry_type,credit_amount,created_by,notes) VALUES($1,'ADJUSTMENT',980,$2,'carry-forward initial entitlement')",[carryWorker.id,manager.id]);
+      await apiPool.query("INSERT INTO cash_custody_transactions(employee_id,direction,amount,description,created_by) VALUES($1,'IN',1000,'carry-forward test opening cash',$2)",[managerEmployee.id,manager.id]);
+      const carryFirstKey=randomUUID();
+      const carryFirst=await app.inject({method:"POST",url:"/api/worker-payments/direct",headers:{cookie:managerCookie},
+        payload:{employeeId:carryWorker.id,cashCustodyEmployeeId:managerEmployee.id,settlementSource:"CURRENT_CUSTODY",
+          settlementMode:"ALL_DUES",amount:1000,method:"CASH",allowOverpayment:true,idempotencyKey:carryFirstKey}});
+      assert.equal(carryFirst.statusCode,201,carryFirst.body);
+      assert.equal(Number(carryFirst.json().data.grossAmount),1000);
+      assert.equal(Number(carryFirst.json().data.carryForwardAmount),20,
+        "the carried amount must equal the full amount above the worker's available balance");
+      const carryFirstPaymentId=carryFirst.json().data.payment.id;
+      assert.equal(Number((await apiPool.query("SELECT debit_amount FROM employee_earnings_ledger WHERE worker_payment_id=$1",[carryFirstPaymentId])).rows[0].debit_amount),1000);
+      const carryAfterFirst=await app.inject({method:"GET",url:`/api/worker-payments/settlement-summary?employeeId=${carryWorker.id}`,headers:{cookie:managerCookie}});
+      assert.equal(carryAfterFirst.statusCode,200,carryAfterFirst.body);
+      assert.equal(Number(carryAfterFirst.json().data.availableForSettlement),-20,
+        "the 20 overpayment must remain as a negative carried balance, not production earnings or a new advance");
+      await apiPool.query("INSERT INTO employee_earnings_ledger(employee_id,entry_type,credit_amount,created_by,notes) VALUES($1,'ADJUSTMENT',620,$2,'carry-forward next entitlement')",[carryWorker.id,manager.id]);
+      const carryBeforeSecond=await app.inject({method:"GET",url:`/api/worker-payments/settlement-summary?employeeId=${carryWorker.id}`,headers:{cookie:managerCookie}});
+      assert.equal(Number(carryBeforeSecond.json().data.availableForSettlement),600,
+        "the next 620 entitlement must be reduced by the carried 20 automatically");
+      const carrySecond=await app.inject({method:"POST",url:"/api/worker-payments/direct",headers:{cookie:managerCookie},
+        payload:{employeeId:carryWorker.id,settlementSource:"PREVIOUS_CUSTODY",settlementMode:"ALL_DUES",
+          amount:600,method:"CASH",allowOverpayment:false,idempotencyKey:randomUUID()}});
+      assert.equal(carrySecond.statusCode,201,carrySecond.body);
+      assert.equal(Number(carrySecond.json().data.grossAmount),600);
+      const carryFinal=await app.inject({method:"GET",url:`/api/worker-payments/settlement-summary?employeeId=${carryWorker.id}`,headers:{cookie:managerCookie}});
+      assert.equal(Number(carryFinal.json().data.availableForSettlement),0,
+        "settling the net 600 must clear the carried 20 without double deduction");
+      const carryCustodyOut=await apiPool.query("SELECT COUNT(*)::int AS count FROM cash_custody_transactions WHERE source_type='WORKER_PAYMENT' AND source_id=$1",[carrySecond.json().data.payment.id]);
+      assert.equal(Number(carryCustodyOut.rows[0].count),0,
+        "a previous-custody carry-forward settlement must not create a current cash custody debit");
+      const insufficientCarryWorker=(await apiPool.query("INSERT INTO employees(full_name) VALUES('Test Partial Carry Forward Worker') RETURNING id")).rows[0];
+      await apiPool.query("INSERT INTO employee_earnings_ledger(employee_id,entry_type,credit_amount,created_by,notes) VALUES($1,'ADJUSTMENT',20,$2,'partial carry source entitlement')",[insufficientCarryWorker.id,manager.id]);
+      await apiPool.query("INSERT INTO cash_custody_transactions(employee_id,direction,amount,description,created_by) VALUES($1,'IN',30,'partial carry test opening cash',$2)",[managerEmployee.id,manager.id]);
+      const partialCarryPayout=await app.inject({method:"POST",url:"/api/worker-payments/direct",headers:{cookie:managerCookie},
+        payload:{employeeId:insufficientCarryWorker.id,cashCustodyEmployeeId:managerEmployee.id,settlementSource:"CURRENT_CUSTODY",
+          settlementMode:"ALL_DUES",amount:40,method:"CASH",allowOverpayment:true,idempotencyKey:randomUUID()}});
+      assert.equal(partialCarryPayout.statusCode,201,partialCarryPayout.body);
+      await apiPool.query("INSERT INTO employee_earnings_ledger(employee_id,entry_type,credit_amount,created_by,notes) VALUES($1,'ADJUSTMENT',10,$2,'carry-forward insufficient next entitlement')",[insufficientCarryWorker.id,manager.id]);
+      const carryInsufficient=await app.inject({method:"GET",url:`/api/worker-payments/settlement-summary?employeeId=${insufficientCarryWorker.id}`,headers:{cookie:managerCookie}});
+      assert.equal(Number(carryInsufficient.json().data.availableForSettlement),-10,
+        "a 10 entitlement must be fully offset by the 20 carry, leaving 10 to carry forward");
+
       // Direct payout requires no prior payment request and must serialize concurrent attempts.
       // Direct payouts must use the same net production entitlement as allocation:
       // base 100 + bonus 50 - deduction 20 = 130, not the base amount alone.
@@ -1132,6 +1184,25 @@ test("approving a worker payout atomically marks it paid and debits the availabl
       assert.equal(Number(bonusSettlementSummary.json().data.availableBreakdown.ledgerOnlyAdjustmentsNet),0);
       assert.equal(Number(bonusSettlementSummary.json().data.availableBreakdown.calculatedAvailable),130,
         "the diagnostic total must not double-count production-linked bonus or deduction");
+      // Editing an approved record posts a mirror ledger entry for the delta; the edited record value
+      // already carries it, so the available balance must count it once (not record + standalone entry).
+      await apiPool.query("UPDATE production_entries SET bonus_amount=bonus_amount+500 WHERE id=$1",[bonusProduction.id]);
+      await apiPool.query(
+        "INSERT INTO production_entry_corrections(production_entry_id,before_data,after_data,earning_delta,reason,created_by) VALUES($1,'{}'::jsonb,'{}'::jsonb,500,'test correction',$2)",
+        [bonusProduction.id,manager.id]);
+      await apiPool.query(
+        "INSERT INTO employee_earnings_ledger(employee_id,entry_type,credit_amount,debit_amount,created_by,notes) VALUES($1,'ADJUSTMENT',500,0,$2,'تسوية فرق تعديل إنتاج معتمد test')",
+        [bonusWorkerEmployee.id,manager.id]);
+      const editedSummary=await app.inject({
+        method:"GET",url:`/api/worker-payments/settlement-summary?employeeId=${bonusWorkerEmployee.id}`,headers:{cookie:managerCookie}
+      });
+      assert.equal(editedSummary.statusCode,200,editedSummary.body);
+      assert.equal(Number(editedSummary.json().data.availableForSettlement),630,
+        "an approved-record edit must be counted once: in the record value, not again as a standalone ledger entry");
+      assert.equal(Number(editedSummary.json().data.availableBreakdown.ledgerOnlyAdjustmentsNet),0);
+      await apiPool.query("DELETE FROM employee_earnings_ledger WHERE employee_id=$1 AND notes LIKE 'تسوية فرق تعديل إنتاج معتمد test%'",[bonusWorkerEmployee.id]);
+      await apiPool.query("DELETE FROM production_entry_corrections WHERE production_entry_id=$1",[bonusProduction.id]);
+      await apiPool.query("UPDATE production_entries SET bonus_amount=bonus_amount-500 WHERE id=$1",[bonusProduction.id]);
       // Production-percentage advance repayment must use production actually allocated
       // by an earlier settlement, not the full gross payout when it included an adjustment.
       const productionAdvanceWorker=(await apiPool.query(
@@ -1356,6 +1427,45 @@ test("approving a worker payout atomically marks it paid and debits the availabl
       assert.equal(payoutEmployeeOptions.statusCode,200,payoutEmployeeOptions.body);
       assert.ok(payoutEmployeeOptions.json().data.some((row:any)=>row.id===bonusWorkerEmployee.id),
         "payout screen should load worker options from a payout-scoped endpoint");
+
+      const custodySources=await app.inject({
+        method:"GET",url:"/api/worker-payments/custody-sources",headers:{cookie:managerCookie}
+      });
+      assert.equal(custodySources.statusCode,200,custodySources.body);
+      assert.ok(custodySources.json().data.every((row:any)=>Number(row.balance)>0),
+        "custody sources must only list holders with a positive custody balance");
+      assert.equal(custodySources.json().data.some((row:any)=>row.id===bonusWorkerEmployee.id),false,
+        "an employee with no custody ledger must not be offered as a payout custody");
+
+      const settlementReceipt=await app.inject({
+        method:"GET",url:`/api/worker-payments/${bonusAwarePayout.json().data.payment.id}/settlement-receipt`,headers:{cookie:managerCookie}
+      });
+      assert.equal(settlementReceipt.statusCode,200,settlementReceipt.body);
+      const receiptData=settlementReceipt.json().data;
+      const receiptLines=receiptData.orders.flatMap((group:any)=>group.lines);
+      assert.ok(receiptLines.some((line:any)=>line.productionId===bonusProduction.id&&Number(line.amount)>0),
+        "receipt must list the production record that received money in this settlement");
+      for(const group of receiptData.orders){
+        assert.equal(Math.round(group.lines.reduce((sum:number,line:any)=>sum+Number(line.amount),0)*100)/100,Number(group.total),
+          "each order total must equal the sum of its listed stage lines");
+      }
+      assert.equal(Math.round((Number(receiptData.allocatedTotal)+Number(receiptData.unallocatedAmount))*100)/100,Number(receiptData.payment.amount),
+        "receipt allocated plus unallocated must equal the settlement amount");
+      const shareLink=await app.inject({
+        method:"POST",url:`/api/worker-payments/${bonusAwarePayout.json().data.payment.id}/settlement-receipt/share`,headers:{cookie:managerCookie}
+      });
+      assert.equal(shareLink.statusCode,200,shareLink.body);
+      const publicReceipt=await app.inject({method:"GET",url:`/api/public/settlement-receipts/${shareLink.json().data.token}`});
+      assert.equal(publicReceipt.statusCode,200,publicReceipt.body);
+      assert.equal(publicReceipt.json().data.payment.id,bonusAwarePayout.json().data.payment.id);
+      assert.equal("phone" in publicReceipt.json().data.employee,false,"public receipt must not expose the worker phone number");
+      const tamperedToken=shareLink.json().data.token.slice(0,-3)+"abc";
+      const rejectedReceipt=await app.inject({method:"GET",url:`/api/public/settlement-receipts/${tamperedToken}`});
+      assert.equal(rejectedReceipt.statusCode,404,"a tampered receipt link must be rejected");
+      assert.match(String(publicReceipt.headers["cache-control"]),/no-store/,"public invoice must not be cached");
+      assert.equal(publicReceipt.headers["referrer-policy"],"no-referrer");
+      for(let i=0;i<25;i++)await app.inject({method:"GET",url:`/api/public/settlement-receipts/${tamperedToken}`,headers:{"x-forwarded-for":"203.0.113.9"}});
+      assert.equal((await app.inject({method:"GET",url:`/api/public/settlement-receipts/${tamperedToken}`,headers:{"x-forwarded-for":"203.0.113.9"}})).statusCode,429,"public receipt route must be rate limited");
 
       const unpaidProductionAfterPayout=await app.inject({
         method:"GET",url:`/api/worker-payments/unpaid-production?employeeId=${bonusWorkerEmployee.id}`,headers:{cookie:managerCookie}
@@ -2812,6 +2922,26 @@ test("approving a worker payout atomically marks it paid and debits the availabl
         "production reports must include active difference allocations backed by canonical worker settlements");
       assert.equal(Number(reportedLaterProduction.remaining_amount),0);
       assert.equal(reportedLaterProduction.payment_status,"PAID");
+      const groupedProductionReport=await app.inject({
+        method:"GET",url:`/api/reports/production?employeeId=${differenceWorker.id}&orderId=${differenceOrderId}&groupBy=employee`,
+        headers:{cookie:managerCookie}
+      });
+      assert.equal(groupedProductionReport.statusCode,200,groupedProductionReport.body);
+      const groupedProductionData=groupedProductionReport.json().data;
+      const groupedProductionGroups=groupedProductionReport.json().groups;
+      assert.equal(groupedProductionGroups.reduce((sum:any,group:any)=>sum+Number(group.entries),0),groupedProductionData.length,
+        "unfiltered employee groups must aggregate the same filtered production rows as the detail query");
+      assert.equal(Number(groupedProductionGroups.reduce((sum:any,group:any)=>sum+Number(group.earnings),0)),
+        Number(groupedProductionData.reduce((sum:any,row:any)=>sum+Number(row.total_earning_amount),0)),
+        "unfiltered group earnings must equal the sum of detailed production earnings");
+      const groupedPaidProductionReport=await app.inject({
+        method:"GET",url:`/api/reports/production?employeeId=${differenceWorker.id}&orderId=${differenceOrderId}&paymentStatus=PAID&groupBy=employee`,
+        headers:{cookie:managerCookie}
+      });
+      assert.equal(groupedPaidProductionReport.statusCode,200,groupedPaidProductionReport.body);
+      assert.equal(groupedPaidProductionReport.json().groups.reduce((sum:any,group:any)=>sum+Number(group.entries),0),
+        groupedPaidProductionReport.json().data.length,
+        "PAID-filtered employee groups must retain the payment-allocation joins and match detail rows");
       const orderDashboardAfterDifference=await app.inject({
         method:"GET",url:`/api/orders/${differenceOrderId}/dashboard`,headers:{cookie:managerCookie}
       });
@@ -3024,6 +3154,14 @@ test("approving a worker payout atomically marks it paid and debits the availabl
        assert.equal(reviewDifferenceReport.statusCode,200,reviewDifferenceReport.body);
        assert.ok(reviewDifferenceReport.json().data.some((row:any)=>row.id===sourceProduction.id),
          "production reporting must keep a worker's source order visible as unallocated while its reversed difference awaits accounting review");
+       const groupedUnallocatedReport=await app.inject({
+         method:"GET",url:`/api/reports/production?employeeId=${differenceWorker.id}&orderId=${differenceOrderId}&paymentStatus=UNALLOCATED&groupBy=employee`,
+         headers:{cookie:managerCookie}
+       });
+       assert.equal(groupedUnallocatedReport.statusCode,200,groupedUnallocatedReport.body);
+       assert.equal(groupedUnallocatedReport.json().groups.reduce((sum:any,group:any)=>sum+Number(group.entries),0),
+         groupedUnallocatedReport.json().data.length,
+         "UNALLOCATED-filtered employee groups must match detail rows while preserving settlement-difference joins");
 
       // After reversing the later-production allocation, every financial view
       // must restore exactly that production's unpaid balance without creating
@@ -3251,7 +3389,7 @@ test("approving a worker payout atomically marks it paid and debits the availabl
       // A completed source order may close the remaining difference before the
       // 30-day inactivity threshold, but only after all approved worker production
       // on that order has been settled and no production remains pending.
-      const closureProduction=await insertDifferenceProduction(5,50);
+      await insertDifferenceProduction(5,50);
       const otherOrderWorker=(await apiPool.query(
         "INSERT INTO employees(full_name) VALUES($1) RETURNING id",
         ["Other Order Worker "+randomBytes(4).toString("hex")]
@@ -3661,20 +3799,21 @@ test("approving a worker payout atomically marks it paid and debits the availabl
       }
       const adminCostA=await createAdminCostOrder("Admin allocation basis A");
       const adminCostB=await createAdminCostOrder("Admin allocation basis B");
-      async function insertAdminCostProduction(employeeId:string,stage:any){
+      async function insertAdminCostProduction(employeeId:string,stage:any,workDate:string|null=null){
         return (await apiPool.query(
           `INSERT INTO production_entries(
              employee_id,order_stage_id,product_id,stage_id,shift_id,work_date,quantity,unit_id,rate_id,rate_snapshot,
              wage_type_id,wage_type_code_snapshot,wage_type_method_snapshot,earning_amount,bonus_amount,deduction_amount,
              status,submitted_by,approved_by,approved_at
-           ) VALUES($1,$2,$3,$4,$5,CURRENT_DATE,1,$6,$7,100,$8,'PER_PIECE','PER_PIECE',100,0,0,'APPROVED',$9,$9,now())
+           ) VALUES($1,$2,$3,$4,$5,COALESCE($10::date,CURRENT_DATE),1,$6,$7,100,$8,'PER_PIECE','PER_PIECE',100,0,0,'APPROVED',$9,$9,now())
            RETURNING id`,
           [employeeId,stage.id,stage.output_product_id,stage.stage_id,bonusShift.id,
-           stage.unit_id,bonusRate.id,perPieceWageType.id,manager.id]
+           stage.unit_id,bonusRate.id,perPieceWageType.id,manager.id,workDate]
         )).rows[0];
       }
-      await insertAdminCostProduction(adminCostWorkerA,adminCostA.stage);
-      await insertAdminCostProduction(adminCostWorkerB,adminCostB.stage);
+      // The allocation basis is cost executed inside the period, so this fixture lives inside the 2099-12 period.
+      await insertAdminCostProduction(adminCostWorkerA,adminCostA.stage,"2099-12-10");
+      await insertAdminCostProduction(adminCostWorkerB,adminCostB.stage,"2099-12-10");
       const adminCostPaymentA=(await apiPool.query(
         `INSERT INTO worker_payments(employee_id,amount,gross_amount,advance_repayment_amount,method,paid_by,idempotency_key,idempotency_fingerprint)
          VALUES($1,100,100,0,'CASH',$2,$3,'admin-cost-worker-payment-a') RETURNING id`,
@@ -3708,9 +3847,9 @@ test("approving a worker payout atomically marks it paid and debits the availabl
       await apiPool.query(
         `INSERT INTO worker_payment_settlement_difference_events(
            difference_id,worker_payment_id,source_expense_id,event_type,amount,source_order_id,target_order_id,
-           target_order_stage_id,actor_type,actor_user_id,reason,idempotency_key
+           target_order_stage_id,actor_type,actor_user_id,reason,idempotency_key,created_at
          ) VALUES($1,$2,$3,'TRANSFERRED_TO_SOURCE_ORDER',50,$4,$4,$5,'USER',$6,
-           'مراجعة أساس توزيع المصروفات الإدارية',$7)`,
+           'مراجعة أساس توزيع المصروفات الإدارية',$7,'2099-12-10')`,
         [adminCostDifference,adminCostPaymentB,adminCostSourceExpense,adminCostB.orderId,adminCostB.stage.id,manager.id,randomUUID()]
       );
       const adminCostPeriod=await app.inject({
@@ -3886,7 +4025,83 @@ test("approving a worker payout atomically marks it paid and debits the availabl
       assert.equal(Number(afterReallocationSummary.json().data.availableForSettlement),0,
         "reallocation must consume only the restored production due exactly once");
 
-    }finally{await app.close()}
+      // Anonymous legacy reversal regression: source approval and reversal must cancel,
+      // without recognizing a worker, record identifier, or free-text notes.
+      const bridgeWorker=(await apiPool.query("INSERT INTO employees(full_name) VALUES('Synthetic Settlement Bridge Worker') RETURNING id")).rows[0].id;
+      async function bridgeProduction(earning:number,status:string,employeeId=bridgeWorker){
+        return (await apiPool!.query(`INSERT INTO production_entries(
+          employee_id,order_stage_id,product_id,stage_id,shift_id,work_date,quantity,unit_id,rate_id,rate_snapshot,
+          wage_type_id,wage_type_code_snapshot,wage_type_method_snapshot,earning_amount,bonus_amount,deduction_amount,
+          status,submitted_by,approved_by,approved_at,cancelled_at)
+          VALUES($1,$2,$3,$4,$5,CURRENT_DATE,1,$6,$7,10,$8,'PER_PIECE','PER_PIECE',$9,0,0,$10,$11,$11,now(),CASE WHEN $10='CANCELLED' THEN now() ELSE NULL END) RETURNING id`,
+          [employeeId,reconcileOrderStage.id,reconcileProduct.id,reconcileOrderStage.stage_id,reconcileShift.id,
+           reconcileProduct.unit_id,reconcileRate.id,perPieceWageType.id,earning,status,manager.id])).rows[0].id;
+      }
+      await bridgeProduction(330,"APPROVED");
+      const cancelledBridgeProduction=await bridgeProduction(300,"CANCELLED");
+      await apiPool.query(`INSERT INTO employee_earnings_ledger(employee_id,entry_type,credit_amount,production_entry_id,created_by)
+        VALUES($1,'PRODUCTION_APPROVAL',300,$2,$3)`,[bridgeWorker,cancelledBridgeProduction,manager.id]);
+      await apiPool.query(`INSERT INTO employee_earnings_ledger(employee_id,entry_type,debit_amount,created_by,notes)
+        VALUES($1,'ADJUSTMENT',300,$2,'deliberately unstructured historical note')`,[bridgeWorker,manager.id]);
+      const bridgeSummary=await app.inject({method:"GET",url:`/api/worker-payments/settlement-summary?employeeId=${bridgeWorker}`,headers:{cookie:managerCookie}});
+      assert.equal(bridgeSummary.statusCode,200,bridgeSummary.body);
+      assert.equal(bridgeSummary.json().data.availableForSettlement,330,"cancelled approval and reversal must offset, not reduce330 to30");
+      assert.equal(bridgeSummary.json().data.availableBreakdown.calculatedAvailable,330);
+      assert.equal(bridgeSummary.json().data.reconciliation.total,330);
+      assert.equal(bridgeSummary.json().data.reconciliation.orderTotal+bridgeSummary.json().data.reconciliation.generalAccount,330);
+      const allocationBridgeId=await bridgeProduction(4928.04,"APPROVED");
+      const allocationBridgeKey=randomUUID();
+      const allocationBridgePayment=(await apiPool.query(`INSERT INTO worker_payments(employee_id,amount,gross_amount,advance_repayment_amount,method,paid_by,idempotency_key)
+        VALUES($1,4928.04,4928.04,0,'CASH',$2,$3) RETURNING id`,[bridgeWorker,manager.id,allocationBridgeKey])).rows[0].id;
+      await apiPool.query(`INSERT INTO employee_earnings_settlements(employee_id,gross_amount,cash_paid_amount,advance_repayment_amount,settlement_date,created_by,worker_payment_id)
+        VALUES($1,4928.04,4928.04,0,CURRENT_DATE,$2,$3)`,[bridgeWorker,manager.id,allocationBridgePayment]);
+      await apiPool.query(`INSERT INTO worker_payment_order_allocations(worker_payment_id,production_entry_id,amount)
+        VALUES($1,$2,4928.04)`,[allocationBridgePayment,allocationBridgeId]);
+      await apiPool.query(`INSERT INTO accounting_expenses(description,amount,expense_date,expense_type,category,order_id,created_by,idempotency_key)
+        VALUES('Synthetic linked legacy payment',4928.04,CURRENT_DATE,'DIRECT','WORKER_PAYMENT',$1,$2,$3)`,[multiOrderId,manager.id,allocationBridgeKey]);
+      const duplicateBridgeSummary=await app.inject({method:"GET",url:`/api/production/earnings/order-summary?employeeId=${bridgeWorker}`,headers:{cookie:managerCookie}});
+      assert.equal(duplicateBridgeSummary.statusCode,200,duplicateBridgeSummary.body);
+      const duplicateBridgeOrder=duplicateBridgeSummary.json().data.find((row:any)=>row.order_id===multiOrderId);
+      assert.equal(Number(duplicateBridgeOrder.paid_amount),4928.04,"ORDER allocations with settlement parent are counted once, not twice");
+      assert.equal(Number(duplicateBridgeOrder.remaining_amount),330);
+      const duplicateBridgeScoped=await app.inject({method:"GET",url:`/api/worker-payments/settlement-summary?employeeId=${bridgeWorker}&orderId=${multiOrderId}`,headers:{cookie:managerCookie}});
+      assert.equal(duplicateBridgeScoped.statusCode,200,duplicateBridgeScoped.body);
+      assert.equal(duplicateBridgeScoped.json().data.orderAccount.remaining,330);
+      // A real advance-principal ledger debit must remain separate from wage dues.
+      const bridgeAdvanceLedger=(await apiPool.query(`INSERT INTO employee_earnings_ledger(employee_id,entry_type,debit_amount,created_by)
+        VALUES($1,'ADJUSTMENT',500,$2) RETURNING id`,[bridgeWorker,manager.id])).rows[0].id;
+      await apiPool.query(`INSERT INTO advance_requests(employee_id,amount,reason,status,requested_by,paid_by,paid_at,repayment_method,repayment_status,ledger_entry_id)
+        VALUES($1,500,'Synthetic advance bridge','PAID',$2,$2,now(),'CUSTOM','OPEN',$3)`,[bridgeWorker,manager.id,bridgeAdvanceLedger]);
+      const bridgeAdvanceSummary=await app.inject({method:"GET",url:`/api/worker-payments/settlement-summary?employeeId=${bridgeWorker}`,headers:{cookie:managerCookie}});
+      assert.equal(bridgeAdvanceSummary.statusCode,200,bridgeAdvanceSummary.body);
+      assert.equal(bridgeAdvanceSummary.json().data.availableForSettlement,330,"advance principal does not reduce wage gross a second time");
+      assert.equal(bridgeAdvanceSummary.json().data.outstandingAdvances,500);
+      const fractionalWorker=(await apiPool.query("INSERT INTO employees(full_name) VALUES('Synthetic Fractional Entitlement Worker') RETURNING id")).rows[0].id;
+      for(const [earned,paid] of [[70,69.99],[330,0],[196.875,196.88],[153.675,153.68]]){
+        const productionId=await bridgeProduction(earned!,"APPROVED",fractionalWorker);
+        if(paid){
+          const paymentId=(await apiPool.query(`INSERT INTO worker_payments(employee_id,amount,gross_amount,advance_repayment_amount,method,paid_by)
+            VALUES($1,$2,$2,0,'CASH',$3) RETURNING id`,[fractionalWorker,paid,manager.id])).rows[0].id;
+          await apiPool.query("INSERT INTO worker_payment_order_allocations(worker_payment_id,production_entry_id,amount) VALUES($1,$2,$3)",[paymentId,productionId,paid]);
+        }
+      }
+      const fractionalSummary=await app.inject({method:"GET",url:`/api/worker-payments/settlement-summary?employeeId=${fractionalWorker}`,headers:{cookie:managerCookie}});
+      assert.equal(fractionalSummary.statusCode,200,fractionalSummary.body);
+      assert.equal(fractionalSummary.json().data.availableForSettlement,330);
+      assert.equal(fractionalSummary.json().data.reconciliation.orderTotal,330,"signed half-cent offsets round once, not to330.01");
+      assert.equal(fractionalSummary.json().data.reconciliation.generalAccount,0);
+      const priceBridgeProduction=await bridgeProduction(200,"APPROVED");
+      const priceBridgeChange=(await apiPool.query(`INSERT INTO order_price_changes(order_id,order_stage_id,previous_rate,new_rate,scope,reason,created_by)
+        VALUES($1,$2,10,20,'ALL','Synthetic projection bridge',$3) RETURNING id`,[multiOrderId,reconcileOrderStage.id,manager.id])).rows[0].id;
+      await apiPool.query(`INSERT INTO order_price_change_items(price_change_id,production_entry_id,employee_id,previous_earning,revised_earning,delta_amount,ledger_adjustment,applied_rate)
+        VALUES($1,$2,$3,100,200,100,TRUE,20)`,[priceBridgeChange,priceBridgeProduction,bridgeWorker]);
+      await apiPool.query(`INSERT INTO employee_earnings_ledger(employee_id,entry_type,credit_amount,created_by)
+        VALUES($1,'ADJUSTMENT',100,$2)`,[bridgeWorker,manager.id]);
+      const priceBridgeSummary=await app.inject({method:"GET",url:`/api/worker-payments/settlement-summary?employeeId=${bridgeWorker}`,headers:{cookie:managerCookie}});
+      assert.equal(priceBridgeSummary.statusCode,200,priceBridgeSummary.body);
+      assert.equal(priceBridgeSummary.json().data.availableForSettlement,530,"current entitlement already includes price delta, anonymous credit must not count twice");
+
+    }catch(error){console.error("Payments integration assertion failed before cleanup:",error);throw error}finally{await app.close()}
   }finally{
     if(apiPool)await apiPool.end();
     const cleanup=new pg.Client({connectionString:adminUrl});

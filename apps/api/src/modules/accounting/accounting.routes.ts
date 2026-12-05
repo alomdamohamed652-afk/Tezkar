@@ -1,3 +1,4 @@
+import { periodReportToCsv } from "./period-report-csv.js";
 import type { FastifyInstance } from "fastify";
 import { createHash } from "node:crypto";
 import { z } from "zod";
@@ -9,6 +10,8 @@ import { authenticateRequest } from "../auth/auth.middleware.js";
 import { requirePermission } from "../rbac/permission.guard.js";
 import { writeAudit } from "../audit/audit.service.js";
 import { assertAccountingPeriodOpen } from "./period-lock.service.js";
+import { stockCountReversalSql } from "../warehouse/stock-count-cost.js";
+import { runCloseChecks } from "./period-close-check.js";
 
 const expenseSchema=z.object({
   orderId:z.string().uuid().nullable().optional(),
@@ -1519,23 +1522,26 @@ export async function accountingRoutes(app:FastifyInstance){
    if(period.rows[0].status!=="OPEN")throw new AppError("ACCOUNTING_PERIOD_CLOSED","لا يمكن تعديل فترة مقفلة",409);
    const expenses=await client.query("SELECT id,amount FROM accounting_expenses WHERE expense_type='ADMINISTRATIVE' AND expense_date BETWEEN $1 AND $2 ORDER BY id",[period.rows[0].period_start,period.rows[0].period_end]);
    if(!expenses.rowCount)throw new AppError("NO_ADMIN_EXPENSES","لا توجد مصروفات إدارية في هذه الفترة",409);
+   // Basis = cost EXECUTED inside the period (user rule): same date semantics as the profitability report.
    const orders=await client.query(`SELECT o.id,
     -- Worker-payment expenses are already represented by approved production labor.
     -- Keep them out of the allocation basis and add only matured difference transfers,
     -- which are reclassified as direct order costs by the profitability reports.
     COALESCE((SELECT SUM(e.amount-COALESCE((SELECT SUM(er.amount) FROM accounting_expense_reversals er WHERE er.expense_id=e.id),0))
       FROM accounting_expenses e
-     WHERE e.order_id=o.id AND e.expense_type='DIRECT' AND e.category IS DISTINCT FROM 'WORKER_PAYMENT'),0)
+     WHERE e.order_id=o.id AND e.expense_type='DIRECT' AND e.category IS DISTINCT FROM 'WORKER_PAYMENT' AND e.expense_date BETWEEN $1::date AND $2::date),0)
     +COALESCE((SELECT SUM(ev.amount) FROM worker_payment_settlement_difference_events ev
       WHERE ev.target_order_id=o.id AND ev.event_type='TRANSFERRED_TO_SOURCE_ORDER'
-        AND NOT EXISTS(SELECT 1 FROM worker_payment_settlement_difference_events rv WHERE rv.reverses_event_id=ev.id)),0)
-    +COALESCE((SELECT SUM(sm.total_cost) FROM stock_movements sm WHERE sm.order_id=o.id AND sm.movement_type='OUT' AND sm.reference_type IS DISTINCT FROM 'DELIVERY'),0)
-    +COALESCE((SELECT SUM(COALESCE(pe.total_earning_amount,pe.earning_amount)) FROM production_entries pe JOIN order_stages os ON os.id=pe.order_stage_id WHERE os.order_id=o.id AND pe.status='APPROVED'),0)
-    +COALESCE((SELECT SUM(pci.delta_amount) FROM order_price_change_items pci JOIN production_entries pe ON pe.id=pci.production_entry_id JOIN order_stages os ON os.id=pe.order_stage_id WHERE os.order_id=o.id AND pe.status='APPROVED' AND pci.ledger_adjustment=TRUE),0) AS cost
-    FROM production_orders o WHERE o.status<>'CANCELLED' ORDER BY o.code`);
+        AND NOT EXISTS(SELECT 1 FROM worker_payment_settlement_difference_events rv WHERE rv.reverses_event_id=ev.id)
+        AND ev.created_at::date BETWEEN $1::date AND $2::date),0)
+    +COALESCE((SELECT SUM(sm.total_cost) FROM stock_movements sm WHERE sm.order_id=o.id AND sm.movement_type='OUT' AND sm.reference_type IS DISTINCT FROM 'DELIVERY' AND sm.created_at::date BETWEEN $1::date AND $2::date),0)
+    -${stockCountReversalSql("o.id",{from:"$1",to:"$2"})}
+    +COALESCE((SELECT SUM(COALESCE(pe.total_earning_amount,pe.earning_amount)) FROM production_entries pe JOIN order_stages os ON os.id=pe.order_stage_id WHERE os.order_id=o.id AND pe.status='APPROVED' AND pe.work_date BETWEEN $1::date AND $2::date),0)
+    +COALESCE((SELECT SUM(pci.delta_amount) FROM order_price_change_items pci JOIN order_price_changes pc ON pc.id=pci.price_change_id JOIN production_entries pe ON pe.id=pci.production_entry_id JOIN order_stages os ON os.id=pe.order_stage_id WHERE os.order_id=o.id AND pe.status='APPROVED' AND pci.ledger_adjustment=TRUE AND pc.created_at::date BETWEEN $1::date AND $2::date),0) AS cost
+    FROM production_orders o WHERE o.status<>'CANCELLED' ORDER BY o.code`,[period.rows[0].period_start,period.rows[0].period_end]);
    const eligibleOrders=orders.rows.filter(row=>Number(row.cost||0)>0);
    const totalCost=eligibleOrders.reduce((sum,row)=>sum+Number(row.cost||0),0);
-   if(!eligibleOrders.length||totalCost<=0)throw new AppError("NO_COST_BASIS","لا توجد تكاليف موجبة للطلبيات يمكن توزيع المصروفات عليها",409);
+   if(!eligibleOrders.length||totalCost<=0)throw new AppError("NO_COST_BASIS","لا توجد تكاليف منفذة داخل الفترة يمكن توزيع المصروفات عليها",409);
    await client.query("DELETE FROM accounting_expense_allocations WHERE period_id=$1",[id]);
    let allocationCount=0;
    for(const expense of expenses.rows){
@@ -1639,6 +1645,32 @@ export async function accountingRoutes(app:FastifyInstance){
    return r.rows[0];
   })};
  });
+ // End the period today ("نهاية الفترة = يوم الإقفال"). Only while OPEN. Allocations depend on the date window, so they are cleared and must be re-run.
+ app.post("/api/accounting/periods/:id/end-today",{preHandler:[authenticateRequest,requirePermission("finance.period_close.create")]},async(request)=>{
+  const id=(request.params as {id:string}).id;
+  return {data:await withTransaction(async client=>{
+   await client.query("SELECT pg_advisory_xact_lock(hashtext('tezkar_accounting_period_overlap'))");
+   const period=await client.query("SELECT * FROM accounting_periods WHERE id=$1 FOR UPDATE",[id]);
+   if(!period.rowCount)throw new AppError("ACCOUNTING_PERIOD_NOT_FOUND","الفترة المالية غير موجودة",404);
+   if(period.rows[0].status!=="OPEN")throw new AppError("ACCOUNTING_PERIOD_NOT_OPEN","لا يمكن تغيير نهاية فترة غير مفتوحة",409);
+   const todayRow=(await client.query("SELECT current_date::text AS d,(current_date<$1::date) AS before_start",[period.rows[0].period_start])).rows[0];
+   const today=todayRow.d as string;
+   if(todayRow.before_start)throw new AppError("PERIOD_END_BEFORE_START","اليوم قبل بداية الفترة",422);
+   const overlap=await client.query("SELECT 1 FROM accounting_periods WHERE id<>$1 AND period_start<=$3::date AND period_end>=$2::date LIMIT 1",[id,period.rows[0].period_start,today]);
+   if(overlap.rowCount)throw new AppError("ACCOUNTING_PERIOD_OVERLAP","نهاية الفترة اليوم تتداخل مع فترة أخرى",409);
+   const cleared=await client.query("DELETE FROM accounting_expense_allocations WHERE period_id=$1",[id]);
+   const r=await client.query("UPDATE accounting_periods SET period_end=$2::date WHERE id=$1 RETURNING *",[id,today]);
+   await writeAudit(client,{actorUserId:request.user!.userId,actorEmployeeId:request.user!.employeeId,action:"end_today",module:"finance",entityType:"accounting_period",entityId:id,beforeData:{periodEnd:period.rows[0].period_end},afterData:{periodEnd:today,allocationsCleared:cleared.rowCount},ipAddress:request.ip,userAgent:request.headers["user-agent"]??null});
+   return {...r.rows[0],allocationsCleared:cleared.rowCount};
+  })};
+ });
+ app.get("/api/accounting/periods/:id/close-check",{preHandler:[authenticateRequest,requirePermission("finance.period_close.view")]},async(request)=>{
+  const id=(request.params as {id:string}).id;
+  const q=z.object({primaryWarehouseId:z.string().uuid().optional()}).safeParse(request.query);
+  const period=await pool.query("SELECT id,period_start,period_end,status FROM accounting_periods WHERE id=$1",[id]);
+  if(!period.rowCount)throw new AppError("ACCOUNTING_PERIOD_NOT_FOUND","الفترة المالية غير موجودة",404);
+  return {data:await runCloseChecks(pool,period.rows[0],q.success?q.data.primaryWarehouseId:undefined)};
+ });
  app.post("/api/accounting/periods/:id/close",{preHandler:[authenticateRequest,requirePermission("finance.period_close.approve")]},async(request)=>{
   const id=(request.params as {id:string}).id;
   return {data:await withTransaction(async client=>{
@@ -1658,6 +1690,8 @@ export async function accountingRoutes(app:FastifyInstance){
    if(expenses.rows.some(e=>!hasCentPrecision(e.amount)))throw new AppError("EXPENSE_PRECISION_UNSUPPORTED","يوجد مصروف مسجل بأجزاء من القرش؛ صحح دقته بتسوية موثقة قبل الإقفال",409);
    const unbalanced=expenses.rows.filter(e=>toMinorUnits(e.amount)!==toMinorUnits(e.allocated));
    if(unbalanced.length)throw new AppError("UNALLOCATED_ADMIN_EXPENSES","لا يمكن قفل الفترة قبل توزيع كامل المصروفات الإدارية على الطلبيات",409);
+   const closeCheck=await runCloseChecks(client,period.rows[0]);
+   if(closeCheck.blocked)throw new AppError("PERIOD_CLOSE_CHECKS_FAILED","لا يمكن قفل الفترة: "+closeCheck.checks.filter(c=>c.blocking&&!c.ok).map(c=>c.label+" ("+c.detail+")").join(" | "),409);
    const start=period.rows[0].period_start,end=period.rows[0].period_end;
    const [cash,custodyMovements,workerDues,adjustments,workerSettlements,payrollPayments,advances,inventory,revenue,expense,pending]=await Promise.all([
     client.query("SELECT e.id AS employee_id,e.code,e.full_name,COALESCE(SUM(CASE WHEN c.direction='IN' THEN c.amount ELSE -c.amount END),0) AS balance FROM employees e LEFT JOIN cash_custody_transactions c ON c.employee_id=e.id AND c.transaction_date<=$1::date GROUP BY e.id,e.code,e.full_name ORDER BY e.code",[end]),
@@ -1716,8 +1750,7 @@ export async function accountingRoutes(app:FastifyInstance){
 
 
 
- app.get("/api/accounting/periods/:id/report",{preHandler:[authenticateRequest,requirePermission("finance.period_close.view")]},async(request)=>{
-  const id=(request.params as {id:string}).id;
+ async function loadPeriodReport(id:string){
   const r=await pool.query("SELECT p.id AS period_id,p.name,p.period_start,p.period_end,p.status,s.snapshot_no,s.report,s.report_json,s.report_sha256,s.created_by,s.created_at FROM accounting_periods p JOIN LATERAL (SELECT * FROM accounting_period_close_snapshots WHERE period_id=p.id ORDER BY snapshot_no DESC LIMIT 1) s ON TRUE WHERE p.id=$1",[id]);
   if(!r.rowCount)throw new AppError("ACCOUNTING_PERIOD_REPORT_NOT_FOUND","لا يوجد تقرير إقفال محفوظ لهذه الفترة",404);
   const report=r.rows[0];
@@ -1725,7 +1758,17 @@ export async function accountingRoutes(app:FastifyInstance){
   const integrityVerified=createHash("sha256").update(reportJson).digest("hex")===report.report_sha256;
   let immutableReport:unknown=null;
   try{immutableReport=JSON.parse(reportJson);}catch{/* Preserve a failed integrity signal and never display the mutable JSONB copy as verified evidence. */}
+  return {report,immutableReport,integrityVerified};
+ }
+ app.get("/api/accounting/periods/:id/report",{preHandler:[authenticateRequest,requirePermission("finance.period_close.view")]},async(request)=>{
+  const {report,immutableReport,integrityVerified}=await loadPeriodReport((request.params as {id:string}).id);
   return {data:{...report,report:immutableReport,integrityVerified}};
+ });
+ app.get("/api/accounting/periods/:id/report.csv",{preHandler:[authenticateRequest,requirePermission("finance.period_close.view")]},async(request,reply)=>{
+  const id=(request.params as {id:string}).id;
+  const {immutableReport,integrityVerified}=await loadPeriodReport(id);
+  if(!integrityVerified||!immutableReport)throw new AppError("ACCOUNTING_PERIOD_REPORT_INTEGRITY_FAILED","تقرير الإقفال المحفوظ لم يجتز فحص السلامة؛ لا يمكن تصديره",409);
+  return reply.header("content-type","text/csv; charset=utf-8").header("content-disposition",`attachment; filename="period-close-${id.slice(0,8)}.csv"`).send(periodReportToCsv(immutableReport));
  });
 
  app.post("/api/accounting/periods/:id/reopen",{preHandler:[authenticateRequest,requirePermission("finance.period_close.reopen")]},async(request)=>{
@@ -1774,7 +1817,7 @@ export async function accountingRoutes(app:FastifyInstance){
         AND NOT EXISTS(SELECT 1 FROM worker_payment_settlement_difference_events rv WHERE rv.reverses_event_id=ev.id)
         AND ($1::date IS NULL OR ev.created_at::date BETWEEN $1::date AND $2::date)),0) AS direct_expenses,
     COALESCE((SELECT SUM(a.amount) FROM accounting_expense_allocations a JOIN accounting_periods ap ON ap.id=a.period_id WHERE a.order_id=o.id AND ap.status='CLOSED' AND ($4::uuid IS NULL OR a.period_id=$4::uuid)),0) AS administrative_allocation,
-    COALESCE((SELECT SUM(sm.total_cost) FROM stock_movements sm WHERE sm.order_id=o.id AND sm.movement_type='OUT' AND sm.reference_type IS DISTINCT FROM 'DELIVERY' AND ($1::date IS NULL OR sm.created_at::date BETWEEN $1::date AND $2::date)),0) AS material_cost,
+    (COALESCE((SELECT SUM(sm.total_cost) FROM stock_movements sm WHERE sm.order_id=o.id AND sm.movement_type='OUT' AND sm.reference_type IS DISTINCT FROM 'DELIVERY' AND ($1::date IS NULL OR sm.created_at::date BETWEEN $1::date AND $2::date)),0)-${stockCountReversalSql("o.id",{from:"$1",to:"$2"})}) AS material_cost,
     COALESCE((SELECT SUM(COALESCE(pe.total_earning_amount,pe.earning_amount)) FROM production_entries pe JOIN order_stages os ON os.id=pe.order_stage_id WHERE os.order_id=o.id AND pe.status='APPROVED' AND ($1::date IS NULL OR pe.work_date BETWEEN $1::date AND $2::date)),0)
     +COALESCE((SELECT SUM(pci.delta_amount) FROM order_price_change_items pci JOIN order_price_changes pc ON pc.id=pci.price_change_id JOIN production_entries pe ON pe.id=pci.production_entry_id JOIN order_stages os ON os.id=pe.order_stage_id WHERE os.order_id=o.id AND pe.status='APPROVED' AND pci.ledger_adjustment=TRUE AND ($1::date IS NULL OR pc.created_at::date BETWEEN $1::date AND $2::date)),0) AS labor_cost
     FROM production_orders o WHERE ($3::text IS NULL OR o.status=$3::text) ORDER BY o.created_at DESC`,params);
@@ -1798,7 +1841,7 @@ export async function accountingRoutes(app:FastifyInstance){
       WHERE ev.target_order_id=$1 AND ev.event_type='TRANSFERRED_TO_SOURCE_ORDER'
         AND NOT EXISTS(SELECT 1 FROM worker_payment_settlement_difference_events rv WHERE rv.reverses_event_id=ev.id)),0) AS value,
      COALESCE((SELECT SUM(a.amount) FROM accounting_expense_allocations a JOIN accounting_periods ap ON ap.id=a.period_id WHERE a.order_id=$1 AND ap.status='CLOSED'),0) AS administrative_allocation`,[p.data.orderId]),
-   pool.query("SELECT COALESCE(SUM(total_cost),0) AS value FROM stock_movements WHERE order_id=$1 AND movement_type='OUT' AND reference_type IS DISTINCT FROM 'DELIVERY'",[p.data.orderId]),
+   pool.query(`SELECT COALESCE(SUM(total_cost),0)-${stockCountReversalSql("$1")} AS value FROM stock_movements WHERE order_id=$1 AND movement_type='OUT' AND reference_type IS DISTINCT FROM 'DELIVERY'`,[p.data.orderId]),
    pool.query("SELECT COALESCE((SELECT SUM(COALESCE(pe.total_earning_amount,pe.earning_amount)) FROM production_entries pe JOIN order_stages os ON os.id=pe.order_stage_id WHERE os.order_id=$1 AND pe.status='APPROVED'),0)+COALESCE((SELECT SUM(pci.delta_amount) FROM order_price_change_items pci JOIN production_entries pe ON pe.id=pci.production_entry_id JOIN order_stages os ON os.id=pe.order_stage_id WHERE os.order_id=$1 AND pe.status='APPROVED' AND pci.ledger_adjustment=TRUE),0) AS value",[p.data.orderId])
   ]);
   const revenueValue=Number(revenue.rows[0].value||0);

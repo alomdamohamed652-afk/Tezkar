@@ -4,7 +4,7 @@ import { pool, withTransaction } from "../../db/pool.js";
 import { AppError } from "../../http/errors.js";
 import { writeAudit } from "../audit/audit.service.js";
 import { authenticateRequest } from "../auth/auth.middleware.js";
-import { requirePermission } from "../rbac/permission.guard.js";
+import { requireAnyPermission, requirePermission } from "../rbac/permission.guard.js";
 import { hasPermission } from "../rbac/rbac.service.js";
 import { consumeInventoryLots, adjustStockValueAfterLotConsumption, createInventoryLot } from "./inventory-lots.service.js";
 import { assertAccountingPeriodOpen } from "../accounting/period-lock.service.js";
@@ -36,7 +36,7 @@ export async function canViewWarehouseCosts(userId: string, roleCodes: string[] 
   }
 }
 
-async function resolveLocation(client: import("pg").PoolClient, warehouseId: string, locationId?: string | null) {
+export async function resolveLocation(client: import("pg").PoolClient, warehouseId: string, locationId?: string | null) {
   if(locationId){
     await assertLocation(client,warehouseId,locationId);
     return locationId;
@@ -54,7 +54,7 @@ async function assertLocation(client: import("pg").PoolClient, warehouseId: stri
   if (!result.rowCount) throw new AppError("LOCATION_NOT_FOUND","مكان التخزين غير موجود أو غير نشط",422);
 }
 
-async function changeBalance(client: import("pg").PoolClient, productId: string, warehouseId: string, locationId: string, delta: number, movementUnitCost?: number | null) {
+export async function changeBalance(client: import("pg").PoolClient, productId: string, warehouseId: string, locationId: string, delta: number, movementUnitCost?: number | null) {
   const locked = await client.query("SELECT quantity,avg_unit_cost,inventory_value FROM stock_balances WHERE product_id=$1 AND warehouse_id=$2 AND location_id=$3 FOR UPDATE",[productId,warehouseId,locationId]);
   const current = Number(locked.rows[0]?.quantity ?? 0);
   const currentValue = Number(locked.rows[0]?.inventory_value ?? 0);
@@ -123,7 +123,7 @@ export async function warehouseRoutes(app: FastifyInstance) {
   });
 
 
-  app.get("/api/warehouses",{preHandler:[authenticateRequest,requirePermission("warehouse.view")]},async()=>{
+  app.get("/api/warehouses",{preHandler:[authenticateRequest,requireAnyPermission(["warehouse.view","all"],["warehouse.receipt.view","all"],["warehouse.receipt.create","all"],["deliveries.view","all"],["deliveries.create","all"])]},async()=>{
     const result=await pool.query("SELECT w.id,w.code,w.name,w.address,w.warehouse_type,w.is_active,COUNT(l.id)::int AS location_count FROM warehouses w LEFT JOIN warehouse_locations l ON l.warehouse_id=w.id AND l.is_active=TRUE WHERE w.is_active=TRUE GROUP BY w.id ORDER BY w.name");
     return {data:result.rows};
   });
@@ -152,7 +152,7 @@ export async function warehouseRoutes(app: FastifyInstance) {
           if(Math.abs(lotQuantity-Number(balance.quantity))>1e-7) throw new AppError("INVENTORY_INTEGRITY_MISMATCH","رصيد المكان لا يطابق مجموع دفعات التكلفة؛ تم إيقاف النقل لحماية المخزون",409);
           for(const lot of lots.rows){
             const qty=Number(lot.remaining_quantity);
-            const sourceCost=await changeBalance(client,balance.product_id,location.rows[0].warehouse_id,id,-qty,Number(lot.unit_cost));
+            await changeBalance(client,balance.product_id,location.rows[0].warehouse_id,id,-qty,Number(lot.unit_cost));
             const source=await client.query("INSERT INTO stock_movements(movement_type,product_id,warehouse_id,location_id,quantity,unit_id,unit_cost,total_cost,batch_code,notes,created_by,reference_type) SELECT 'TRANSFER_OUT',$1,$2,$3,$4,p.unit_id,$5,$6,$7,'نقل قبل تعطيل المكان',$8,'LOCATION_DEACTIVATION' FROM products p WHERE p.id=$1 RETURNING id",[balance.product_id,location.rows[0].warehouse_id,id,qty,lot.unit_cost,qty*Number(lot.unit_cost),lot.batch_code,request.user!.userId]);
             await client.query("UPDATE inventory_lots SET remaining_quantity=0,updated_at=now() WHERE id=$1",[lot.id]);
             await client.query("INSERT INTO stock_movement_lots(movement_id,lot_id,quantity,unit_cost,total_cost) VALUES($1,$2,$3,$4,$5)",[source.rows[0].id,lot.id,qty,lot.unit_cost,qty*Number(lot.unit_cost)]);
@@ -171,7 +171,7 @@ export async function warehouseRoutes(app: FastifyInstance) {
     return {data:row};
   });
 
-  app.get("/api/warehouse/locations",{preHandler:[authenticateRequest,requirePermission("warehouse.view")]},async(request)=>{
+  app.get("/api/warehouse/locations",{preHandler:[authenticateRequest,requireAnyPermission(["warehouse.view","all"],["warehouse.receipt.view","all"],["warehouse.receipt.create","all"],["deliveries.view","all"],["deliveries.create","all"])]},async(request)=>{
     const parsed=z.object({warehouseId:z.string().uuid().optional()}).safeParse(request.query);
     if(!parsed.success) throw new AppError("VALIDATION_ERROR","فلتر المخزن غير صحيح",422);
     const params:unknown[]=[]; const where=["l.is_active=TRUE"];
@@ -188,7 +188,7 @@ export async function warehouseRoutes(app: FastifyInstance) {
     if(parsed.data.productId){params.push(parsed.data.productId);where.push("b.product_id=$"+params.length);}
     const result=await pool.query("SELECT b.product_id,b.warehouse_id,b.location_id,b.quantity,b.avg_unit_cost,b.inventory_value,p.code AS product_code,p.name AS product_name,u.name AS unit_name,w.code AS warehouse_code,w.name AS warehouse_name,w.warehouse_type,l.code AS location_code,l.name AS location_name FROM stock_balances b JOIN products p ON p.id=b.product_id JOIN units u ON u.id=p.unit_id JOIN warehouses w ON w.id=b.warehouse_id JOIN warehouse_locations l ON l.id=b.location_id WHERE "+where.join(" AND ")+" ORDER BY p.name,w.name,l.code",params);
     const canViewCosts=await canViewWarehouseCosts(request.user!.userId,request.user!.roleCodes);
-    const data=canViewCosts?result.rows:result.rows.map(({avg_unit_cost,inventory_value,...row})=>row);
+    const data=canViewCosts?result.rows:result.rows.map(({avg_unit_cost:_avgUnitCost,inventory_value:_inventoryValue,...row})=>row);
     return {data};
   });
 
@@ -204,7 +204,7 @@ export async function warehouseRoutes(app: FastifyInstance) {
       JOIN warehouse_locations loc ON loc.id=l.location_id JOIN units u ON u.id=p.unit_id
       WHERE ${where.join(" AND ")} ORDER BY p.name,l.created_at,l.id`,params);
     const canViewCosts=await canViewWarehouseCosts(request.user!.userId,request.user!.roleCodes);
-    const data=canViewCosts?r.rows:r.rows.map(({unit_cost,...row})=>row);
+    const data=canViewCosts?r.rows:r.rows.map(({unit_cost:_unitCost,...row})=>row);
     return {data};
   });
 
@@ -222,7 +222,7 @@ export async function warehouseRoutes(app: FastifyInstance) {
     const hasMore=result.rows.length>parsed.data.limit;
     const rows=hasMore?result.rows.slice(0,parsed.data.limit):result.rows;
     const canViewCosts=await canViewWarehouseCosts(request.user!.userId,request.user!.roleCodes);
-    const data=canViewCosts?rows:rows.map(({unit_cost,total_cost,order_id,order_stage_id,order_code,order_name,stage_name,scrap_origin_reference,...row})=>({
+    const data=canViewCosts?rows:rows.map(({unit_cost:_unitCost,total_cost:_totalCost,order_id:_orderId,order_stage_id:_orderStageId,order_code:_orderCode,order_name:_orderName,stage_name:_stageName,scrap_origin_reference,...row})=>({
       ...row,
       ...(row.scrap_origin_type==="ORDER"?{scrap_origin_reference:undefined}:{scrap_origin_reference})
     }));
@@ -381,5 +381,50 @@ export async function warehouseRoutes(app: FastifyInstance) {
       await writeAudit(client,{actorUserId:request.user!.userId,actorEmployeeId:request.user!.employeeId,action:"revalue",module:"warehouse",entityType:"stock_balance",entityId:before.id,beforeData:{productId:parsed.data.productId,warehouseId:parsed.data.warehouseId,locationId:parsed.data.locationId,quantity,avg_unit_cost:Number(before.avg_unit_cost),inventory_value:Number(before.inventory_value)},afterData:{productId:parsed.data.productId,warehouseId:parsed.data.warehouseId,locationId:parsed.data.locationId,quantity,avg_unit_cost:parsed.data.averageUnitCost,inventory_value:nextValue},metadata:{notes:parsed.data.notes??null,unitCostChanged:true},ipAddress:request.ip,userAgent:request.headers["user-agent"]??null});
       return {data:updated.rows[0]};
     });
+  });
+
+  // Zero a WIP / finished-goods warehouse: one ADJUSTMENT_OUT per stocked line, no order link (no order cost / profit impact).
+  const ZEROABLE=["WIP","FINISHED_GOODS"];
+  async function zeroLines(db:{query:(q:string,p?:unknown[])=>Promise<{rows:any[];rowCount:number|null}>},warehouseId:string,lock:boolean){
+    const wh=await db.query("SELECT id,name,warehouse_type,is_active FROM warehouses WHERE id=$1",[warehouseId]);
+    if(!wh.rowCount)throw new AppError("WAREHOUSE_NOT_FOUND","المخزن غير موجود",404);
+    if(!ZEROABLE.includes(wh.rows[0].warehouse_type))throw new AppError("WAREHOUSE_TYPE_NOT_ALLOWED","تصفير المخزن متاح لمخازن التشغيل تحت التصنيع والمنتج التام فقط، ومخزن الخامات ممنوع.",409);
+    const lines=await db.query("SELECT b.product_id,b.location_id,b.quantity,b.inventory_value,p.name AS product_name,l.name AS location_name FROM stock_balances b JOIN products p ON p.id=b.product_id JOIN warehouse_locations l ON l.id=b.location_id WHERE b.warehouse_id=$1 AND b.quantity>0 ORDER BY b.product_id,b.location_id"+(lock?" FOR UPDATE OF b":""),[warehouseId]);
+    return {warehouse:wh.rows[0],lines:lines.rows};
+  }
+  app.get("/api/warehouses/:id/zero-preview",{preHandler:[authenticateRequest,requirePermission("warehouse.move")]},async(request)=>{
+    const id=z.string().uuid().safeParse((request.params as {id:string}).id);
+    if(!id.success)throw new AppError("VALIDATION_ERROR","معرف المخزن غير صحيح",422);
+    const r=await zeroLines(pool,id.data,false);
+    return {data:{warehouse:{id:r.warehouse.id,name:r.warehouse.name,type:r.warehouse.warehouse_type},lineCount:r.lines.length,
+      lines:r.lines.map(l=>({productId:l.product_id,productName:l.product_name,locationId:l.location_id,locationName:l.location_name,quantity:Number(l.quantity)})),
+      warning:"بعد التصفير يصبح رصيد التسليم من هذا المخزن صفرًا. الحركات لا تُربط بأي طلبية ولا تؤثر على الربحية."}};
+  });
+  app.post("/api/warehouses/:id/zero",{preHandler:[authenticateRequest,requirePermission("warehouse.move")]},async(request,reply)=>{
+    const id=z.string().uuid().safeParse((request.params as {id:string}).id);
+    const body=z.object({confirmName:z.string().trim().min(1),notes:z.string().trim().max(300).optional()}).safeParse(request.body);
+    if(!id.success||!body.success)throw new AppError("VALIDATION_ERROR","بيانات التصفير غير صحيحة",422);
+    const result=await withTransaction(async client=>{
+      await assertAccountingPeriodOpen(client,new Date().toISOString().slice(0,10));
+      const pre=await zeroLines(client,id.data,false);
+      if(body.data.confirmName!==pre.warehouse.name)throw new AppError("CONFIRMATION_MISMATCH","اكتب اسم المخزن بالضبط للتأكيد",422);
+      const ids=[...new Set(pre.lines.map(l=>l.product_id as string))].sort();
+      if(ids.length)await client.query("SELECT id FROM products WHERE id=ANY($1::uuid[]) ORDER BY id FOR UPDATE",[ids]);
+      const {lines}=await zeroLines(client,id.data,true);
+      const moved:{movementId:string;productId:string;quantity:number}[]=[];
+      for(const l of lines){
+        const qty=Number(l.quantity);
+        const unit=await client.query("SELECT unit_id FROM products WHERE id=$1",[l.product_id]);
+        const bal=await changeBalance(client,l.product_id,id.data,l.location_id,-qty,null);
+        const mv=await client.query("INSERT INTO stock_movements(movement_type,product_id,warehouse_id,location_id,quantity,unit_id,unit_cost,total_cost,notes,created_by,reference_type) VALUES('ADJUSTMENT',$1,$2,$3,$4,$5,$6,$7,$8,$9,'ADJUSTMENT_OUT') RETURNING id",[l.product_id,id.data,l.location_id,qty,unit.rows[0].unit_id,bal.unitCost,bal.totalCost,body.data.notes??"تصفير المخزن",request.user!.userId]);
+        const consumed=await consumeInventoryLots(client,{movementId:mv.rows[0].id,productId:l.product_id,warehouseId:id.data,locationId:l.location_id,quantity:qty});
+        await client.query("UPDATE stock_movements SET unit_cost=$1,total_cost=$2 WHERE id=$3",[consumed.unitCost,consumed.totalCost,mv.rows[0].id]);
+        await adjustStockValueAfterLotConsumption(client,l.product_id,id.data,l.location_id,consumed.totalCost);
+        await writeAudit(client,{actorUserId:request.user!.userId,actorEmployeeId:request.user!.employeeId,action:"zero_warehouse",module:"warehouse",entityType:"stock_movement",entityId:mv.rows[0].id,afterData:{warehouseId:id.data,warehouseName:pre.warehouse.name,productId:l.product_id,quantity:qty},ipAddress:request.ip,userAgent:request.headers["user-agent"]??null});
+        moved.push({movementId:mv.rows[0].id,productId:l.product_id,quantity:qty});
+      }
+      return {warehouseId:id.data,warehouseName:pre.warehouse.name,movements:moved.length,items:moved};
+    });
+    return reply.code(200).send({data:result});
   });
 }

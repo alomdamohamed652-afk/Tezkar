@@ -4,6 +4,7 @@ import { withTransaction, pool } from "../../db/pool.js";
 import { AppError } from "../../http/errors.js";
 import { authenticateRequest } from "../auth/auth.middleware.js";
 import { requireAnyPermission, requirePermission } from "../rbac/permission.guard.js";
+import { hasPermission } from "../rbac/rbac.service.js";
 import { writeAudit } from "../audit/audit.service.js";
 import { assertAccountingPeriodOpen } from "../accounting/period-lock.service.js";
 
@@ -15,9 +16,9 @@ const line=z.object({
 });
 
 const schema=z.object({
-  shiftId:z.string().uuid(),
+  shiftId:z.string().uuid().optional(),
   withdrawalDate:z.string().date().optional(),
-  employeeId:z.string().uuid(),
+  employeeId:z.string().uuid().optional(),
   orderId:z.string().uuid().nullable().optional(),
   orderStageId:z.string().uuid().nullable().optional(),
   notes:z.string().trim().max(500).nullable().optional(),
@@ -94,6 +95,33 @@ async function consumeWarehouseStock(client: import("pg").PoolClient, input:{
   return {totalCost:allocations.reduce((s,a)=>s+a.totalCost,0),locations:[...byLocation.keys()]};
 }
 
+
+type AssignedShift={id:string;code:string;name:string;start_time:string;end_time:string;crosses_midnight:boolean;in_window:boolean};
+
+// Active shifts the employee is assigned to on the given date; in_window marks the
+// shift whose time range contains the current Cairo wall-clock time.
+async function assignedShifts(db:{query:(sql:string,params:unknown[])=>Promise<{rows:any[]}>},employeeId:string,date:string|null):Promise<AssignedShift[]>{
+  const r=await db.query(`
+    WITH now_t AS (SELECT (now() AT TIME ZONE 'Africa/Cairo')::time AS t)
+    SELECT s.id,s.code,s.name,s.start_time::text AS start_time,s.end_time::text AS end_time,s.crosses_midnight,
+           CASE WHEN s.crosses_midnight THEN (n.t>=s.start_time OR n.t<s.end_time)
+                ELSE (n.t>=s.start_time AND n.t<s.end_time) END AS in_window
+      FROM shift_employees se
+      JOIN shifts s ON s.id=se.shift_id AND s.is_active=TRUE
+      CROSS JOIN now_t n
+     WHERE se.employee_id=$1 AND se.is_active=TRUE
+       AND (se.starts_on IS NULL OR se.starts_on<=COALESCE($2::date,CURRENT_DATE))
+       AND (se.ends_on IS NULL OR se.ends_on>=COALESCE($2::date,CURRENT_DATE))
+     ORDER BY s.code`,[employeeId,date]);
+  return r.rows;
+}
+
+function pickCurrentShift(shifts:AssignedShift[]):string|null{
+  if(shifts.length===1)return shifts[0]?.id??null;
+  const live=shifts.filter(s=>s.in_window);
+  return live.length===1?live[0]?.id??null:null;
+}
+
 export async function shiftWithdrawalRoutes(app:FastifyInstance){
  app.get("/api/shift-withdrawals",{preHandler:[authenticateRequest,requirePermission("warehouse.view")]},async(request)=>{
   const parsed=z.object({limit:z.coerce.number().int().min(1).max(300).default(300),offset:z.coerce.number().int().nonnegative().default(0)}).safeParse(request.query);
@@ -146,12 +174,40 @@ export async function shiftWithdrawalRoutes(app:FastifyInstance){
   return {data:{withdrawal:header.rows[0],lines:lines.rows}};
  });
 
+
+ app.get("/api/shift-withdrawals/context",{preHandler:[authenticateRequest,requireAnyPermission(["warehouse.move","all"],["warehouse.shift_withdrawal.create","all"])]},async(request)=>{
+  const employeeId=request.user!.employeeId;
+  const client=await pool.connect();
+  try{
+   const canChoose=await hasPermission(client,request.user!.userId,"shifts.assign_employee","all");
+   if(!employeeId)return {data:{employee:null,shifts:[],current_shift_id:null,can_choose_manually:true}};
+   const emp=await client.query("SELECT id,code,full_name FROM employees WHERE id=$1 AND is_active=TRUE",[employeeId]);
+   const shifts=await assignedShifts(client,employeeId,null);
+   return {data:{
+    employee:emp.rowCount?{id:emp.rows[0].id,code:emp.rows[0].code,name:emp.rows[0].full_name}:null,
+    shifts,current_shift_id:pickCurrentShift(shifts),can_choose_manually:canChoose||!emp.rowCount
+   }};
+  }finally{client.release()}
+ });
+
  app.post("/api/shift-withdrawals",{preHandler:[authenticateRequest,requireAnyPermission(["warehouse.move","all"],["warehouse.shift_withdrawal.create","all"])]},async(request,reply)=>{
   const p=schema.safeParse(request.body);
   if(!p.success)throw new AppError("VALIDATION_ERROR","بيانات مسحوبات الوردية غير صحيحة",422);
   const result=await withTransaction(async client=>{
    const withdrawalDate=p.data.withdrawalDate??new Date().toISOString().slice(0,10);
    await assertAccountingPeriodOpen(client,withdrawalDate);
+   // The responsible employee is the signed-in account's employee. Only users who can
+   // assign staff to shifts may record a withdrawal under someone else.
+   const ownEmployeeId=request.user!.employeeId;
+   const employeeId=p.data.employeeId??ownEmployeeId;
+   if(!employeeId)throw new AppError("EMPLOYEE_REQUIRED","الحساب غير مربوط بموظف، اختر الموظف المسؤول",422);
+   if(ownEmployeeId&&employeeId!==ownEmployeeId&&!(await hasPermission(client,request.user!.userId,"shifts.assign_employee","all")))
+     throw new AppError("EMPLOYEE_MISMATCH","لا يمكن تسجيل مسحوب باسم موظف آخر",403);
+   let shiftId=p.data.shiftId;
+   if(!shiftId){
+     shiftId=pickCurrentShift(await assignedShifts(client,employeeId,p.data.withdrawalDate??null))??undefined;
+     if(!shiftId)throw new AppError("SHIFT_REQUIRED","تعذر تحديد الوردية تلقائيًا، اختر الوردية",422);
+   }
    // Use the same product-first lock order as warehouse receipts/movements.
    // Lock all products in a deterministic order before locking FIFO lots or balances.
    const productIds=[...new Set(p.data.lines.map(item=>item.productId))].sort();
@@ -160,7 +216,7 @@ export async function shiftWithdrawalRoutes(app:FastifyInstance){
      [productIds]
    );
    if(lockedProducts.rowCount!==productIds.length)throw new AppError("PRODUCT_NOT_FOUND","يوجد صنف غير موجود أو غير متابع مخزنيًا",422);
-   const shift=await client.query("SELECT id FROM shifts WHERE id=$1 AND is_active=TRUE",[p.data.shiftId]);
+   const shift=await client.query("SELECT id FROM shifts WHERE id=$1 AND is_active=TRUE",[shiftId]);
    if(!shift.rowCount)throw new AppError("SHIFT_NOT_FOUND","الوردية غير موجودة أو غير نشطة",422);
 
    const employee=await client.query(`
@@ -170,7 +226,7 @@ export async function shiftWithdrawalRoutes(app:FastifyInstance){
       WHERE e.id=$1 AND se.shift_id=$2 AND e.is_active=TRUE AND se.is_active=TRUE
         AND (se.starts_on IS NULL OR se.starts_on<=COALESCE($3::date,CURRENT_DATE))
         AND (se.ends_on IS NULL OR se.ends_on>=COALESCE($3::date,CURRENT_DATE))`,
-     [p.data.employeeId,p.data.shiftId,p.data.withdrawalDate??null]
+     [employeeId,shiftId,p.data.withdrawalDate??null]
    );
    if(!employee.rowCount)throw new AppError("EMPLOYEE_NOT_ASSIGNED_TO_SHIFT","الموظف غير مربوط بالوردية المحددة",422);
 
@@ -192,7 +248,7 @@ export async function shiftWithdrawalRoutes(app:FastifyInstance){
    const h=await client.query(`
      INSERT INTO shift_withdrawals(shift_id,withdrawal_date,employee_id,order_id,order_stage_id,notes,created_by)
      VALUES($1,$2,$3,$4,$5,$6,$7) RETURNING *`,
-     [p.data.shiftId,p.data.withdrawalDate??new Date().toISOString().slice(0,10),p.data.employeeId,p.data.orderId??null,p.data.orderStageId??null,p.data.notes??null,request.user!.userId]
+     [shiftId,p.data.withdrawalDate??new Date().toISOString().slice(0,10),employeeId,p.data.orderId??null,p.data.orderStageId??null,p.data.notes??null,request.user!.userId]
    );
 
    for(const item of p.data.lines){

@@ -4,9 +4,9 @@ import { pool, withTransaction } from "../../db/pool.js";
 import { AppError } from "../../http/errors.js";
 import { writeAudit } from "../audit/audit.service.js";
 import { authenticateRequest } from "../auth/auth.middleware.js";
-import { requirePermission } from "../rbac/permission.guard.js";
+import { requirePermission, requireAnyPermission } from "../rbac/permission.guard.js";
+import { hasPermission } from "../rbac/rbac.service.js";
 
-const code=z.string().trim().min(2).max(50).regex(/^[A-Za-z0-9_-]+$/);
 const name=z.string().trim().min(2).max(120);
 const createRate=z.object({productId:z.string().uuid().nullable().optional(),stageId:z.string().uuid(),productionTypeId:z.string().uuid().nullable().optional(),rateGroupId:z.string().uuid().nullable().optional(),wageTypeId:z.string().uuid(),unitId:z.string().uuid(),rate:z.number().nonnegative(),effectiveFrom:z.string().date(),effectiveTo:z.string().date().nullable().optional()});
 
@@ -116,7 +116,7 @@ await audit(c,req,"assign_leader","shift_leader",x.rows[0].id,x.rows[0]);return 
   return {data:{success:true}};
  });
  app.get("/api/units",{preHandler:[authenticateRequest,requirePermission("products.view")]},async()=>{const r=await pool.query("SELECT id,code,name,symbol,decimal_places,is_active FROM units ORDER BY code");return {data:r.rows};});
- app.get("/api/stages",{preHandler:[authenticateRequest,requirePermission("rates.view")]},async()=>{const r=await pool.query("SELECT id,code,name,description,is_active FROM stages ORDER BY code");return {data:r.rows};});
+ app.get("/api/stages",{preHandler:[authenticateRequest,requireAnyPermission(["rates.view","all"],["production.create","all"])]},async()=>{const r=await pool.query("SELECT id,code,name,description,is_active FROM stages ORDER BY code");return {data:r.rows};});
  app.post("/api/stages",{preHandler:[authenticateRequest,requirePermission("stages.create")]},async(req,reply)=>{const p=z.object({name,description:z.string().max(500).optional()}).safeParse(req.body);if(!p.success)throw new AppError("VALIDATION_ERROR","بيانات المرحلة غير صحيحة",422);const row=await withTransaction(async c=>{const x=await c.query("INSERT INTO stages(name,description) VALUES($1,$2) RETURNING id,code,name,description,is_active",[p.data.name,p.data.description??null]);await audit(c,req,"create","stage",x.rows[0].id,x.rows[0]);return x.rows[0];});return reply.code(201).send({data:row});});
  app.delete("/api/stages/:id",{preHandler:[authenticateRequest,requirePermission("stages.delete")]},async(req)=>{
   const id=(req.params as {id:string}).id;
@@ -135,10 +135,10 @@ await audit(c,req,"assign_leader","shift_leader",x.rows[0].id,x.rows[0]);return 
   return {data:{success:true}};
  });
  app.get("/api/wage-types",{preHandler:[authenticateRequest,requirePermission("rates.view")]},async()=>{const r=await pool.query("SELECT id,code,name,method,percentage_base,is_active FROM wage_types ORDER BY code");return {data:r.rows};});
- app.get("/api/production-types",{preHandler:[authenticateRequest,requirePermission("rates.view")]},async()=>{const r=await pool.query("SELECT id,code,name,calculation_method,is_active FROM production_types WHERE is_active=TRUE ORDER BY name");return {data:r.rows};});
+ app.get("/api/production-types",{preHandler:[authenticateRequest,requireAnyPermission(["rates.view","all"],["production.create","all"])]},async()=>{const r=await pool.query("SELECT id,code,name,calculation_method,is_active FROM production_types WHERE is_active=TRUE ORDER BY name");return {data:r.rows};});
  app.post("/api/production-types",{preHandler:[authenticateRequest,requirePermission("production_types.manage")]},async(req,reply)=>{const p=z.object({code:z.string().trim().min(2).max(50).regex(/^[A-Za-z0-9_-]+$/),name,calculationMethod:z.enum(["PER_QUANTITY","PER_1000","PER_HOUR","PER_DAY","PERCENTAGE"]).default("PER_QUANTITY")}).safeParse(req.body);if(!p.success)throw new AppError("VALIDATION_ERROR","بيانات نوع الإنتاج غير صحيحة",422);const r=await pool.query("INSERT INTO production_types(code,name,calculation_method) VALUES($1,$2,$3) RETURNING id,code,name,calculation_method,is_active",[p.data.code,p.data.name,p.data.calculationMethod]);return reply.code(201).send({data:r.rows[0]});});
 
- app.get("/api/products",{preHandler:[authenticateRequest,requirePermission("products.view")]},async()=>{const r=await pool.query("SELECT p.id,p.code,p.name,p.product_type,p.category_id,c.code AS category_code,c.name AS category_name,p.unit_id,u.code AS unit_code,u.name AS unit_name,p.sku,p.barcode,p.minimum_stock,p.track_inventory,p.is_active FROM products p LEFT JOIN product_categories c ON c.id=p.category_id JOIN units u ON u.id=p.unit_id ORDER BY p.code");return {data:r.rows};});
+ app.get("/api/products",{preHandler:[authenticateRequest,requireAnyPermission(["products.view","all"],["warehouse.receipt.create","all"],["deliveries.create","all"],["production.create","all"],["production.view","all"])]},async()=>{const r=await pool.query("SELECT p.id,p.code,p.name,p.product_type,p.category_id,c.code AS category_code,c.name AS category_name,p.unit_id,u.code AS unit_code,u.name AS unit_name,p.sku,p.barcode,p.minimum_stock,p.track_inventory,p.is_active FROM products p LEFT JOIN product_categories c ON c.id=p.category_id JOIN units u ON u.id=p.unit_id ORDER BY p.code");return {data:r.rows};});
  app.post("/api/products",{preHandler:[authenticateRequest,requirePermission("products.create")]},async(req,reply)=>{const p=z.object({name,description:z.string().max(1000).optional(),categoryId:z.string().uuid().nullable().optional(),productType:z.enum(["RAW_MATERIAL","COMPONENT","FINISHED_GOOD","SERVICE","CONSUMABLE"]),unitId:z.string().uuid(),sku:z.string().trim().max(100).nullable().optional(),barcode:z.string().trim().max(100).nullable().optional(),color:z.string().trim().max(80).nullable().optional(),thickness:z.number().nonnegative().nullable().optional(),size:z.string().trim().max(80).nullable().optional(),minimumStock:z.number().nonnegative().default(0),trackInventory:z.boolean().default(true)}).safeParse(req.body);if(!p.success)throw new AppError("VALIDATION_ERROR","بيانات المنتج غير صحيحة",422);const r=await withTransaction(async c=>{const u=await c.query("SELECT 1 FROM units WHERE id=$1 AND is_active=TRUE",[p.data.unitId]);if(!u.rowCount)throw new AppError("UNIT_NOT_FOUND","وحدة القياس غير موجودة",422);const x=await c.query("INSERT INTO products(name,description,category_id,product_type,unit_id,sku,barcode,color,thickness,size,minimum_stock,track_inventory) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) RETURNING id,code,name,product_type,unit_id,sku,barcode,minimum_stock,track_inventory,is_active",[p.data.name,p.data.description??null,p.data.categoryId??null,p.data.productType,p.data.unitId,p.data.sku??null,p.data.barcode??null,p.data.color??null,p.data.thickness??null,p.data.size??null,p.data.minimumStock,p.data.trackInventory]);await audit(c,req,"create","product",x.rows[0].id,x.rows[0]);return x.rows[0];});return reply.code(201).send({data:r});});
  app.patch("/api/products/:id/minimum-stock",{preHandler:[authenticateRequest,requirePermission("warehouse.manage")]},async(req)=>{
   const id=(req.params as {id:string}).id;
@@ -214,7 +214,7 @@ await audit(c,req,"assign_leader","shift_leader",x.rows[0].id,x.rows[0]);return 
   return {data:r.rows};
  });
 
- app.get("/api/rates/resolve",{preHandler:[authenticateRequest,requirePermission("rates.view")]},async(req)=>{
+ app.get("/api/rates/resolve",{preHandler:[authenticateRequest,requireAnyPermission(["rates.view","all"],["production.create","all"])]},async(req)=>{
   const p=z.object({productId:z.string().uuid(),stageId:z.string().uuid(),shiftId:z.string().uuid(),productionTypeId:z.string().uuid().optional(),workDate:z.string().date()}).safeParse(req.query);
   if(!p.success)throw new AppError("VALIDATION_ERROR","بيانات تحديد السعر غير صحيحة",422);
   const shift=await pool.query("SELECT rate_group_id FROM shifts WHERE id=$1 AND is_active=TRUE",[p.data.shiftId]);
@@ -225,7 +225,14 @@ await audit(c,req,"assign_leader","shift_leader",x.rows[0].id,x.rows[0]);return 
    [p.data.productId,p.data.stageId,groupId,p.data.workDate,p.data.productionTypeId ?? null]
   );
   if(!r.rowCount)throw new AppError("RATE_NOT_FOUND","لا يوجد سعر مُعد لهذا المنتج والمرحلة والوردية في هذا التاريخ",422);
-  return {data:r.rows[0]};
+  const row=r.rows[0];
+  const client=await pool.connect();
+  let canViewFinancials=false;
+  try{
+    canViewFinancials=(await hasPermission(client,req.user!.userId,"finance.profitability.view"))||(await hasPermission(client,req.user!.userId,"worker_payments.pay"));
+  }finally{client.release();}
+  if(!canViewFinancials)return {data:{...row,rate:null,rate_hidden:true}};
+  return {data:row};
  });
  app.post("/api/rates",{preHandler:[authenticateRequest,requirePermission("rates.create")]},async(req,reply)=>{const p=createRate.safeParse(req.body);if(!p.success)throw new AppError("VALIDATION_ERROR","بيانات السعر غير صحيحة",422);if(p.data.effectiveTo&&p.data.effectiveTo<=p.data.effectiveFrom)throw new AppError("DATE_RANGE_INVALID","نطاق تاريخ السعر غير صحيح",422);const r=await withTransaction(async c=>{const range=`[${p.data.effectiveFrom},${p.data.effectiveTo??""})`;const conflict=await c.query("SELECT id FROM rates WHERE is_active=TRUE AND stage_id=$1 AND rate_group_id IS NOT DISTINCT FROM $2 AND product_id IS NOT DISTINCT FROM $3 AND production_type_id IS NOT DISTINCT FROM $4 AND effective_range && $5::daterange LIMIT 1",[p.data.stageId,p.data.rateGroupId,p.data.productId??null,p.data.productionTypeId??null,range]);if(conflict.rowCount)throw new AppError("RATE_OVERLAP","يوجد سعر آخر متداخل لنفس المنتج والمرحلة ومجموعة الأجر",409);const x=await c.query("INSERT INTO rates(product_id,stage_id,production_type_id,rate_group_id,wage_type_id,unit_id,rate,effective_range,created_by) VALUES($1,$2,$3,$4,$5,$6,$7,$8::daterange,$9) RETURNING id,code,product_id,stage_id,rate_group_id,wage_type_id,unit_id,rate,effective_range,is_active",[p.data.productId??null,p.data.stageId,p.data.productionTypeId??null,p.data.rateGroupId,p.data.wageTypeId,p.data.unitId,p.data.rate,range,req.user!.userId]);await audit(c,req,"create","rate",x.rows[0].id,x.rows[0]);return x.rows[0];});return reply.code(201).send({data:r});});
 }
