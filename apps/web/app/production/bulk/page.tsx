@@ -6,7 +6,7 @@ import {Sidebar} from "../../../components/sidebar";
 import {SearchableSelect} from "../../../components/searchable-select";
 
 type Parsed={workDate:string|null;supervisorText:string|null;shiftId:string|null;shiftName:string|null;shiftLeaderEmployeeId:string|null;shiftLeaderName:string|null;rows:{line:number;raw:string;quantity:number|null;bonusAmount:number|null;bonusReason:string|null;deductionAmount:number|null;deductionReason:string|null;employeeId:string|null;orderId:string|null;orderStageId:string|null;stageId:string|null;outputProductId:string|null;problems:string[];workerText:string;stageText:string;orderText:string}[];problems:string[]};
-type Stage={id:string;order_id:string;stage_id:string;stage_name:string;output_product_id?:string|null;production_type_id?:string|null};
+type Stage={id:string;order_id:string;stage_id:string;stage_name:string;output_product_id?:string|null;production_type_id?:string|null;stage_rate_method?:string|null};
 type Lookup={employees:{id:string;full_name:string;code?:string}[];orders:{id:string;order_name:string;code?:string}[];shifts:{id:string;name:string}[];shiftLeaders:{shift_id:string;employee_id:string;employee_name:string}[];orderStages:Stage[]};
 type RowStatus="draft"|"saving"|"done"|"failed";
 type Row={key:number;line:number;employeeId:string;orderId:string;orderStageId:string;quantity:string;bonusAmount:string;bonusReason:string;deductionAmount:string;deductionReason:string;problems:string[];status:RowStatus;error:string};
@@ -51,6 +51,8 @@ export default function BulkProductionPage(){
  const shiftOptions=useMemo(()=>(lookup?.shifts??[]).map(x=>({value:x.id,label:x.name})),[lookup]);
  function stageOptionsFor(orderId:string){return (lookup?.orderStages??[]).filter(s=>s.order_id===orderId).map(s=>({value:s.id,label:s.stage_name}))}
  function stageOf(orderStageId:string){return lookup?.orderStages.find(s=>s.id===orderStageId)}
+ // Stages priced by the shift (باليومية) are recorded as one shift: no quantity to type.
+ function isShiftWageRow(r:Row){return stageOf(r.orderStageId)?.stage_rate_method==="PER_DAY"}
  function employeeName(id:string){return lookup?.employees.find(e=>e.id===id)?.full_name??""}
  function orderName(id:string){return lookup?.orders.find(o=>o.id===id)?.order_name??""}
 
@@ -67,7 +69,8 @@ export default function BulkProductionPage(){
   const t=setTimeout(()=>{
    for(const r of rows){
     const os=stageOf(r.orderStageId);
-    const qty=Number(r.quantity);
+    const shiftWage=os?.stage_rate_method==="PER_DAY";
+    const qty=shiftWage?1:Number(r.quantity);
     const sig=os&&os.output_product_id&&qty>0?`${r.orderStageId}|${os.stage_id}|${os.output_product_id}|${qty}`:"";
     if(bonusSig.current[r.key]===sig)continue;
     bonusSig.current[r.key]=sig;
@@ -83,7 +86,7 @@ export default function BulkProductionPage(){
 
  function patch(key:number,p:Partial<Row>){setRows(rs=>rs.map(r=>r.key===key?{...r,...p}:r))}
  const money=(v:string)=>{const n=Number(v);return Number.isFinite(n)&&n>0?n:0};
- const invalid=(r:Row)=>!r.employeeId||!r.orderStageId||!(Number(r.quantity)>0);
+ const invalid=(r:Row)=>!r.employeeId||!r.orderStageId||(!isShiftWageRow(r)&&!(Number(r.quantity)>0));
  const readyRows=rows.filter(r=>r.status!=="done");
  const hasInvalid=readyRows.some(invalid);
  const canReview=!!workDate&&!!shiftId&&readyRows.length>0&&!hasInvalid&&!busy;
@@ -121,7 +124,7 @@ export default function BulkProductionPage(){
      productionTypeId:os.production_type_id||types[0]?.id||undefined,
      productId:os.output_product_id||undefined,
      stageId:os.stage_id,
-     shiftId,workDate,quantity:Number(r.quantity),
+     shiftId,workDate,quantity:isShiftWageRow(r)?1:Number(r.quantity),
      bonusAmount:money(r.bonusAmount),bonusReason:r.bonusReason||null,
      deductionAmount:money(r.deductionAmount),deductionReason:r.deductionReason||null
     })});
@@ -183,7 +186,7 @@ export default function BulkProductionPage(){
       <div><SearchableSelect value={r.employeeId} onChange={v=>patch(r.key,{employeeId:v})} options={employeeOptions} placeholder={"العامل "+(idx+1)}/></div>
       <div><SearchableSelect value={r.orderId} onChange={v=>patch(r.key,{orderId:v,orderStageId:""})} options={orderOptions} placeholder="الطلبية"/></div>
       <div><SearchableSelect value={r.orderStageId} onChange={v=>patch(r.key,{orderStageId:v})} options={stageOptionsFor(r.orderId)} placeholder="المرحلة"/></div>
-      <input inputMode="decimal" value={r.quantity} onChange={e=>patch(r.key,{quantity:e.target.value})} placeholder="العدد" aria-label="العدد"/>
+      {isShiftWageRow(r)?<div className="form-hint" style={{display:"flex",alignItems:"center",justifyContent:"center",minHeight:42,border:"1px dashed var(--border,#d7dee8)",borderRadius:10,fontSize:11.5,lineHeight:1.4,textAlign:"center"}}>وردية<br/>بدون عدد</div>:<input inputMode="decimal" value={r.quantity} onChange={e=>patch(r.key,{quantity:e.target.value})} placeholder="العدد" aria-label="العدد"/>}
       <input inputMode="decimal" value={r.bonusAmount} onChange={e=>patch(r.key,{bonusAmount:e.target.value})} placeholder="بونص" aria-label="البونص"/>
       <input inputMode="decimal" value={r.deductionAmount} onChange={e=>patch(r.key,{deductionAmount:e.target.value})} placeholder="خصم" aria-label="الخصم"/>
       <div style={{display:"flex",gap:6,alignItems:"center"}}>

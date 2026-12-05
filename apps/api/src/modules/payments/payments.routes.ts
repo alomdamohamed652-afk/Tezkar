@@ -11,6 +11,7 @@ import { assertAccountingPeriodOpen } from "../accounting/period-lock.service.js
 import { hasPermission } from "../rbac/rbac.service.js";
 
 import { orderAccountSql, projectionAdjustmentBridgeSql, getSettlementReconciliation } from "./settlement-calculation.js";
+import { distributeProportionally } from "./overpayment-distribution.js";
 
 const requestSchema = z.object({
   amount: z.number().positive(),
@@ -2018,7 +2019,8 @@ export async function paymentsRoutes(app:FastifyInstance){
       transferReference: z.string().trim().max(120).nullable().optional(),
       advanceRepaymentAmount: z.number().nonnegative().default(0),
       notes: z.string().trim().max(500).nullable().optional(),
-      allowOverpayment: z.boolean().default(false)
+      allowOverpayment: z.boolean().default(false),
+      overpaymentMode: z.enum(["WITHIN", "CARRY_NEGATIVE", "ORDER_BORNE"]).default("WITHIN")
     }).superRefine((value, ctx) => {
       if (value.settlementSource === "CURRENT_CUSTODY" && !value.cashCustodyEmployeeId) {
         ctx.addIssue({ code: "custom", path: ["cashCustodyEmployeeId"], message: "اختار العهدة الحالية التي سيتم الخصم منها" });
@@ -2032,11 +2034,15 @@ export async function paymentsRoutes(app:FastifyInstance){
       if (value.productionEntryIds && new Set(value.productionEntryIds).size !== value.productionEntryIds.length) {
         ctx.addIssue({ code: "custom", path: ["productionEntryIds"], message: "لا يمكن تكرار سجل الإنتاج في التسوية نفسها" });
       }
-      if (value.allowOverpayment && !(
+      const requestedMode = value.allowOverpayment && value.overpaymentMode === "WITHIN" ? "CARRY_NEGATIVE" : value.overpaymentMode;
+      if (requestedMode === "CARRY_NEGATIVE" && !(
         (value.settlementMode === "ALL_DUES" && !value.productionEntryIds?.length && !value.orderId)
         || (value.settlementSource === "PREVIOUS_CUSTODY" && Boolean(value.orderId))
       )) {
-        ctx.addIssue({ code: "custom", path: ["allowOverpayment"], message: "ترحيل زيادة التسوية متاح مع التصفية الإجمالية للعامل، أو مع تسوية العهدة السابقة المرتبطة بطلبية" });
+        ctx.addIssue({ code: "custom", path: ["overpaymentMode"], message: "ترحيل زيادة التسوية على حساب العامل متاح مع التصفية الإجمالية للعامل، أو مع تسوية العهدة السابقة المرتبطة بطلبية" });
+      }
+      if (requestedMode === "ORDER_BORNE" && (value.settlementMode !== "ALL_DUES" || value.productionEntryIds?.length)) {
+        ctx.addIssue({ code: "custom", path: ["overpaymentMode"], message: "تحميل فرق التسوية على الطلبيات متاح مع التصفية الإجمالية للعامل فقط" });
       }
       if (["VODAFONE_CASH", "INSTAPAY", "BANK"].includes(value.method) && !value.transferReference?.trim()) {
         ctx.addIssue({ code: "custom", path: ["transferReference"], message: "رقم التحويل مطلوب لطريقة الدفع المختارة" });
@@ -2061,7 +2067,8 @@ export async function paymentsRoutes(app:FastifyInstance){
         transferReference: parsed.data.transferReference ?? null,
         advanceRepaymentAmount: parsed.data.advanceRepaymentAmount,
         notes: parsed.data.notes ?? null,
-        allowOverpayment: parsed.data.allowOverpayment
+        allowOverpayment: parsed.data.allowOverpayment,
+        overpaymentMode: parsed.data.overpaymentMode
       });
       const prior = await client.query(
         `SELECT wp.*,
@@ -2156,6 +2163,9 @@ export async function paymentsRoutes(app:FastifyInstance){
         if(unresolvedHistory.rowCount)throw new AppError("HISTORICAL_PAYMENTS_NEED_ALLOCATION","لدى العامل دفعة تاريخية تحتاج توزيعًا. وزّع الدفعة من قسم «مراجعة وتوزيع الدفعات القديمة غير الموزعة» أولًا حتى لا يتم صرف سجل إنتاج سبق دفعه.",409);
       }
       const available = await getAvailableEarnings(client, parsed.data.employeeId);
+      const overpaymentMode = parsed.data.allowOverpayment && parsed.data.overpaymentMode === "WITHIN"
+        ? "CARRY_NEGATIVE"
+        : parsed.data.overpaymentMode;
       let orderAvailable: number | null = null;
       let orderProductionCount = 0;
       if(parsed.data.orderId){
@@ -2163,13 +2173,24 @@ export async function paymentsRoutes(app:FastifyInstance){
         orderProductionCount=Number(orderDue.rows[0]?.production_count??0);
         orderAvailable=Number(orderDue.rows[0]?.remaining??0);
         if(orderProductionCount===0)throw new AppError("ORDER_HAS_NO_WORKER_PRODUCTION","لا يمكن تحميل تسوية العامل على طلبية أو مرحلة لا تحتوي سجلات إنتاج معتمدة تخص هذا العامل؛ نفّذ التسوية العامة بدلًا من ذلك.",409);
-        if(orderProductionCount>0){
-          if(!parsed.data.allowOverpayment&&parsed.data.amount>orderAvailable+0.009)throw new AppError("ORDER_BALANCE_EXCEEDED",`المتبقي على الطلبية المختارة ${orderAvailable.toFixed(2)} ج.م فقط؛ راجع حساب الطلبية قبل الصرف.`,409);
-        }else if(!parsed.data.allowOverpayment&&parsed.data.amount>available+0.009){
-          throw new AppError("INSUFFICIENT_BALANCE", `المستحقات المتاحة ${available.toFixed(2)} ج.م فقط`, 409);
-        }
-      } else if(!parsed.data.allowOverpayment && parsed.data.amount > available + 0.009) {
-        throw new AppError("INSUFFICIENT_BALANCE", `المستحقات المتاحة ${available.toFixed(2)} ج.م فقط`, 409);
+      }
+      // Amount the worker account actually covers; anything above it is either carried on the
+      // worker (CARRY_NEGATIVE) or charged to the orders that carry the settlement (ORDER_BORNE).
+      const coveredAmount = Math.round(Math.max(0, parsed.data.orderId ? (orderAvailable ?? 0) : available) * 100) / 100;
+      const orderBorneExcess = overpaymentMode === "ORDER_BORNE" && parsed.data.amount > coveredAmount + 0.009
+        ? Math.round((parsed.data.amount - coveredAmount) * 100) / 100
+        : 0;
+      if (overpaymentMode === "ORDER_BORNE" && orderBorneExcess > 0.009 && coveredAmount <= 0.009) {
+        throw new AppError("NO_AVAILABLE_BALANCE", "لا يوجد متاح للتسوية؛ سجّل التسوية في حدود المتاح أو راجع حساب العامل قبل تحميل فرق على الطلبيات.", 409);
+      }
+      if (overpaymentMode === "WITHIN" && parsed.data.amount > coveredAmount + 0.009) {
+        throw new AppError(
+          parsed.data.orderId ? "ORDER_BALANCE_EXCEEDED" : "INSUFFICIENT_BALANCE",
+          parsed.data.orderId
+            ? `المتبقي على الطلبية المختارة ${coveredAmount.toFixed(2)} ج.م فقط؛ راجع حساب الطلبية قبل الصرف.`
+            : `المستحقات المتاحة ${coveredAmount.toFixed(2)} ج.م فقط`,
+          409
+        );
       }
 
       if (parsed.data.orderId) {
@@ -2410,6 +2431,8 @@ export async function paymentsRoutes(app:FastifyInstance){
       }> = [];
       let generalExpenseAmount=0;
       let allocatedExpenseAmount=0;
+      const orderExpenseIds=new Map<string,{expenseId:string;amount:number}>();
+      const orderBorneParts:Array<{orderId:string;orderCode:string|null;orderName:string|null;amount:number}> = [];
       for(const row of expenseAllocations.rows){
         const amount=Math.round(Number(row.amount)*100)/100;
         if(amount<=0.009)continue;
@@ -2426,6 +2449,31 @@ export async function paymentsRoutes(app:FastifyInstance){
       }
       if(allocatedExpenseAmount>settlement.grossAmount+0.009){
         throw new AppError("WORKER_EXPENSE_ALLOCATION_EXCEEDED","توزيع تكلفة العامل تجاوز إجمالي التسوية؛ تم إلغاء العملية بالكامل.",409);
+      }
+      if(orderBorneExcess>0.009){
+        const orderWeights=new Map<string,{amount:number;code:string|null;name:string|null;bucketIndex:number}>();
+        expenseBuckets.forEach((bucket,index)=>{
+          if(!bucket.order_id)return;
+          const current=orderWeights.get(bucket.order_id);
+          if(current){
+            current.amount=Math.round((current.amount+bucket.amount)*100)/100;
+            if(bucket.amount>expenseBuckets[current.bucketIndex]!.amount)current.bucketIndex=index;
+          }else{
+            orderWeights.set(bucket.order_id,{amount:bucket.amount,code:bucket.order_code,name:bucket.order_name,bucketIndex:index});
+          }
+        });
+        if(!orderWeights.size){
+          throw new AppError("ORDER_BORNE_WITHOUT_ORDERS","التسوية مش مربوطة بأي طلبية، فمفيش جهة تتحمّل فرق الزيادة. اربط التسوية بطلبية أو راجع سجلات الإنتاج.",409);
+        }
+        const shares=distributeProportionally(orderBorneExcess,[...orderWeights.entries()].map(([orderId,info])=>({key:orderId,value:info.amount})));
+        for(const share of shares){
+          if(share.amount<=0.009)continue;
+          const info=orderWeights.get(share.key)!;
+          const bucket=expenseBuckets[info.bucketIndex]!;
+          bucket.amount=Math.round((bucket.amount+share.amount)*100)/100;
+          allocatedExpenseAmount=Math.round((allocatedExpenseAmount+share.amount)*100)/100;
+          orderBorneParts.push({orderId:share.key,orderCode:info.code,orderName:info.name,amount:share.amount});
+        }
       }
       generalExpenseAmount=Math.round((generalExpenseAmount+Math.max(0,settlement.grossAmount-allocatedExpenseAmount))*100)/100;
       if(generalExpenseAmount>0.009){
@@ -2483,6 +2531,11 @@ export async function paymentsRoutes(app:FastifyInstance){
             settlement.payment.id
           ]
         );
+        if(bucket.order_id){
+          const expenseId=String(insertedExpense.rows[0]?.id??"");
+          const previous=orderExpenseIds.get(bucket.order_id);
+          if(expenseId&&(!previous||bucket.amount>previous.amount))orderExpenseIds.set(bucket.order_id,{expenseId,amount:bucket.amount});
+        }
         if(bucket.scope==="GENERAL" && parsed.data.allowOverpayment && parsed.data.orderId && parsed.data.settlementSource==="PREVIOUS_CUSTODY"){
           if(settlementDifferenceExpenseId)throw new AppError("WORKER_PAYMENT_DIFFERENCE_EXPENSE_AMBIGUOUS","توجد أكثر من حركة مصروف عام لفرق التسوية؛ أوقفنا التسجيل للمراجعة.",409);
           settlementDifferenceExpenseId=insertedExpense.rows[0]?.id??null;
@@ -2507,6 +2560,27 @@ export async function paymentsRoutes(app:FastifyInstance){
         if(difference.rowCount!==1)throw new AppError("WORKER_PAYMENT_DIFFERENCE_ALREADY_EXISTS","يوجد فرق تسوية مسجل مسبقًا لهذه الدفعة؛ راجع سجل الفروق قبل المتابعة.",409);
         settlementDifferenceId=difference.rows[0].id;
       }
+      if(orderBorneParts.length&&orderBorneExcess>0.009){
+        const largest=[...orderExpenseIds.entries()].sort((left,right)=>right[1].amount-left[1].amount)[0];
+        if(!largest)throw new AppError("ORDER_BORNE_EXPENSE_MISSING","تعذر ربط فرق التسوية بمصروف الطلبية؛ تم إلغاء العملية بالكامل.",409);
+        const [sourceOrderId,sourceExpense]=largest;
+        const orderBorneDifference=await client.query(
+          `INSERT INTO worker_payment_settlement_differences(
+             worker_payment_id,employee_id,source_order_id,source_order_stage_id,source_expense_id,
+             original_amount,payment_date,eligible_at,created_by,status
+           ) VALUES($1,$2,$3,NULL,$4,$5,$6::date,$6::date+30,$7,'ALLOCATED')
+           ON CONFLICT(worker_payment_id) DO NOTHING
+           RETURNING id`,
+          [settlement.payment.id,parsed.data.employeeId,sourceOrderId,sourceExpense.expenseId,
+           orderBorneExcess,new Date(settlement.payment.created_at).toISOString().slice(0,10),request.user!.userId]
+        );
+        if(orderBorneDifference.rowCount!==1)throw new AppError("WORKER_PAYMENT_DIFFERENCE_ALREADY_EXISTS","يوجد فرق تسوية مسجل مسبقًا لهذه الدفعة؛ راجع سجل الفروق قبل المتابعة.",409);
+        settlementDifferenceId=orderBorneDifference.rows[0].id;
+        settlementDifferenceAmount=orderBorneExcess;
+        const borneNote=`فرق زيادة التسوية ${orderBorneExcess.toFixed(2)} ج.م محمّل على الطلبيات: ${orderBorneParts.map(part=>`${part.orderCode??part.orderId} ${part.amount.toFixed(2)}`).join("، ")}`;
+        await client.query("UPDATE worker_payments SET notes=concat_ws(' | ',notes,$1::text) WHERE id=$2",[borneNote,settlement.payment.id]);
+        await client.query("UPDATE employee_earnings_settlements SET notes=concat_ws(' | ',notes,$1::text) WHERE worker_payment_id=$2",[borneNote,settlement.payment.id]);
+      }
       if (parsed.data.notes?.trim()) {
         await client.query("UPDATE worker_payments SET notes=concat_ws(' | ',notes,$1::text) WHERE id=$2", [parsed.data.notes.trim(), settlement.payment.id]);
       }
@@ -2527,12 +2601,15 @@ export async function paymentsRoutes(app:FastifyInstance){
           cashPaid: settlement.cashPaid,
           advanceRepaymentAmount: settlement.advanceRepaymentAmount,
           settlementDifferenceId,
-          settlementDifferenceAmount
+          settlementDifferenceAmount,
+          overpaymentMode,
+          orderBorneParts
         },
         ipAddress: request.ip,
         userAgent: request.headers["user-agent"] ?? null
       });
-      return { ...settlement, replayed: false, settlementSource: parsed.data.settlementSource };
+      return { ...settlement, replayed: false, settlementSource: parsed.data.settlementSource,
+        overpayment:{mode:overpaymentMode,requestedAmount:parsed.data.amount,coveredAmount,excess:orderBorneExcess,parts:orderBorneParts} };
     });
     const { replayed, ...responseData } = result;
     return reply.code(replayed ? 200 : 201).send({ data: responseData });
