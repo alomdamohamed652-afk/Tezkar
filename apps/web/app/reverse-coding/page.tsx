@@ -2,14 +2,16 @@
 import { useEffect,useMemo,useRef,useState,type CSSProperties,type FormEvent } from "react";
 import { api } from "../../lib/api";
 import { Sidebar,usePermissions } from "../../components/sidebar";
-import { Code128Barcode } from "../../components/code128-barcode";
+import { Code128Barcode, code128ModuleMm } from "../../components/code128-barcode";
 import { SearchableSelect } from "../../components/searchable-select";
 
 type Item={id:string;code:string;name:string};
 type Group={id:string;name:string;packaging_type:string;total_quantity:number;pieces_per_code:number;code_count:number;generated_codes:number;printed_codes:number;product_name?:string|null;order_code?:string|null;created_at:string;notes?:string|null;codes?:Code[]};
 type Code={id:string;code:string;quantity:number;weight_grams:string|number|null;status:string;first_printed_at:string|null;notes?:string|null;employees?:{id:string;name:string;code:string}[];print_snapshot?:any};
 type Account={id:string;username:string;name:string};
-type Company={companyName?:string;address?:string|null;phone?:string|null;logoUrl?:string|null};
+type Source={id:string;code:string;name:string|null;type?:string;productIds:string[]};
+const WAREHOUSE_TYPE_LABELS:Record<string,string>={RAW_MATERIAL:"مواد خام",WIP:"تحت التشغيل",FINISHED_GOODS:"منتجات جاهزة"};
+type Company={companyName?:string;address?:string|null;phone?:string|null;logoUrl?:string|null;complaintsPhone?:string|null};
 type LabelLayout={width:number;height:number;margin:number};
 type ScanResult={value:string;result:string;code:(Code&{id:string;product_id?:string;name?:string;packaging_type?:string;product_name?:string;display_product_name?:string|null;order_code?:string;weight_min_kg?:string|null;weight_max_kg?:string|null})|null;carton?:any};
 type ScanLog={id:string;scanned_value:string;result:string;scanned_at:string;code?:string|null;group_name?:string|null;username?:string|null};
@@ -32,28 +34,33 @@ function SearchableEmployeeSelect({employees,value,onChange,placeholder,disabled
 export default function ReverseCodingPage(){
  const {has}=usePermissions();
  const [groups,setGroups]=useState<Group[]>([]),[products,setProducts]=useState<Item[]>([]),[employees,setEmployees]=useState<Item[]>([]),[accounts,setAccounts]=useState<Account[]>([]),[currentUserId,setCurrentUserId]=useState("");
- const [_company,setCompany]=useState<Company>({}),[search,setSearch]=useState(""),[selected,setSelected]=useState<Group|null>(null);
+ const [sourceKind,setSourceKind]=useState<"warehouse"|"order">("warehouse"),[sourceId,setSourceId]=useState(""),[warehouseSources,setWarehouseSources]=useState<Source[]>([]),[orderSources,setOrderSources]=useState<Source[]>([]);
+ const [company,setCompany]=useState<Company>({}),[search,setSearch]=useState(""),[selected,setSelected]=useState<Group|null>(null);
  const [packaging,setPackaging]=useState("كرتونة"),[productId,setProductId]=useState(""),[perCode,setPerCode]=useState("600"),[codeCount,setCodeCount]=useState("1"),[weightMinKg,setWeightMinKg]=useState(""),[weightMaxKg,setWeightMaxKg]=useState(""),[displayProductName,setDisplayProductName]=useState("");
  const [busy,setBusy]=useState(false),[error,setError]=useState(""),[selectedCodes,setSelectedCodes]=useState<string[]>([]);
  const [editingCode,setEditingCode]=useState<Code|null>(null),[editNotes,setEditNotes]=useState(""),[editWeight,setEditWeight]=useState(""),[editEmployees,setEditEmployees]=useState<string[]>([]);
  const [scanValue,setScanValue]=useState(""),[scanResults,setScanResults]=useState<ScanResult[]>([]),[scanning,setScanning]=useState(false),[cameraError,setCameraError]=useState(""),[scannedCode,setScannedCode]=useState<ScanResult|null>(null),[cartonProductId,setCartonProductId]=useState(""),[cartonDisplayProductName,setCartonDisplayProductName]=useState(""),[productionOwnerId,setProductionOwnerId]=useState(""),[productionPartnerId,setProductionPartnerId]=useState(""),[packerId,setPackerId]=useState(""),[packerPartnerId,setPackerPartnerId]=useState(""),[codedById,setCodedById]=useState(""),[receivedById,setReceivedById]=useState(""),[actualWeightKg,setActualWeightKg]=useState(""),[cartonNotes,setCartonNotes]=useState("");
  const [scanSession,setScanSession]=useState(createScanSession),[recentScans,setRecentScans]=useState<ScanLog[]>([]);
  const [cartonSearch,setCartonSearch]=useState(""),[cartonLookupResults,setCartonLookupResults]=useState<any[]>([]),[cartonLookupBusy,setCartonLookupBusy]=useState(false);
- const [companyName,setCompanyName]=useState(""),[address,setAddress]=useState(""),[phone,setPhone]=useState(""),[logoUrl,setLogoUrl]=useState("");
+ const [companyName,setCompanyName]=useState(""),[address,setAddress]=useState(""),[phone,setPhone]=useState(""),[logoUrl,setLogoUrl]=useState(""),[complaintsPhone,setComplaintsPhone]=useState("");
  const [printRows,setPrintRows]=useState<any[]>([]);
  const [labelSize,setLabelSize]=useState({width:80,height:50,margin:2});
  const [labelPreset,setLabelPreset]=useState("80x50");
  const [labelSaved,setLabelSaved]=useState(false);
  const videoRef=useRef<HTMLVideoElement|null>(null),streamRef=useRef<MediaStream|null>(null),frameRef=useRef<number>(0),detectorRef=useRef<any>(null),scanBusyRef=useRef(false),lastDetectedRef=useRef("");
  async function load(){
-  try{const [g,b,logs]=await Promise.all([api<{data:Group[]}>("/api/reverse-coding/groups"),api<{data:{products:Item[];employees:Item[];users:Account[];currentUserId:string;company:Company;labelSettings:LabelLayout}}>("/api/reverse-coding/bootstrap"),api<{data:ScanLog[]}>("/api/reverse-coding/scans")]);
-   setGroups(g.data);setRecentScans(logs.data);setProducts(b.data.products);setEmployees(b.data.employees);setAccounts(b.data.users??[]);setCurrentUserId(b.data.currentUserId);setCodedById(b.data.currentUserId);setReceivedById(b.data.currentUserId);setCompany(b.data.company??{});
-   setCompanyName(b.data.company?.companyName??"");setAddress(b.data.company?.address??"");setPhone(b.data.company?.phone??"");setLogoUrl(b.data.company?.logoUrl??"");
+  try{const [g,b,logs]=await Promise.all([api<{data:Group[]}>("/api/reverse-coding/groups"),api<{data:{products:Item[];sources?:{warehouses:Source[];orders:Source[]};employees:Item[];users:Account[];currentUserId:string;company:Company;labelSettings:LabelLayout}}>("/api/reverse-coding/bootstrap"),api<{data:ScanLog[]}>("/api/reverse-coding/scans")]);
+   setGroups(g.data);setRecentScans(logs.data);setProducts(b.data.products);setWarehouseSources(b.data.sources?.warehouses??[]);setOrderSources(b.data.sources?.orders??[]);setEmployees(b.data.employees);setAccounts(b.data.users??[]);setCurrentUserId(b.data.currentUserId);setCodedById(b.data.currentUserId);setReceivedById(b.data.currentUserId);setCompany(b.data.company??{});
+   setCompanyName(b.data.company?.companyName??"");setAddress(b.data.company?.address??"");setPhone(b.data.company?.phone??"");setLogoUrl(b.data.company?.logoUrl??"");setComplaintsPhone(b.data.company?.complaintsPhone??"");
    const layout=b.data.labelSettings??{width:80,height:50,margin:2};setLabelSize(layout);setLabelPreset(["80x50","100x150","100x100","60x40","50x30","40x30"].includes(`${layout.width}x${layout.height}`)?`${layout.width}x${layout.height}`:"custom");
   }catch(e){setError(e instanceof Error?e.message:"تعذر تحميل نظام التكويد العكسي");}
  }
  useEffect(()=>{if(has("reverse_coding.view"))void load();},[has]);
  const filtered=useMemo(()=>groups.filter(g=>(g.name+" "+g.packaging_type+" "+(g.order_code??"")).toLowerCase().includes(search.toLowerCase())),[groups,search]);
+ const sourceList=sourceKind==="warehouse"?warehouseSources:orderSources;
+ const sourceOptions=useMemo(()=>sourceList.map(x=>({value:x.id,label:x.name||x.code,meta:sourceKind==="warehouse"?(WAREHOUSE_TYPE_LABELS[x.type??""]??x.code):x.code})),[sourceList,sourceKind]);
+ const productOptions=useMemo(()=>{const ids=new Set(sourceList.find(x=>x.id===sourceId)?.productIds??[]);return products.filter(x=>ids.has(x.id)).map(x=>({value:x.id,label:x.name,meta:x.code}));},[sourceList,sourceId,products]);
+ function changeSourceKind(kind:"warehouse"|"order"){setSourceKind(kind);setSourceId("");setProductId("");setDisplayProductName("");}
  async function createGroup(e:FormEvent){
   e.preventDefault();setBusy(true);setError("");
   try{const r=await api<{data:Group}>("/api/reverse-coding/groups",{method:"POST",body:JSON.stringify({packagingType:packaging,productId,displayProductName:displayProductName.trim()||null,codeCount:Number(codeCount),piecesPerCode:Number(perCode),weightMinKg:weightMinKg===""?null:Number(weightMinKg),weightMaxKg:weightMaxKg===""?null:Number(weightMaxKg)})});
@@ -72,7 +79,7 @@ export default function ReverseCodingPage(){
   if(!editingCode)return;setBusy(true);try{await api("/api/reverse-coding/codes/"+editingCode.id+"/metadata",{method:"PATCH",body:JSON.stringify({notes:editNotes||null,...(!editingCode.first_printed_at?{weightGrams:editWeight===""?null:Number(editWeight)}:{}),employeeIds:editEmployees})});if(selected)await openGroup(selected);setEditingCode(null);}catch(e){setError(e instanceof Error?e.message:"تعذر حفظ بيانات الكود");}finally{setBusy(false);}
  }
  async function saveCompany(){
-  setBusy(true);try{const r=await api<{data:Company}>("/api/reverse-coding/company-settings",{method:"PUT",body:JSON.stringify({companyName,address:address||null,phone:phone||null,logoUrl:logoUrl||null})});setCompany(r.data);setError("");}
+  setBusy(true);try{const r=await api<{data:Company}>("/api/reverse-coding/company-settings",{method:"PUT",body:JSON.stringify({companyName,address:address||null,phone:phone||null,logoUrl:logoUrl||null,complaintsPhone:complaintsPhone||null})});setCompany(r.data);setError("");}
   catch(e){setError(e instanceof Error?e.message:"تعذر حفظ بيانات الشركة");}finally{setBusy(false);}
  }
  async function saveLabelLayout(){
@@ -124,32 +131,37 @@ export default function ReverseCodingPage(){
   <header className="topbar"><div><h1 className="page-title">نظام التكويد العكسي</h1><p className="page-subtitle">إنشاء مجموعات أكواد مستقلة، وطباعة الملصقات، ومسح الأكواد وتتبعها.</p></div></header>
   <section className="content">
    {error&&<div role="alert" style={{...panel,color:"#b91c1c",borderColor:"#fecaca"}}>{error}</div>}
-   <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(145px,1fr))",gap:12,marginBottom:16}}>
+   <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(145px,230px))",gap:12,marginBottom:16}}>
     {[["عدد الأكواد المجهزة",groups.reduce((s,g)=>s+Number(g.generated_codes??g.code_count),0)],["أكواد مطبوعة",groups.reduce((s,g)=>s+Number(g.printed_codes??0),0)]].map(([label,value])=><div key={String(label)} style={{...panel,margin:0}}><div style={{fontSize:12,color:"var(--muted,#64748b)"}}>{label}</div><div style={{fontSize:26,fontWeight:850,marginTop:7}}>{number(Number(value))}</div></div>)}
    </div>
    {has("reverse_coding.manage")&&<form onSubmit={createGroup} style={panel}>
     <h2 style={{fontSize:20,fontWeight:900,margin:"0 0 14px"}}>تجهيز أكواد الكراتين</h2>
-    <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(210px,1fr))",gap:14}}>
+    <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(min(100%,300px),1fr))",gap:"16px 20px",maxWidth:960}}>
+     <div style={{...field,gridColumn:"1/-1"}}>مصدر المنتج
+      <div role="group" aria-label="مصدر المنتج" style={{display:"inline-flex",gap:6}}>{(["warehouse","order"] as const).map(k=><button key={k} type="button" aria-pressed={sourceKind===k} onClick={()=>changeSourceKind(k)} style={{border:"1px solid var(--border,#d1d5db)",borderRadius:9,padding:"8px 18px",fontWeight:750,cursor:"pointer",background:sourceKind===k?"#1d4ed8":"transparent",color:sourceKind===k?"#fff":"inherit"}}>{k==="warehouse"?"من مخزن":"من طلبية"}</button>)}</div>
+     </div>
+     <label style={field}>{sourceKind==="warehouse"?"المخزن":"الطلبية"}<SearchableSelect value={sourceId} onChange={v=>{setSourceId(v);setProductId("");setDisplayProductName("");}} options={sourceOptions} placeholder={sourceKind==="warehouse"?"اختر المخزن":"اختر الطلبية"} searchPlaceholder={sourceKind==="warehouse"?"ابحث باسم المخزن":"ابحث بكود الطلبية أو اسمها"}/></label>
+     <label style={field}>المنتج الرئيسي<SearchableSelect value={productId} onChange={v=>{setProductId(v);setDisplayProductName("");}} options={productOptions} disabled={!sourceId} placeholder={!sourceId?(sourceKind==="warehouse"?"اختر المخزن أولًا":"اختر الطلبية أولًا"):productOptions.length?"اختر المنتج":"لا توجد أصناف هنا"} searchPlaceholder="ابحث باسم المنتج أو كوده"/>{sourceId&&!productOptions.length&&<span className="form-hint">لا توجد أصناف في {sourceKind==="warehouse"?"هذا المخزن":"هذه الطلبية"}.</span>}</label>
      <label style={field}>نوع العبوة<input style={input} value={packaging} onChange={e=>setPackaging(e.target.value)} required/></label>
-     <label style={field}>المنتج الرئيسي<select style={input} value={productId} onChange={e=>{setProductId(e.target.value);setDisplayProductName("");}} required><option value="">اختر المنتج</option>{products.map(x=><option key={x.id} value={x.id}>{x.code} — {x.name}</option>)}</select></label>
-     <label style={field}>اسم المنتج الظاهر على الملصق<input style={input} value={displayProductName} onChange={e=>setDisplayProductName(e.target.value)} placeholder={products.find(x=>x.id===productId)?.name??"يظهر الاسم الأصلي تلقائيًا"} disabled={!has("reverse_coding.rename_product_label")}/><span style={{fontSize:11,color:"var(--muted,#64748b)"}}>تغيير الاسم لا يغيّر المنتج الرئيسي المرتبط.</span></label>
      <label style={field}>عدد الأكواد المطلوب تجهيزها<input style={input} type="number" min="1" max="5000" value={codeCount} onChange={e=>setCodeCount(e.target.value)} required/></label>
      <label style={field}>عدد القطع في كل كود<input style={input} type="number" min="1" value={perCode} onChange={e=>setPerCode(e.target.value)} required/></label>
-     <label style={field}>أقل وزن بالكيلو<input style={input} type="number" min="0" step="0.001" value={weightMinKg} onChange={e=>setWeightMinKg(e.target.value)} placeholder="اختياري"/></label>
-     <label style={field}>أعلى وزن بالكيلو<input style={input} type="number" min="0" step="0.001" value={weightMaxKg} onChange={e=>setWeightMaxKg(e.target.value)} placeholder="اختياري"/></label>
+     <label style={{...field,gridColumn:"1/-1"}}>اسم المنتج الظاهر على الملصق<input style={input} value={displayProductName} onChange={e=>setDisplayProductName(e.target.value)} placeholder={products.find(x=>x.id===productId)?.name??"يظهر الاسم الأصلي تلقائيًا"} disabled={!has("reverse_coding.rename_product_label")}/><span style={{fontSize:11,color:"var(--muted,#64748b)"}}>تغيير الاسم لا يغيّر المنتج الرئيسي المرتبط.</span></label>
+     <label style={field}>أقل وزن بالكيلو (اختياري)<input style={input} type="number" min="0" step="0.001" value={weightMinKg} onChange={e=>setWeightMinKg(e.target.value)} placeholder="مثال: 12.5"/></label>
+     <label style={field}>أعلى وزن بالكيلو (اختياري)<input style={input} type="number" min="0" step="0.001" value={weightMaxKg} onChange={e=>setWeightMaxKg(e.target.value)} placeholder="مثال: 13"/></label>
     </div>
-    <div style={{display:"flex",justifyContent:"flex-end",marginTop:14}}><button style={btn} disabled={busy||!productId||Number(codeCount)<1||Number(perCode)<1||(weightMinKg!==""&&weightMaxKg!==""&&Number(weightMinKg)>Number(weightMaxKg))}>{busy?"جارٍ التجهيز...":"إنشاء الأكواد"}</button></div>
-   </form>}   <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(min(100%,390px),1fr))",gap:16,alignItems:"start"}}>
+    <div style={{display:"flex",justifyContent:"flex-end",marginTop:18,maxWidth:960}}><button style={btn} disabled={busy||!productId||Number(codeCount)<1||Number(perCode)<1||(weightMinKg!==""&&weightMaxKg!==""&&Number(weightMinKg)>Number(weightMaxKg))}>{busy?"جارٍ التجهيز...":"إنشاء الأكواد"}</button></div>
+   </form>}   <div style={{display:"grid",gridTemplateColumns:selected?"repeat(auto-fit,minmax(min(100%,420px),1fr))":"minmax(0,1fr)",gap:16,alignItems:"start"}}>
     <section style={panel}>
-     <div style={{display:"flex",justifyContent:"space-between",gap:10,alignItems:"center",marginBottom:12}}><h2 style={{fontSize:16,fontWeight:800,margin:0}}>الأكواد المجهزة</h2><input style={{...input,maxWidth:190}} value={search} onChange={e=>setSearch(e.target.value)} placeholder="بحث..."/></div>
-     <div style={{display:"grid",gap:8}}>{filtered.map(g=><button key={g.id} onClick={()=>void openGroup(g)} style={{textAlign:"right",padding:12,borderRadius:10,border:selected?.id===g.id?"2px solid #2563eb":"1px solid var(--border,#e5e7eb)",background:"transparent",color:"inherit",cursor:"pointer"}}>
+     <div style={{display:"flex",justifyContent:"space-between",gap:10,alignItems:"center",marginBottom:12}}><h2 style={{fontSize:16,fontWeight:800,margin:0}}>الأكواد المجهزة <span style={{fontSize:12,fontWeight:650,color:"var(--muted,#64748b)"}}>({number(filtered.length)})</span></h2><input style={{...input,maxWidth:190}} value={search} onChange={e=>setSearch(e.target.value)} placeholder="بحث..."/></div>
+     <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fill,minmax(250px,1fr))",gap:8,maxHeight:selected?420:360,overflowY:"auto"}}>{filtered.map(g=><button key={g.id} onClick={()=>void openGroup(g)} style={{textAlign:"right",padding:12,borderRadius:10,border:selected?.id===g.id?"2px solid #2563eb":"1px solid var(--border,#e5e7eb)",background:"transparent",color:"inherit",cursor:"pointer"}}>
       <div style={{fontWeight:800}}>{g.product_name??"أكواد كراتين"}</div><div style={{fontSize:12,color:"var(--muted,#64748b)",marginTop:4}}>{g.packaging_type} · {new Date(g.created_at).toLocaleDateString("ar-EG")}</div>
       <div style={{display:"flex",gap:12,fontSize:12,marginTop:8}}><span>{number(g.generated_codes??g.code_count)} كود</span><span>{number(g.printed_codes??0)} مطبوع</span></div>
-     </button>)}{!filtered.length&&<p style={{color:"var(--muted,#64748b)"}}>لا توجد مجموعات حتى الآن.</p>}</div>
+     </button>)}{!filtered.length&&<p style={{color:"var(--muted,#64748b)",gridColumn:"1/-1"}}>لا توجد مجموعات حتى الآن.</p>}</div>
+     {!selected&&!!filtered.length&&<p style={{color:"var(--muted,#64748b)",fontSize:13,margin:"12px 0 0"}}>اختر مجموعة لعرض تفاصيلها.</p>}
     </section>
-    <section style={panel}>
+    {selected&&<section style={panel}>
      <h2 style={{fontSize:16,fontWeight:800,margin:"0 0 12px"}}>تفاصيل الأكواد</h2>
-     {!selected?<p style={{color:"var(--muted,#64748b)"}}>اختر مجموعة لعرض أكوادها وإدارة الطباعة.</p>:<>
+     {<>
       <div style={{display:"flex",justifyContent:"space-between",gap:8,flexWrap:"wrap"}}><div><strong>{selected.product_name??"تفاصيل الأكواد"}</strong><div style={{fontSize:12,color:"var(--muted,#64748b)",marginTop:4}}>{selected.packaging_type} · {selected.product_name??"—"}</div></div>
        <button style={{...btn,opacity:busy?.6:1}} disabled={busy||!has("reverse_coding.print")} onClick={()=>void printCodes(selected.codes?.map(c=>c.id)??[])}>طباعة الأكواد</button>
       </div>
@@ -161,7 +173,7 @@ export default function ReverseCodingPage(){
       </div>)}</div>
       {editingCode&&<div style={{marginTop:14,padding:12,border:"1px solid var(--border,#e5e7eb)",borderRadius:10}}><strong>تعديل بيانات {editingCode.code}</strong><label style={{...field,marginTop:10}}>ملاحظات الكود<textarea style={{...input,minHeight:65}} value={editNotes} onChange={e=>setEditNotes(e.target.value)}/></label><label style={{...field,marginTop:10}}>وزن العبوة بالجرام<input style={input} type="number" min="0" step="0.001" value={editWeight} disabled={Boolean(editingCode.first_printed_at)} onChange={e=>setEditWeight(e.target.value)}/>{editingCode.first_printed_at&&<span style={{fontSize:11,color:"#b45309"}}>الوزن مقفول لأن الكود تمت طباعته</span>}</label><div style={{fontSize:12,fontWeight:700,margin:"12px 0 7px"}}>العمال المشاركون</div><div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(150px,1fr))",gap:6,maxHeight:160,overflow:"auto"}}>{employees.map(emp=><label key={emp.id} style={{display:"flex",alignItems:"center",gap:7,fontSize:12}}><input type="checkbox" checked={editEmployees.includes(emp.id)} onChange={e=>setEditEmployees(x=>e.target.checked?[...x,emp.id]:x.filter(id=>id!==emp.id))}/>{emp.name}</label>)}</div><div style={{display:"flex",gap:8,justifyContent:"flex-end",marginTop:12}}><button type="button" style={{...btn,background:"#475569"}} onClick={()=>setEditingCode(null)}>إلغاء</button><button type="button" style={btn} disabled={busy} onClick={()=>void saveCodeMetadata()}>حفظ التعديلات</button></div></div>}
      </>}
-    </section>
+    </section>}
    </div>
    <section style={panel}>
     <h2 style={{fontSize:16,fontWeight:800,margin:"0 0 12px"}}>البحث عن كود كرتونة ومعرفة المسؤولين</h2>
@@ -227,17 +239,31 @@ export default function ReverseCodingPage(){
      <label style={field}>اسم الشركة<input style={input} value={companyName} onChange={e=>setCompanyName(e.target.value)} placeholder="اسم الشركة"/></label>
      <label style={field}>العنوان<input style={input} value={address} onChange={e=>setAddress(e.target.value)} placeholder="عنوان الشركة"/></label>
      <label style={field}>رقم التواصل<input style={input} value={phone} onChange={e=>setPhone(e.target.value)} placeholder="رقم التواصل"/></label>
+     <label style={field}>رقم الشكاوى<input style={input} dir="ltr" value={complaintsPhone} onChange={e=>setComplaintsPhone(e.target.value)} placeholder="اختياري"/></label>
      <label style={field}>رابط الشعار<input style={input} value={logoUrl} onChange={e=>setLogoUrl(e.target.value)} placeholder="رابط صورة الشعار"/></label>
     </div><div style={{display:"flex",justifyContent:"flex-end",marginTop:12}}><button style={btn} onClick={()=>void saveCompany()} disabled={busy}>حفظ بيانات الشركة</button></div>
    </section>}
   </section>
  </main></div>
- <div className="reverse-print-area">{printRows.map((r,i)=>{const s=r.snapshot;return <article className="reverse-label" key={r.id??i}>
-  <header>{s.company?.logoUrl&&<img src={s.company.logoUrl} alt="" className="reverse-logo"/>}<div><strong>{s.company?.companyName||"TEZKAR"}</strong><small>{s.company?.address||""}</small><small>{s.company?.phone||""}</small></div></header>
-  <div className="reverse-label-title">{s.productName||""}</div><div className="reverse-label-code">{s.code}</div><div className="reverse-barcode"><Code128Barcode value={s.code} height={48}/></div>
-  <div className="reverse-label-meta"><span>الكمية: <b>{number(s.quantity)} قطعة</b></span><span>الوزن: <b>{s.weightMinKg??"—"} – {s.weightMaxKg??"—"} كجم</b></span></div>
-  <footer>TEZKAR · {s.createdAt?new Date(s.createdAt).toLocaleDateString("en-GB"):""}</footer>
- </article>})}</div>
+ <div className="reverse-print-area">{printRows.map((r,i)=>{const s=r.snapshot;const tier=labelSize.width>=90||labelSize.height>=90?"L":labelSize.width>=65?"M":"S";
+  const complaints=(s.company?.complaintsPhone||"").trim();
+  const dateStr=s.createdAt?new Date(s.createdAt).toLocaleDateString("en-GB"):"";
+  const weightLine=<><b>{s.weightMinKg??"—"} – {s.weightMaxKg??"—"}</b> كجم</>;
+  const company0=(s.company?.companyName||"").trim()||"تذكار";const company=company0.startsWith("شركة")?company0:"شركة "+company0;
+  const address=(s.company?.address||"").trim();
+  const pad=Math.max(2,labelSize.margin||2);
+  const modMm=code128ModuleMm(s.code,labelSize.width-pad*2-5);
+  const barH=Math.max(8,Math.min(tier==="L"?30:tier==="M"?14:10,labelSize.height*(tier==="L"?0.26:tier==="M"?0.22:0.15)));
+  const foot=[address,complaints?"شكاوى: "+complaints:""].filter(Boolean).join(" · ");
+  const cell=(label:string,value:React.ReactNode,ltr=false)=><span className="cd-cell"><i>{label}</i><b dir={ltr?"ltr":undefined}>{value}</b></span>;
+  const wRange=(s.weightMinKg??"—")+" – "+(s.weightMaxKg??"—")+" كجم";
+  return <article className={"reverse-label rl-"+tier} key={r.id??i}><div className={"cd cd-"+tier}>
+   <div className="cd-brand"><img src="/tezkar-logo-trim.png" alt={company}/><strong>{company}</strong></div>
+   <div className="cd-product">{s.productName||""}</div>
+   <div className="cd-bc"><Code128Barcode value={s.code} moduleMm={modMm} heightMm={barH}/><div className="cd-code" dir="ltr">{s.code}</div></div>
+   <div className="cd-data">{cell("الكمية",number(s.quantity)+" قطعة")}{cell("الوزن",wRange,true)}{tier==="L"&&cell("الطلبية",s.orderCode||"—",true)}{tier!=="S"&&cell("التاريخ",dateStr,true)}</div>
+   {foot&&tier!=="S"&&<div className="cd-foot">{foot}</div>}
+  </div></article>})}</div>
  <style jsx global>{`
  .reverse-print-area{display:none}
  @media print{
@@ -246,16 +272,9 @@ export default function ReverseCodingPage(){
   body *{visibility:hidden!important}
   .reverse-print-area,.reverse-print-area *{visibility:visible!important}
   .reverse-print-area{display:block!important;position:absolute!important;top:0!important;left:0!important;width:${labelSize.width}mm;margin:0!important;padding:0!important}
-  .reverse-label{display:flex;flex-direction:column;justify-content:space-between;width:${labelSize.width}mm;height:${labelSize.height}mm;min-height:${labelSize.height}mm;max-height:${labelSize.height}mm;margin:0;padding:${labelSize.margin}mm;overflow:hidden;border:0;box-sizing:border-box;page-break-after:always;break-after:page;page-break-inside:avoid;break-inside:avoid;color:#111;background:#fff;font-family:Arial,sans-serif}
+  .reverse-label{display:block;width:${labelSize.width}mm;height:${labelSize.height}mm;padding:${Math.max(2,labelSize.margin||2)}mm;overflow:hidden;border:0;box-sizing:border-box;page-break-after:always;break-after:page;page-break-inside:avoid;break-inside:avoid;color:#111;background:#fff;font-family:"Segoe UI","Noto Sans Arabic",Arial,sans-serif}
   .reverse-label:last-child{page-break-after:auto;break-after:auto}
-  .reverse-label header{display:flex;align-items:center;gap:1.5mm;border-bottom:.2mm solid #aaa;padding-bottom:1mm;min-height:7mm;overflow:hidden}
-  .reverse-label header div{display:grid;gap:.3mm;min-width:0}.reverse-label header strong{font-size:clamp(8px,2.8mm,12px)}.reverse-label header small{font-size:clamp(6px,1.7mm,8px);overflow-wrap:anywhere}
-  .reverse-logo{width:12mm;height:8mm;object-fit:contain;flex:0 0 auto}
-  .reverse-label-title{text-align:center;font-size:clamp(7px,2.2mm,10px);font-weight:bold;margin-top:1mm;overflow:hidden}
-  .reverse-label-code{text-align:center;font-family:Arial,sans-serif;font-weight:900;font-size:clamp(12px,4mm,18px);margin-top:.5mm;overflow-wrap:anywhere}
-  .reverse-barcode{height:${Math.max(7,Math.min(18,labelSize.height*.25))}mm;overflow:hidden;text-align:center}.reverse-barcode svg{height:100%!important;max-width:100%}
-  .reverse-label-meta{display:flex;justify-content:space-between;font-size:clamp(6px,1.9mm,9px);margin-top:.6mm;gap:1mm;overflow:hidden}
-  .reverse-label footer{text-align:center;font-size:clamp(6px,1.6mm,8px);border-top:.2mm solid #aaa;margin-top:1mm;padding-top:.6mm}
+  .reverse-label .cd{height:100%}
  }
  `}</style>
  </>;

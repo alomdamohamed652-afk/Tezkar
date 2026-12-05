@@ -1,4 +1,5 @@
 "use client";
+/* eslint-disable no-control-regex -- Code 128 input sanitization intentionally strips ASCII control bytes. */
 
 import { useMemo } from "react";
 
@@ -29,9 +30,23 @@ function encodeCode128B(value:string){
   return codes.map(c=>PATTERNS[c]);
 }
 
-export function Code128Barcode({value,height=54}:{value:string;height?:number}){
+// Bars only: the human-readable caption is rendered by callers as HTML, because SVG text
+// anchoring misplaces the caption in RTL pages. Quiet zones are 11 modules each side (spec >= 10).
+// The SVG is drawn in whole modules and never stretched (xMidYMid meet), so bars keep exact ratios.
+export const CODE128_QUIET=11;
+export function code128Modules(value:string){
+  return encodeCode128B(value).reduce((n,p)=>n+Array.from(p).reduce((a,d)=>a+Number(d),0),0)+CODE128_QUIET*2;
+}
+// Largest module width in mm that fits widthMm, snapped down to 1/8 mm (one dot at 203 dpi)
+// so printers never round bars unevenly. Falls back to the exact fit when even 0.25 mm is too wide.
+export function code128ModuleMm(value:string,widthMm:number){
+  const fit=widthMm/code128Modules(value);
+  const snapped=Math.floor(fit/0.125)*0.125;
+  return snapped>=0.25?snapped:fit;
+}
+export function Code128Barcode({value,height=54,moduleMm,heightMm}:{value:string;height?:number;moduleMm?:number;heightMm?:number}){
   const patterns=useMemo(()=>encodeCode128B(value),[value]);
-  let x=4;
+  let x=CODE128_QUIET;
   const bars:{x:number;width:number}[]=[];
   for(const pattern of patterns){
     for(let i=0;i<pattern.length;i++){
@@ -40,9 +55,12 @@ export function Code128Barcode({value,height=54}:{value:string;height?:number}){
       x+=width;
     }
   }
-  return <svg role="img" aria-label={"Code 128 "+value} viewBox={`0 0 ${x+4} ${height+20}`} width="100%" height={height+20} preserveAspectRatio="none">
-    <rect width="100%" height="100%" fill="#fff"/>
-    {bars.map((bar,i)=><rect key={i} x={bar.x} y="2" width={bar.width} height={height} fill="#000"/>)}
-    <text x="50%" y={height+16} textAnchor="middle" fontFamily="monospace" fontSize="10" fill="#111827">{value}</text>
+  const total=x+CODE128_QUIET;
+  // viewBox height is expressed in modules so the aspect ratio is fixed.
+  const modH=moduleMm&&heightMm?heightMm/moduleMm:height/2;
+  const sizeProps=moduleMm?{width:total*moduleMm+"mm",height:(heightMm??height*moduleMm)+"mm"}:{width:"100%",height};
+  return <svg role="img" aria-label={"Code 128 "+value} viewBox={`0 0 ${total} ${modH}`} shapeRendering="crispEdges" preserveAspectRatio={moduleMm?"xMidYMid meet":"none"} style={{display:"block",margin:"0 auto"}} {...sizeProps}>
+    <rect width={total} height={modH} fill="#fff"/>
+    {bars.map((bar,i)=><rect key={i} x={bar.x} y="0" width={bar.width} height={modH} fill="#000"/>)}
   </svg>;
 }

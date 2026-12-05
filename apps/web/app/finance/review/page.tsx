@@ -6,6 +6,7 @@ import { api } from "../../../lib/api";
 import { Sidebar, usePermissions } from "../../../components/sidebar";
 import { SearchableSelect } from "../../../components/searchable-select";
 import { formatMoney } from "../../../lib/format";
+import { confirmAction } from "../../../components/confirm-dialog";
 
 type Payment = {
   payment_id: string;
@@ -168,7 +169,7 @@ export default function FinanceExceptionsPage() {
     if(!note||note.trim().length<2)return;
     const paymentDate=window.prompt("تاريخ السداد السابق (YYYY-MM-DD) — اتركه فارغًا لو غير معروف:","");
     if(paymentDate?.trim()&&!/^\d{4}-\d{2}-\d{2}$/.test(paymentDate.trim())){setError("صيغة التاريخ غير صحيحة. استخدم YYYY-MM-DD.");return;}
-    if(!window.confirm("تأكيد إثبات السداد التاريخي لعدد "+rows.length+" سجل؟"+(hasAmbiguous?" يتضمن ذلك تجاوز تحذير دفعة غير موزعة بعد مراجعة مستندات السداد.":"")+" لن يتم إنشاء قبض نقدي أو حركة عهدة."))return;
+    if(!await confirmAction("تأكيد إثبات السداد التاريخي لعدد "+rows.length+" سجل؟"+(hasAmbiguous?" يتضمن ذلك تجاوز تحذير دفعة غير موزعة بعد مراجعة مستندات السداد.":"")+" لن يتم إنشاء قبض نقدي أو حركة عهدة."))return;
     setBulkHistoricalSaving(true);setError("");setSuccess("");
     let completed=0;const failed:Array<{code:string;message:string}>=[];
     try{
@@ -192,7 +193,7 @@ export default function FinanceExceptionsPage() {
     if(needsOverride&&!isManager){setError("اعتماد السداد مع وجود دفعة محتملة متاح لمدير النظام فقط.");return;}
     const note=window.prompt(status==="PAID_PREVIOUSLY"?"اكتب بيانًا يوضح مستندات السداد التي راجعتها:":"اكتب سبب إعادة الحالة للمراجعة:",status==="PAID_PREVIOUSLY"?"تمت مراجعة مستندات السداد والتأكد من سداد المتبقي":"إعادة للمراجعة");
     if(!note||note.trim().length<2)return;
-    if(needsOverride&&!window.confirm("يوجد مبلغ دفع غير موزع بالكامل. هل راجعت المستندات وتأكدت أن المتبقي على سجل الإنتاج تم سداده فعلًا؟ لن يتم إنشاء حركة نقدية جديدة."))return;
+    if(needsOverride&&!await confirmAction("يوجد مبلغ دفع غير موزع بالكامل. هل راجعت المستندات وتأكدت أن المتبقي على سجل الإنتاج تم سداده فعلًا؟ لن يتم إنشاء حركة نقدية جديدة."))return;
     const paymentDate=status==="PAID_PREVIOUSLY"?window.prompt("تاريخ السداد السابق (YYYY-MM-DD) — اتركه فارغًا لو غير معروف:",""):null;
     setHistoricalSavingId(row.production_entry_id);setError("");setSuccess("");
     try{

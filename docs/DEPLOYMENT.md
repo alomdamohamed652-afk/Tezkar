@@ -11,6 +11,8 @@ All production services run on Railway:
 
 Do not configure a separate frontend hosting provider. The repository's supported production deployment target is Railway.
 
+Both services build from `main`. It is the only branch needed to host the system; no release or feature branch has to be deployed.
+
 ## Railway service setup
 
 Create or use three services in the same Railway project and production environment:
@@ -19,9 +21,10 @@ Create or use three services in the same Railway project and production environm
 
 - Root directory: repository root (the monorepo uses the root pnpm workspace)
 - Node.js: 24.x
-- Install command: `corepack enable && corepack prepare pnpm@10.12.4 --activate && pnpm install --frozen-lockfile`
+- Install command: `corepack enable && corepack prepare pnpm@10.34.6 --activate && pnpm install --frozen-lockfile`
 - Build command: `pnpm --filter @tezkar/web build`
 - Start command: `pnpm --filter @tezkar/web start`
+- The web service listens on port `3000`; expose that port for the public domain.
 - Set `API_PROXY_TARGET` at build time to the API service's private Railway address, for example `http://<api-private-domain>:4000`.
 - Do not set `NEXT_PUBLIC_API_URL`; production uses the Web service's same-origin `/api/*` proxy.
 
@@ -29,7 +32,7 @@ Create or use three services in the same Railway project and production environm
 
 - Root directory: repository root
 - Node.js: 24.x
-- Install command: `corepack enable && corepack prepare pnpm@10.12.4 --activate && pnpm install --frozen-lockfile`
+- Install command: `corepack enable && corepack prepare pnpm@10.34.6 --activate && pnpm install --frozen-lockfile`
 - Build command: `pnpm --filter @tezkar/api build`
 - Start command: `pnpm --filter @tezkar/api start`
 - Health check path: `/api/health`
