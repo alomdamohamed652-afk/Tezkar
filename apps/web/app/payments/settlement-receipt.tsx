@@ -80,6 +80,12 @@ export function SettlementReceiptDialog({ receipt, methodLabel, onClose }: { rec
           <div><b>المدفوع فعليًا</b><span>{formatMoney(receipt.payment.amount)} ج.م</span></div>
           <div><b>طريقة الصرف / التاريخ</b><span>{methodLabel || receipt.payment.method} · {new Date(receipt.payment.paidAt).toLocaleDateString("ar-EG")}</span></div>
         </div>
+        <div style={{ margin: "0 0 12px", padding: "10px 14px", border: "1px solid var(--border)", borderRadius: 10, background: "var(--surface-2)", fontSize: 14 }}>
+          <strong>إجمالي التسوية {formatMoney(receipt.payment.amount)} ج.م</strong>
+          {" = "}موزّع على الإنتاج {formatMoney(receipt.allocatedTotal)} ج.م
+          {receipt.orderBorneTotal > 0.009 ? ` + فرق زيادة محمّل على الطلبيات ${formatMoney(receipt.orderBorneTotal)} ج.م` : ""}
+          {receipt.unallocatedAmount > 0.009 ? ` + غير موزع (حساب عام) ${formatMoney(receipt.unallocatedAmount)} ج.م` : ""}
+        </div>
         {receipt.orders.length === 0 && (
           <div className="empty">لم تُوزّع هذه التسوية على سجلات إنتاج. المبلغ كله مسجل على حساب العامل العام.</div>
         )}
