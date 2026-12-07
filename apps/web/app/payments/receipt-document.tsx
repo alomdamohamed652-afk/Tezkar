@@ -38,7 +38,8 @@ export function ReceiptDocument({ receipt, variant, methodLabel }: { receipt: Se
                 <span><bdi>{fmtNum(line.amount)}</bdi></span>
               </div>
             ))}
-            <div className="rt-row rt-bold"><span>إجمالي الطلبية</span><span><bdi>{fmtNum(order.total)}</bdi></span></div>
+            {order.borneAmount > 0.009 && <div className="rt-row"><span>فرق زيادة التسوية</span><span><bdi>{fmtNum(order.borneAmount)}</bdi></span></div>}
+            <div className="rt-row rt-bold"><span>إجمالي الطلبية</span><span><bdi>{fmtNum(order.total + order.borneAmount)}</bdi></span></div>
           </div>
         ))}
         {receipt.orders.length > 0 && <>
@@ -47,11 +48,12 @@ export function ReceiptDocument({ receipt, variant, methodLabel }: { receipt: Se
           {receipt.orders.map((order) => (
             <div key={"st-" + (order.orderId ?? "none")} className="rt-block">
               <div>{order.orderCode ? <bdi>{order.orderCode}</bdi> : "إنتاج غير مرتبط بطلبية"}</div>
-              {stageTotals(order.lines).map((st) => <div key={st.key} className="rt-row"><span>{st.label}</span><span><bdi>{fmtNum(st.total)}</bdi></span></div>)}
+              {stageTotals(order.lines).map((st) => <div key={st.key} className="rt-row"><span>{st.label}</span><span><bdi>{fmtNum(st.total + st.borne)}</bdi></span></div>)}
             </div>
           ))}
         </>}
-        {receipt.unallocatedAmount > 0.009 && <div className="rt-row"><span>حساب عام / فروق</span><span><bdi>{fmtNum(receipt.unallocatedAmount)}</bdi></span></div>}
+        {receipt.orderBorneTotal > 0.009 && <div className="rt-row"><span>فرق زيادة التسوية (على الطلبيات)</span><span><bdi>{fmtNum(receipt.orderBorneTotal)}</bdi></span></div>}
+        {receipt.unallocatedAmount > 0.009 && <div className="rt-row"><span>حساب عام</span><span><bdi>{fmtNum(receipt.unallocatedAmount)}</bdi></span></div>}
         <div className="rt-line" />
         {(receipt.payment.advanceAmount ?? 0) > 0 && <><div className="rt-row"><span>إجمالي المستحق</span><span><bdi>{fmtNum(receipt.payment.grossAmount ?? receipt.payment.amount)}</bdi></span></div><div className="rt-row"><span>خصم سلفة</span><span><bdi>{fmtNum(receipt.payment.advanceAmount ?? 0)}</bdi></span></div></>}
         <div className="rt-row rt-bold rt-total"><span>{(receipt.payment.advanceAmount ?? 0) > 0 ? "المدفوع" : "الإجمالي"}</span><span><bdi>{fmtNum(receipt.payment.amount)}</bdi> ج.م</span></div>
@@ -95,7 +97,11 @@ export function ReceiptDocument({ receipt, variant, methodLabel }: { receipt: Se
                 </tr>
               ))}
             </tbody>
-            <tfoot><tr><th colSpan={4}>إجمالي الطلبية</th><th><bdi>{fmtNum(order.total)}</bdi></th></tr></tfoot>
+            <tfoot>
+              {order.borneAmount > 0.009 && <tr><th colSpan={4}>إجمالي الإنتاج الموزّع</th><th><bdi>{fmtNum(order.total)}</bdi></th></tr>}
+              {order.borneAmount > 0.009 && <tr><th colSpan={4}>فرق زيادة التسوية موزّع على مراحل الطلبية</th><th><bdi>{fmtNum(order.borneAmount)}</bdi></th></tr>}
+              <tr><th colSpan={4}>إجمالي الطلبية{order.borneAmount > 0.009 ? " شامل الفرق" : ""}</th><th><bdi>{fmtNum(order.total + order.borneAmount)}</bdi></th></tr>
+            </tfoot>
           </table>
         </section>
       ))}
@@ -104,14 +110,15 @@ export function ReceiptDocument({ receipt, variant, methodLabel }: { receipt: Se
           <h2>إجمالي كل مرحلة</h2>
           {receipt.orders.map((order) => (
             <table key={"st-" + (order.orderId ?? "none")} className="ra-table">
-              <thead><tr><th colSpan={2}>{order.orderCode ? <><bdi>{order.orderCode}</bdi> — {order.orderName ?? ""}</> : "إنتاج غير مرتبط بطلبية"}</th></tr></thead>
-              <tbody>{stageTotals(order.lines).map((st) => <tr key={st.key}><td>{st.label}</td><td><bdi>{fmtNum(st.total)}</bdi></td></tr>)}</tbody>
-              <tfoot><tr><th>إجمالي الطلبية</th><th><bdi>{fmtNum(order.total)}</bdi></th></tr></tfoot>
+              <thead><tr><th>{order.orderCode ? <><bdi>{order.orderCode}</bdi> — {order.orderName ?? ""}</> : "إنتاج غير مرتبط بطلبية"}</th><th>الموزّع على المرحلة</th>{order.borneAmount > 0.009 && <th>فرق زيادة التسوية</th>}<th>الإجمالي</th></tr></thead>
+              <tbody>{stageTotals(order.lines).map((st) => <tr key={st.key}><td>{st.label}</td><td><bdi>{fmtNum(st.total)}</bdi></td>{order.borneAmount > 0.009 && <td><bdi>{st.borne > 0.009 ? fmtNum(st.borne) : "—"}</bdi></td>}<td><bdi>{fmtNum(st.total + st.borne)}</bdi></td></tr>)}</tbody>
+              <tfoot><tr><th colSpan={order.borneAmount > 0.009 ? 3 : 2}>إجمالي الطلبية</th><th><bdi>{fmtNum(order.total + order.borneAmount)}</bdi></th></tr></tfoot>
             </table>
           ))}
         </section>
       )}
-      {receipt.unallocatedAmount > 0.009 && <p>مبلغ غير موزع على إنتاج (حساب عام / فروق): <bdi>{fmtNum(receipt.unallocatedAmount)}</bdi> ج.م</p>}
+      {receipt.orderBorneTotal > 0.009 && <p>فرق زيادة التسوية المحمّل على الطلبيات: <bdi>{fmtNum(receipt.orderBorneTotal)}</bdi> ج.م، موزّعًا على الطلبيات ومراحلها أعلاه.</p>}
+      {receipt.unallocatedAmount > 0.009 && <p>مبلغ غير موزع على إنتاج (حساب عام): <bdi>{fmtNum(receipt.unallocatedAmount)}</bdi> ج.م</p>}
       {(receipt.payment.advanceAmount ?? 0) > 0 && <div className="ra-total" style={{fontSize:"inherit"}}>إجمالي المستحق: <bdi>{fmtNum(receipt.payment.grossAmount ?? receipt.payment.amount)}</bdi> ج.م · خصم سلفة: <bdi>{fmtNum(receipt.payment.advanceAmount ?? 0)}</bdi> ج.م</div>}
       <div className="ra-total">{(receipt.payment.advanceAmount ?? 0) > 0 ? "المدفوع فعليًا" : "إجمالي التسوية"}: <bdi>{fmtNum(receipt.payment.amount)}</bdi> ج.م</div>
       <footer className="ra-sign"><div>توقيع المستلم: ______________________</div><div>توقيع المحاسب: ______________________</div></footer>

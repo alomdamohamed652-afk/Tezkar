@@ -523,29 +523,75 @@ async function buildSettlementReceipt(paymentId: string) {
       if (found.rowCount) { rows = found.rows; break; }
     }
     const round = (n: number) => Math.round(n * 100) / 100;
-    const orders = new Map<string, { orderId: string | null; orderCode: string | null; orderName: string | null; total: number; lines: Array<Record<string, unknown>> }>();
+    const orders = new Map<string, { orderId: string | null; orderCode: string | null; orderName: string | null; total: number; borneAmount: number; lines: Array<Record<string, unknown>> }>();
     for (const r of rows) {
       const key = String(r.order_id ?? "none");
       let group = orders.get(key);
       if (!group) {
-        group = { orderId: (r.order_id as string | null) ?? null, orderCode: (r.order_code as string | null) ?? null, orderName: (r.order_name as string | null) ?? null, total: 0, lines: [] };
+        group = { orderId: (r.order_id as string | null) ?? null, orderCode: (r.order_code as string | null) ?? null, orderName: (r.order_name as string | null) ?? null, total: 0, borneAmount: 0, lines: [] };
         orders.set(key, group);
       }
       const amount = Number(r.amount);
       group.total = round(group.total + amount);
       group.lines.push({
         productionId: r.production_id, productionCode: r.production_code, workDate: r.work_date, quantity: r.quantity,
-        orderStageId: r.order_stage_id ?? null, stageSequence: r.sequence_no ?? null, stageName: r.stage_name ?? null, amount: round(amount)
+        orderStageId: r.order_stage_id ?? null, stageSequence: r.sequence_no ?? null, stageName: r.stage_name ?? null, amount: round(amount), borneAmount: 0
       });
     }
     const allocated = round([...orders.values()].reduce((sum, g) => sum + g.total, 0));
+    // The excess an order-borne settlement charged to its orders is written into accounting_expenses rows for this
+    // payment, so the receipt reads the ledger instead of guessing: each order's share is its expense minus what the
+    // settlement allocated to its production, and that share is spread over the stages the worker actually worked in
+    // (in proportion to what each stage earned here), which is exactly how the expense rows were written.
+    const borneRows = await pool.query(
+      `SELECT order_id, COALESCE(SUM(amount),0)::float8 AS amount
+         FROM accounting_expenses
+        WHERE source_worker_payment_id=$1 AND order_id IS NOT NULL
+        GROUP BY order_id`,
+      [paymentId]
+    );
+    const generalRow = await pool.query(
+      `SELECT COALESCE(SUM(amount),0)::float8 AS amount
+         FROM accounting_expenses
+        WHERE source_worker_payment_id=$1 AND order_id IS NULL`,
+      [paymentId]
+    );
+    const expenseByOrder = new Map<string, number>();
+    for (const row of borneRows.rows) expenseByOrder.set(String(row.order_id), round(Number(row.amount)));
+    let orderBorneTotal = 0;
+    for (const group of orders.values()) {
+      if (!group.orderId) continue;
+      const borne = round(Math.max(0, (expenseByOrder.get(group.orderId) ?? 0) - group.total));
+      if (borne <= 0.009) continue;
+      group.borneAmount = borne;
+      orderBorneTotal = round(orderBorneTotal + borne);
+      const stages = new Map<string, { amount: number; indexes: number[] }>();
+      group.lines.forEach((line, index) => {
+        const key = line.stageName ? `${line.stageSequence ?? ""}|${String(line.stageName)}` : "none";
+        const stage = stages.get(key) ?? { amount: 0, indexes: [] };
+        stage.amount = round(stage.amount + Number(line.amount));
+        stage.indexes.push(index);
+        stages.set(key, stage);
+      });
+      const stageShares = distributeProportionally(borne, [...stages.entries()].map(([key, stage]) => ({ key, value: stage.amount })));
+      if (!stageShares.length) { group.lines[0]!.borneAmount = borne; continue; }
+      for (const stageShare of stageShares) {
+        const stage = stages.get(stageShare.key)!;
+        const lineShares = distributeProportionally(stageShare.amount, stage.indexes.map(index => ({ key: String(index), value: Number(group.lines[index]!.amount) })));
+        for (const lineShare of lineShares) group.lines[Number(lineShare.key)]!.borneAmount = lineShare.amount;
+      }
+    }
     const pay = payment.rows[0];
+    const gross = round(Number(pay.gross_amount) || Number(pay.amount));
+    const generalAmount = round(Math.max(0, Number(generalRow.rows[0]?.amount ?? 0)));
     return { data: {
-      payment: { id: pay.id, code: pay.code, method: pay.method, paidAt: pay.paid_at, notes: pay.notes, amount: round(Number(pay.amount)), grossAmount: round(Number(pay.gross_amount) || Number(pay.amount)), advanceAmount: round(Number(pay.advance_amount) || 0) },
+      payment: { id: pay.id, code: pay.code, method: pay.method, paidAt: pay.paid_at, notes: pay.notes, amount: round(Number(pay.amount)), grossAmount: gross, advanceAmount: round(Number(pay.advance_amount) || 0) },
       employee: { id: pay.employee_id, code: pay.employee_code, name: pay.employee_name, phone: pay.employee_phone ?? null },
       orders: [...orders.values()],
       allocatedTotal: allocated,
-      unallocatedAmount: round(Math.max(0, (Number(pay.gross_amount) || Number(pay.amount)) - allocated))
+      orderBorneTotal,
+      generalAmount,
+      unallocatedAmount: round(Math.max(0, gross - allocated - orderBorneTotal - generalAmount))
     }};
 }
 
@@ -2442,7 +2488,7 @@ export async function paymentsRoutes(app:FastifyInstance){
       let generalExpenseAmount=0;
       let allocatedExpenseAmount=0;
       const orderExpenseIds=new Map<string,{expenseId:string;amount:number}>();
-      const orderBorneParts:Array<{orderId:string;orderCode:string|null;orderName:string|null;amount:number}> = [];
+      const orderBorneParts:Array<{orderId:string;orderCode:string|null;orderName:string|null;amount:number;stages:Array<{orderStageId:string|null;stageName:string|null;amount:number}>}> = [];
       for(const row of expenseAllocations.rows){
         const amount=Math.round(Number(row.amount)*100)/100;
         if(amount<=0.009)continue;
@@ -2461,15 +2507,15 @@ export async function paymentsRoutes(app:FastifyInstance){
         throw new AppError("WORKER_EXPENSE_ALLOCATION_EXCEEDED","توزيع تكلفة العامل تجاوز إجمالي التسوية؛ تم إلغاء العملية بالكامل.",409);
       }
       if(orderBorneExcess>0.009){
-        const orderWeights=new Map<string,{amount:number;code:string|null;name:string|null;bucketIndex:number}>();
+        const orderWeights=new Map<string,{amount:number;code:string|null;name:string|null;bucketIndexes:number[]}>();
         expenseBuckets.forEach((bucket,index)=>{
           if(!bucket.order_id)return;
           const current=orderWeights.get(bucket.order_id);
           if(current){
             current.amount=Math.round((current.amount+bucket.amount)*100)/100;
-            if(bucket.amount>expenseBuckets[current.bucketIndex]!.amount)current.bucketIndex=index;
+            current.bucketIndexes.push(index);
           }else{
-            orderWeights.set(bucket.order_id,{amount:bucket.amount,code:bucket.order_code,name:bucket.order_name,bucketIndex:index});
+            orderWeights.set(bucket.order_id,{amount:bucket.amount,code:bucket.order_code,name:bucket.order_name,bucketIndexes:[index]});
           }
         });
         if(!orderWeights.size){
@@ -2479,10 +2525,25 @@ export async function paymentsRoutes(app:FastifyInstance){
         for(const share of shares){
           if(share.amount<=0.009)continue;
           const info=orderWeights.get(share.key)!;
-          const bucket=expenseBuckets[info.bucketIndex]!;
-          bucket.amount=Math.round((bucket.amount+share.amount)*100)/100;
+          // Spread the order's share over the stages the worker actually worked in, in proportion to what each
+          // stage earned in this settlement, so the printed report and the expense ledger carry the same split.
+          const stageShares=distributeProportionally(share.amount,info.bucketIndexes.map(index=>({key:String(index),value:expenseBuckets[index]!.amount})));
+          const stageAmounts:Array<{orderStageId:string|null;stageName:string|null;amount:number}>=[];
+          for(const stageShare of stageShares){
+            const bucket=expenseBuckets[Number(stageShare.key)]!;
+            bucket.amount=Math.round((bucket.amount+stageShare.amount)*100)/100;
+            stageAmounts.push({orderStageId:bucket.order_stage_id,stageName:bucket.stage_name,amount:stageShare.amount});
+          }
+          const covered=Math.round(stageShares.reduce((sum,part)=>sum+part.amount,0)*100)/100;
+          if(covered<share.amount-0.009){
+            // No stage bucket could take a weight (all zero): keep the rest on the order's first bucket.
+            const bucket=expenseBuckets[info.bucketIndexes[0]!]!;
+            const rest=Math.round((share.amount-covered)*100)/100;
+            bucket.amount=Math.round((bucket.amount+rest)*100)/100;
+            stageAmounts.push({orderStageId:bucket.order_stage_id,stageName:bucket.stage_name,amount:rest});
+          }
           allocatedExpenseAmount=Math.round((allocatedExpenseAmount+share.amount)*100)/100;
-          orderBorneParts.push({orderId:share.key,orderCode:info.code,orderName:info.name,amount:share.amount});
+          orderBorneParts.push({orderId:share.key,orderCode:info.code,orderName:info.name,amount:share.amount,stages:stageAmounts});
         }
       }
       generalExpenseAmount=Math.round((generalExpenseAmount+Math.max(0,settlement.grossAmount-allocatedExpenseAmount))*100)/100;

@@ -4,9 +4,10 @@ import {api} from "../../lib/api";
 import {Sidebar,usePermissions} from "../../components/sidebar";
 import {formatQuantity} from "../../lib/format";
 import {SearchableSelect} from "../../components/searchable-select";
+import {BarcodeScanInput} from "../../components/barcode-scan";
 
 type Item={id:string;code:string;name:string};
-type Product=Item&{unit_name:string};
+type Product=Item&{unit_name:string;barcode?:string|null};
 type Stock={product_id:string;warehouse_id:string;quantity:number|string;product_name:string;warehouse_name:string;unit_name:string};
 type Warehouse=Item;
 type Employee=Item&{full_name?:string};
@@ -64,6 +65,16 @@ export default function ShiftWithdrawalsPage(){
  const productOptionsFor=(line:Line)=>products.filter(p=>p.name&&stock.some(s=>s.product_id===p.id&&(!line.warehouseId||s.warehouse_id===line.warehouseId))).map(p=>({value:p.id,label:p.name,meta:p.code}));
  const warehouseOptionsFor=(line:Line)=>warehouses.filter(w=>stock.some(s=>s.warehouse_id===w.id&&(!line.productId||s.product_id===line.productId))).map(w=>({value:w.id,label:w.name,meta:w.code}));
  const stockQuantity=(line:Line)=>stock.filter(s=>s.product_id===line.productId&&s.warehouse_id===line.warehouseId).reduce((sum,s)=>sum+Number(s.quantity||0),0);
+ // A scanned barcode fills the first empty line and picks the warehouse that actually holds the product, so a
+ // withdrawal can be recorded from the shelf label without hunting through the pickers.
+ function scanProduct(product:{id:string}){
+  setLines(current=>{
+   const index=current.findIndex(line=>!line.productId);
+   const base=index>=0?current[index]!:({productId:"",warehouseId:"",quantity:"",notes:""} as Line);
+   const filled:Line={...base,productId:product.id,warehouseId:base.warehouseId||stock.find(s=>s.product_id===product.id&&Number(s.quantity||0)>0)?.warehouse_id||""};
+   return index>=0?current.map((line,position)=>position===index?filled:line):[...current,filled];
+  });
+ }
  const employeeOptions=useMemo(()=>assignedEmployees.map(x=>({value:x.id,label:x.full_name||x.name,meta:x.code})),[assignedEmployees]);
  const activeStageOptions=useMemo(()=>orderStages.filter(x=>x.order_id===orderId&&x.is_final_product===true&&x.status!=="COMPLETED"&&x.status!=="CANCELLED").map(x=>({value:x.id,label:x.stage_name,meta:x.output_product_name||""})),[orderStages,orderId]);
  const filteredRows=useMemo(()=>rows.filter(r=>{
@@ -122,6 +133,7 @@ export default function ShiftWithdrawalsPage(){
      <label>التاريخ<input type="date" value={date} onChange={e=>setDate(e.target.value)}/></label>
      <label style={{gridColumn:"1/-1"}}>الملاحظات<input value={notes} onChange={e=>setNotes(e.target.value)} placeholder="بيان المسحوب أو سبب الصرف"/></label>
     </div>
+    <BarcodeScanInput products={products} onScan={scanProduct} hint="امسح الباركود فيتحدد الصنف والمخزن اللي فيه رصيد، أو اختاره يدويًا."/>
     <div className="withdrawal-lines">{lines.map((x,i)=><div className="withdrawal-line" key={i}>
       <div><SearchableSelect value={x.productId} onChange={v=>update(i,"productId",v)} options={productOptionsFor(x)} placeholder="اختر صنفًا متاحًا" searchPlaceholder="ابحث باسم الصنف أو الكود"/>{x.productId&&x.warehouseId&&<small className="form-hint">المتاح: {formatQuantity(stockQuantity(x),0)}</small>}</div>
       <SearchableSelect value={x.warehouseId} onChange={v=>update(i,"warehouseId",v)} options={warehouseOptionsFor(x)} placeholder={x.productId?"مخازن بها الصنف":"اختر المخزن لعرض أصنافه"}/>

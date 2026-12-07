@@ -3033,3 +3033,46 @@ tr.stage-row-dropover td{box-shadow:inset 0 3px 0 #2563eb}
 @media (max-width:980px){
   .settlement-fields,.settlement-mode-options{grid-template-columns:1fr}
 }
+
+
+/* ===== Warehouse stocktake sheet and barcode labels (on-screen preview + print) ===== */
+.sheet-preview-overlay{position:fixed;inset:0;z-index:70;background:rgba(15,23,42,.45);display:flex;flex-direction:column}
+.sheet-preview-toolbar{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px 20px;background:#0f172a;color:#fff;flex-wrap:wrap}
+.sheet-preview-title{font-weight:700}
+.sheet-preview-actions{display:flex;gap:8px;flex-wrap:wrap}
+.sheet-preview-scroll{overflow:auto;padding:16px}
+.sheet-preview-paper{background:#fff;margin:0 auto;max-width:210mm;padding:10mm;box-shadow:0 10px 30px rgb(15 23 42 / 25%)}
+.sheet-preview-paper .print-sheet{display:block;max-width:none;width:100%;text-align:right;direction:rtl;color:#111}
+.warehouse-print-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.print-sheet.stocktake-sheet .st-head{display:flex;align-items:flex-start;justify-content:space-between;gap:6mm;border-bottom:1mm solid #1d4ed8;padding-bottom:3mm;margin-bottom:3mm}
+.print-sheet.stocktake-sheet h1{margin:0;font-size:16pt}
+.print-sheet.stocktake-sheet .st-sub{font-size:11pt;font-weight:700;color:#334155;margin-top:1mm}
+.print-sheet.stocktake-sheet .st-meta{border-collapse:collapse;font-size:9pt}
+.print-sheet.stocktake-sheet .st-meta th{text-align:right;color:#64748b;font-weight:700;padding:0 3mm 0 0;white-space:nowrap}
+.print-sheet.stocktake-sheet .st-table{width:100%;border-collapse:collapse;font-size:9pt}
+.print-sheet.stocktake-sheet .st-table th,.print-sheet.stocktake-sheet .st-table td{border:1px solid #94a3b8;padding:1.4mm 2mm;text-align:right;vertical-align:middle}
+.print-sheet.stocktake-sheet .st-table thead th{background:#eef2ff}
+.print-sheet.stocktake-sheet .st-name strong{display:block;font-size:9.5pt}
+.print-sheet.stocktake-sheet .st-code{display:block;font-family:ui-monospace,Menlo,monospace;font-size:8pt;color:#475569;direction:ltr;text-align:right}
+.print-sheet.stocktake-sheet .st-blank{height:7mm;background:#fff}
+.print-sheet.stocktake-sheet .st-sign{display:flex;justify-content:space-between;gap:6mm;margin-top:8mm;font-size:9pt}
+.print-sheet.stocktake-sheet .st-note{margin-top:4mm;font-size:8pt;color:#64748b}
+.print-sheet.stocktake-sheet tr{break-inside:avoid}
+.print-sheet.label-sheet .lb-head{font-size:10pt;font-weight:700;color:#334155;margin-bottom:3mm}
+.print-sheet.label-sheet .lb-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:3mm}
+.print-sheet.label-sheet .lb-label{border:1px dashed #cbd5e1;padding:2mm;text-align:center;break-inside:avoid;page-break-inside:avoid}
+.print-sheet.label-sheet .lb-name{font-size:8pt;font-weight:700;color:#111;margin-bottom:1mm;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.print-sheet.label-sheet .lb-code{font-family:ui-monospace,Menlo,monospace;font-size:8pt;color:#111;margin-top:1mm}
+.barcode-scan{display:flex;flex-direction:column;gap:4px;margin:6px 0}
+.barcode-scan-row{display:flex;gap:8px;align-items:center}
+.barcode-scan-row input{flex:1;min-width:0;min-height:42px;border:1px solid var(--border-strong);border-radius:9px;padding:8px 12px;background:var(--surface);color:var(--ink);font-size:14px}
+.barcode-scan-row input:focus{outline:none;border-color:var(--primary);box-shadow:0 0 0 3px rgb(37 99 235 / 15%)}
+.barcode-scan-error{color:#b91c1c}
+@media print{
+ .sheet-preview-overlay{position:static;background:none;display:block}
+ .sheet-preview-toolbar{display:none!important}
+ .sheet-preview-scroll{overflow:visible;padding:0}
+ .sheet-preview-paper{box-shadow:none;padding:0;max-width:none;margin:0}
+}
+.print-sheet.stocktake-sheet .st-title{flex:0 0 auto;white-space:nowrap;text-align:right}
+.print-sheet.stocktake-sheet .st-meta{flex:0 0 auto}
