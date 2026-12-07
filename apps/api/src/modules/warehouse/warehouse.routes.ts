@@ -192,6 +192,28 @@ export async function warehouseRoutes(app: FastifyInstance) {
     return {data};
   });
 
+  // One row per tracked product in a warehouse, including products whose balance is zero when includeZero is on, so a
+  // printed count sheet matches what is actually on the shelf instead of only what still carries stock.
+  app.get("/api/warehouse/stocktake",{preHandler:[authenticateRequest,requirePermission("warehouse.view")]},async(request)=>{
+    const parsed=z.object({warehouseId:z.string().uuid(),includeZero:z.enum(["true","false"]).default("true")}).safeParse(request.query);
+    if(!parsed.success) throw new AppError("VALIDATION_ERROR","فلتر ورقة الجرد غير صحيح",422);
+    const warehouse=await pool.query("SELECT id,name FROM warehouses WHERE id=$1",[parsed.data.warehouseId]);
+    if(!warehouse.rowCount) throw new AppError("WAREHOUSE_NOT_FOUND","المخزن غير موجود",404);
+    const result=await pool.query(
+      `SELECT p.id AS product_id,p.code AS product_code,p.name AS product_name,p.barcode,p.product_type,p.minimum_stock,
+              u.name AS unit_name,COALESCE(SUM(b.quantity),0)::float8 AS quantity
+         FROM products p
+         JOIN units u ON u.id=p.unit_id
+         LEFT JOIN stock_balances b ON b.product_id=p.id AND b.warehouse_id=$1
+        WHERE p.is_active IS NOT FALSE AND p.track_inventory IS NOT FALSE
+        GROUP BY p.id,p.code,p.name,p.barcode,p.product_type,p.minimum_stock,u.name
+       HAVING $2::boolean OR COALESCE(SUM(b.quantity),0)>0
+        ORDER BY p.code`,
+      [parsed.data.warehouseId,parsed.data.includeZero==="true"]
+    );
+    return {data:result.rows,warehouse:{id:warehouse.rows[0].id,name:warehouse.rows[0].name}};
+  });
+
   app.get("/api/warehouse/lots",{preHandler:[authenticateRequest,requirePermission("warehouse.view")]},async(request)=>{
     const parsed=z.object({warehouseId:z.string().uuid().optional(),productId:z.string().uuid().optional()}).safeParse(request.query);
     if(!parsed.success)throw new AppError("VALIDATION_ERROR","فلاتر دفعات التكلفة غير صحيحة",422);
