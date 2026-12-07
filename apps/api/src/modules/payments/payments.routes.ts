@@ -544,10 +544,10 @@ async function buildSettlementReceipt(paymentId: string) {
     // settlement allocated to its production, and that share is spread over the stages the worker actually worked in
     // (in proportion to what each stage earned here), which is exactly how the expense rows were written.
     const borneRows = await pool.query(
-      `SELECT order_id, COALESCE(SUM(amount),0)::float8 AS amount
+      `SELECT order_id, order_stage_id, COALESCE(SUM(amount),0)::float8 AS amount
          FROM accounting_expenses
         WHERE source_worker_payment_id=$1 AND order_id IS NOT NULL
-        GROUP BY order_id`,
+        GROUP BY order_id, order_stage_id`,
       [paymentId]
     );
     const generalRow = await pool.query(
@@ -556,30 +556,38 @@ async function buildSettlementReceipt(paymentId: string) {
         WHERE source_worker_payment_id=$1 AND order_id IS NULL`,
       [paymentId]
     );
-    const expenseByOrder = new Map<string, number>();
-    for (const row of borneRows.rows) expenseByOrder.set(String(row.order_id), round(Number(row.amount)));
+    // Per order stage the ledger booked an expense and the settlement allocated production money to it. Whatever the
+    // expense holds above the allocation is the order-borne excess that stage carried; reading it this way keeps the
+    // receipt identical to accounting_expenses for both new settlements (share spread over stages) and older ones
+    // (share parked on one stage).
+    const expenseByStage = new Map<string, number>();
+    for (const row of borneRows.rows) {
+      expenseByStage.set(`${String(row.order_id)}|${String(row.order_stage_id ?? "none")}`, round(Number(row.amount)));
+    }
     let orderBorneTotal = 0;
     for (const group of orders.values()) {
       if (!group.orderId) continue;
-      const borne = round(Math.max(0, (expenseByOrder.get(group.orderId) ?? 0) - group.total));
-      if (borne <= 0.009) continue;
-      group.borneAmount = borne;
-      orderBorneTotal = round(orderBorneTotal + borne);
-      const stages = new Map<string, { amount: number; indexes: number[] }>();
+      const stages = new Map<string, { allocated: number; expense: number; indexes: number[] }>();
       group.lines.forEach((line, index) => {
-        const key = line.stageName ? `${line.stageSequence ?? ""}|${String(line.stageName)}` : "none";
-        const stage = stages.get(key) ?? { amount: 0, indexes: [] };
-        stage.amount = round(stage.amount + Number(line.amount));
+        const key = `${group.orderId}|${String(line.orderStageId ?? "none")}`;
+        const stage = stages.get(key) ?? { allocated: 0, expense: expenseByStage.get(key) ?? 0, indexes: [] };
+        stage.allocated = round(stage.allocated + Number(line.amount));
         stage.indexes.push(index);
         stages.set(key, stage);
       });
-      const stageShares = distributeProportionally(borne, [...stages.entries()].map(([key, stage]) => ({ key, value: stage.amount })));
-      if (!stageShares.length) { group.lines[0]!.borneAmount = borne; continue; }
-      for (const stageShare of stageShares) {
-        const stage = stages.get(stageShare.key)!;
-        const lineShares = distributeProportionally(stageShare.amount, stage.indexes.map(index => ({ key: String(index), value: Number(group.lines[index]!.amount) })));
-        for (const lineShare of lineShares) group.lines[Number(lineShare.key)]!.borneAmount = lineShare.amount;
+      let groupBorne = 0;
+      for (const stage of stages.values()) {
+        const borne = round(Math.max(0, stage.expense - stage.allocated));
+        if (borne <= 0.009) continue;
+        groupBorne = round(groupBorne + borne);
+        const shares = distributeProportionally(borne, stage.indexes.map(index => ({ key: String(index), value: Number(group.lines[index]!.amount) })));
+        for (const share of shares) group.lines[Number(share.key)]!.borneAmount = share.amount;
+        const covered = round(shares.reduce((sum, share) => sum + share.amount, 0));
+        const firstIndex = stage.indexes[0]!;
+        if (covered < borne - 0.009) group.lines[firstIndex]!.borneAmount = round(Number(group.lines[firstIndex]!.borneAmount ?? 0) + (borne - covered));
       }
+      group.borneAmount = groupBorne;
+      orderBorneTotal = round(orderBorneTotal + groupBorne);
     }
     const pay = payment.rows[0];
     const gross = round(Number(pay.gross_amount) || Number(pay.amount));
