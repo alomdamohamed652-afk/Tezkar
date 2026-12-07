@@ -4,8 +4,9 @@ import {api} from "../../lib/api";
 import {Sidebar,usePermissions} from "../../components/sidebar";
 import {formatMoney} from "../../lib/format";
 import {SearchableSelect} from "../../components/searchable-select";
+import {BarcodeScanInput} from "../../components/barcode-scan";
 
-type Item={id:string;code:string;name:string};
+type Item={id:string;code:string;name:string;barcode?:string|null};
 type Location=Item&{warehouse_id:string};
 type Warehouse=Item&{warehouse_type:string};
 type Receipt={id:string;code:string;receipt_date:string;source:string;line_count:number;total_cost:number|null;pending_cost_count:number;created_at:string};
@@ -46,6 +47,7 @@ export default function ReceiptsPage(){
  const warehouseOptions=useMemo(()=>warehouses.map(x=>({value:x.id,label:x.name,meta:x.warehouse_type})),[warehouses]);
  function update(i:number,key:keyof Line,value:string){setLines(v=>v.map((x,n)=>n===i?{...x,[key]:value}:x))}
  function addLine(){setLines(v=>[...v,{productId:"",warehouseId:"",locationId:"",quantity:"",unitCost:"",batchCode:"",weight:""}])}
+ function scanProduct(product:Item){setLines(current=>{const index=current.findIndex(line=>!line.productId);if(index>=0)return current.map((line,position)=>position===index?{...line,productId:product.id}:line);return [...current,{productId:product.id,warehouseId:"",locationId:"",quantity:"",unitCost:"",batchCode:"",weight:""}]})}
  function removeLine(i:number){setLines(v=>v.filter((_,n)=>n!==i))}
  const submitKey=useRef(crypto.randomUUID());
  async function submit(e:FormEvent){e.preventDefault();setSaving(true);setError("");try{
@@ -57,6 +59,7 @@ export default function ReceiptsPage(){
  {(has("warehouse.move")||has("warehouse.receipt.create"))&&<form className="card form-card" onSubmit={submit}><div className="card-header"><div><h2 className="card-title">تسجيل استلام جديد</h2><div className="form-hint">كل استلام له رقم REC، ويمكن أن يحتوي على أكثر من صنف.</div></div></div>
   <div className="form-grid"><label>تاريخ الاستلام<input type="date" value={receiptDate} onChange={e=>setReceiptDate(e.target.value)} required/></label><label>المصدر / المورد<input value={source} onChange={e=>setSource(e.target.value)} placeholder="مثال: مورد القماش" required/></label><label style={{gridColumn:"1/-1"}}>ملاحظات<input value={notes} onChange={e=>setNotes(e.target.value)}/></label></div>
   <div className="card-body"><div className="section-title"><strong>الأصناف المستلمة</strong><button type="button" className="secondary-btn" onClick={addLine}>+ إضافة صنف</button></div>
+   <BarcodeScanInput products={products} onScan={scanProduct} hint="الباركود يحدد الصنف في أول سطر فاضي، أو يضيف سطر استلام جديد."/>
    <div className="stage-editor-list">{lines.map((x,i)=>{const loc=locations.filter(l=>l.warehouse_id===x.warehouseId);return <div className="stage-editor-row" key={i}>
     <div><span className="field-caption">الصنف</span><SearchableSelect value={x.productId} onChange={v=>update(i,"productId",v)} options={productOptions} placeholder="اختر الصنف"/></div>
     <div><span className="field-caption">المخزن</span><SearchableSelect value={x.warehouseId} onChange={v=>{update(i,"warehouseId",v);update(i,"locationId","")}} options={warehouseOptions} placeholder="اختر المخزن"/></div>
