@@ -599,7 +599,7 @@ async function buildSettlementReceipt(paymentId: string) {
       allocatedTotal: allocated,
       orderBorneTotal,
       generalAmount,
-      unallocatedAmount: round(Math.max(0, gross - allocated - orderBorneTotal - generalAmount))
+      unallocatedAmount: round(Math.max(0, gross - allocated - orderBorneTotal))
     }};
 }
 
