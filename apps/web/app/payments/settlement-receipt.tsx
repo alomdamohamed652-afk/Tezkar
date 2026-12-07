@@ -22,6 +22,7 @@ export type SettlementReceipt = {
     orderCode: string | null;
     orderName: string | null;
     total: number;
+    borneAmount: number;
     lines: Array<{
       productionId: string;
       productionCode: string;
@@ -30,9 +31,12 @@ export type SettlementReceipt = {
       stageSequence: number | null;
       stageName: string | null;
       amount: number;
+      borneAmount: number;
     }>;
   }>;
   allocatedTotal: number;
+  orderBorneTotal: number;
+  generalAmount: number;
   unallocatedAmount: number;
 };
 
@@ -76,6 +80,12 @@ export function SettlementReceiptDialog({ receipt, methodLabel, onClose }: { rec
           <div><b>المدفوع فعليًا</b><span>{formatMoney(receipt.payment.amount)} ج.م</span></div>
           <div><b>طريقة الصرف / التاريخ</b><span>{methodLabel || receipt.payment.method} · {new Date(receipt.payment.paidAt).toLocaleDateString("ar-EG")}</span></div>
         </div>
+        <div style={{ margin: "0 0 12px", padding: "10px 14px", border: "1px solid var(--border)", borderRadius: 10, background: "var(--surface-2)", fontSize: 14 }}>
+          <strong>إجمالي التسوية {formatMoney(receipt.payment.amount)} ج.م</strong>
+          {" = "}موزّع على الإنتاج {formatMoney(receipt.allocatedTotal)} ج.م
+          {receipt.orderBorneTotal > 0.009 ? ` + فرق زيادة محمّل على الطلبيات ${formatMoney(receipt.orderBorneTotal)} ج.م` : ""}
+          {receipt.unallocatedAmount > 0.009 ? ` + غير موزع (حساب عام) ${formatMoney(receipt.unallocatedAmount)} ج.م` : ""}
+        </div>
         {receipt.orders.length === 0 && (
           <div className="empty">لم تُوزّع هذه التسوية على سجلات إنتاج. المبلغ كله مسجل على حساب العامل العام.</div>
         )}
@@ -83,7 +93,7 @@ export function SettlementReceiptDialog({ receipt, methodLabel, onClose }: { rec
           <section key={order.orderId ?? "none"} className="card" style={{ marginBottom: 12 }}>
             <div className="card-header">
               <h3 className="card-title">{order.orderCode ? `${order.orderCode} — ${order.orderName ?? ""}` : "إنتاج غير مرتبط بطلبية"}</h3>
-              <strong>إجمالي الطلبية في هذه التسوية: {formatMoney(order.total)} ج.م</strong>
+              <strong>إجمالي الطلبية في هذه التسوية: {formatMoney(order.total + order.borneAmount)} ج.م{order.borneAmount > 0.009 ? ` (منها ${formatMoney(order.borneAmount)} فرق زيادة)` : ""}</strong>
             </div>
             <div className="table-wrap">
               <table>
@@ -98,7 +108,9 @@ export function SettlementReceiptDialog({ receipt, methodLabel, onClose }: { rec
                       <td className="money">{formatMoney(line.amount)}</td>
                     </tr>
                   ))}
-                  <tr><th colSpan={4}>إجمالي الطلبية</th><th className="money">{formatMoney(order.total)}</th></tr>
+                  {order.borneAmount > 0.009 && <tr><th colSpan={4}>إجمالي الإنتاج الموزّع</th><th className="money">{formatMoney(order.total)}</th></tr>}
+                  {order.borneAmount > 0.009 && <tr><th colSpan={4}>فرق زيادة التسوية (موزّع على مراحل الطلبية)</th><th className="money">{formatMoney(order.borneAmount)}</th></tr>}
+                  <tr><th colSpan={4}>إجمالي الطلبية{order.borneAmount > 0.009 ? " شامل الفرق" : ""}</th><th className="money">{formatMoney(order.total + order.borneAmount)}</th></tr>
                 </tbody>
               </table>
             </div>
@@ -110,18 +122,21 @@ export function SettlementReceiptDialog({ receipt, methodLabel, onClose }: { rec
             {receipt.orders.map((order) => (
               <div key={"st-" + (order.orderId ?? "none")} className="table-wrap">
                 <table>
-                  <thead><tr><th colSpan={2}>{order.orderCode ? `${order.orderCode} — ${order.orderName ?? ""}` : "إنتاج غير مرتبط بطلبية"}</th></tr></thead>
+                  <thead><tr><th>{order.orderCode ? `${order.orderCode} — ${order.orderName ?? ""}` : "إنتاج غير مرتبط بطلبية"}</th><th>الموزّع على المرحلة</th>{order.borneAmount > 0.009 && <th>فرق زيادة التسوية</th>}<th>الإجمالي</th></tr></thead>
                   <tbody>
-                    {stageTotals(order.lines).map((st) => <tr key={st.key}><td>{st.label}</td><td className="money">{formatMoney(st.total)}</td></tr>)}
-                    <tr><th>إجمالي الطلبية</th><th className="money">{formatMoney(order.total)}</th></tr>
+                    {stageTotals(order.lines).map((st) => <tr key={st.key}><td>{st.label}</td><td className="money">{formatMoney(st.total)}</td>{order.borneAmount > 0.009 && <td className="money">{st.borne > 0.009 ? formatMoney(st.borne) : "—"}</td>}<td className="money">{formatMoney(st.total + st.borne)}</td></tr>)}
+                    <tr><th colSpan={order.borneAmount > 0.009 ? 3 : 2}>إجمالي الطلبية</th><th className="money">{formatMoney(order.total + order.borneAmount)}</th></tr>
                   </tbody>
                 </table>
               </div>
             ))}
           </section>
         )}
+        {receipt.orderBorneTotal > 0.009 && (
+          <p><strong>فرق زيادة التسوية المحمّل على الطلبيات: {formatMoney(receipt.orderBorneTotal)} ج.م</strong> (موزّع على الطلبيات ومراحلها أعلاه، ونفس التوزيع مسجل في المصروفات)</p>
+        )}
         {receipt.unallocatedAmount > 0.009 && (
-          <p className="form-hint">مبلغ غير موزع على إنتاج (حساب عام / فروق): {formatMoney(receipt.unallocatedAmount)} ج.م</p>
+          <p className="form-hint">مبلغ غير موزع على إنتاج (حساب عام): {formatMoney(receipt.unallocatedAmount)} ج.م</p>
         )}
         <p><strong>إجمالي ما وُزّع على الإنتاج: {formatMoney(receipt.allocatedTotal)} ج.م</strong></p>
         {shareError && <div className="alert error">{shareError}</div>}
