@@ -5,6 +5,7 @@ import {useCallback,useEffect,useState} from "react";
 import {api} from "../../lib/api";
 import {Sidebar,usePermissions} from "../../components/sidebar";
 import {formatMoney} from "../../lib/format";
+import {SearchableSelect} from "../../components/searchable-select";
 import {SettlementReceiptDialog,type SettlementReceipt} from "../payments/settlement-receipt";
 
 type Row={settlementId?:string|null;settlementCode?:string|null;kind:string;kindLabel:string;id:string;code:string;employee:{id:string;code:string;name:string};at:string;amount:number;direction:"IN"|"OUT";method:string|null;methodLabel:string|null;cashAmount:number|null;advanceAmount:number|null;note:string|null;by:string|null};
@@ -27,6 +28,9 @@ export default function SettlementsLedgerPage(){
  const [report,setReport]=useState<Row|null>(null);
  const [receipt,setReceipt]=useState<{data:SettlementReceipt;methodLabel:string}|null>(null);
  const canPay=has("worker_payments.pay");
+ const workerOptions=[{value:"",label:"كل العمال"},...emps.map(x=>({value:x.id,label:x.full_name,meta:x.code}))];
+ const filtered=Boolean(employeeId||kind||from||to);
+ const clearFilters=()=>{setEmployeeId("");setKind("");setFrom("");setTo("");};
  const openRow=async(r:Row)=>{
   if(r.kind==="PAYMENT"&&canPay){
    try{const x=await api<{data:SettlementReceipt}>("/api/worker-payments/"+encodeURIComponent(r.id)+"/settlement-receipt");setReceipt({data:x.data,methodLabel:r.methodLabel??""});return}
@@ -55,12 +59,16 @@ export default function SettlementsLedgerPage(){
   <header className="topbar no-print"><div><h1 className="page-title">دفتر التسويات</h1><p className="page-subtitle">كل دفعات العمال وتسويات المستحقات والتسويات الإدارية في مكان واحد. الدفعة والتسوية المرتبطة بها تظهران في صف واحد. للقراءة فقط، ولا يمكن حذف أي سطر منه.</p></div></header>
   <section className="content">
    {error&&<div className="alert error no-print">{error}</div>}
-   <section className="card no-print"><div className="form-grid" style={{padding:16}}>
-    <label>العامل<select value={employeeId} onChange={e=>setEmployeeId(e.target.value)}><option value="">كل العمال</option>{emps.map(x=><option key={x.id} value={x.id}>{x.full_name} ({x.code})</option>)}</select></label>
+   <section className="card no-print ledger-filter-card">
+    <div className="card-header"><div><h2 className="card-title">تصفية السجل</h2><div className="form-hint">اختار العامل بالبحث باسمه أو بكوده، أو صفّي حسب النوع والفترة.</div></div></div>
+    <div className="ledger-filters">
+    <label>العامل<SearchableSelect value={employeeId} onChange={setEmployeeId} options={workerOptions} placeholder="كل العمال" searchPlaceholder="ابحث بالاسم أو كود الموظف" matchValue={false} ariaLabel="اختيار العامل"/></label>
     <label>النوع<select value={kind} onChange={e=>setKind(e.target.value)}>{Object.entries(KINDS).map(([k,v])=><option key={k} value={k}>{v}</option>)}</select></label>
     <label>من تاريخ<input type="date" value={from} onChange={e=>setFrom(e.target.value)}/></label>
     <label>إلى تاريخ<input type="date" value={to} onChange={e=>setTo(e.target.value)}/></label>
-   </div></section>
+    <div className="ledger-filter-actions"><button type="button" className="secondary-btn" onClick={clearFilters} disabled={!filtered}>مسح التصفية</button></div>
+    </div>
+   </section>
    <section className="card no-print"><div className="card-header"><div><h2 className="card-title">السجل</h2><div className="form-hint">{loading?"جارٍ التحميل…":"عرض "+rows.length+" من "+total+" سطر، الأحدث أولًا."}</div></div></div>
     <div className="table-wrap"><table><thead><tr><th>التاريخ</th><th>الكود</th><th>العامل</th><th>النوع</th><th>الإجمالي</th><th>نقدي/تحويل</th><th>خصم سلفة</th><th>الطريقة</th><th>بواسطة</th><th></th></tr></thead><tbody>
      {rows.length===0&&!loading&&<tr><td colSpan={10}><div className="empty-state">لا توجد سجلات بهذه التصفية.</div></td></tr>}
