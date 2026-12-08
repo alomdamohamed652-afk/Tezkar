@@ -5,8 +5,12 @@ import { createPortal } from "react-dom";
 
 type Option={value:string;label:string;meta?:string};
 
-export function SearchableSelect({value,onChange,options,placeholder="اختر...",searchPlaceholder="ابحث...",disabled=false,ariaLabel}:{
- value:string; onChange:(value:string)=>void; options:Option[]; placeholder?:string; searchPlaceholder?:string; disabled?:boolean; ariaLabel?:string;
+// Arabic-friendly matching: ignore tashkeel and tatweel, and treat alef/ya/ta-marbuta variants as the same letter,
+// so searching "احمد" finds "أحمد" and "مصطفي" finds "مصطفى".
+const normalize=(text:string)=>text.toLocaleLowerCase("ar-EG").replace(/[\u064B-\u0652\u0640]/g,"").replace(/[أإآٱ]/g,"ا").replace(/ى/g,"ي").replace(/ة/g,"ه");
+
+export function SearchableSelect({value,onChange,options,placeholder="اختر...",searchPlaceholder="ابحث...",disabled=false,ariaLabel,matchValue=true}:{
+ value:string; onChange:(value:string)=>void; options:Option[]; placeholder?:string; searchPlaceholder?:string; disabled?:boolean; ariaLabel?:string; matchValue?:boolean;
 }){
  const [open,setOpen]=useState(false);
  const [query,setQuery]=useState("");
@@ -24,7 +28,7 @@ export function SearchableSelect({value,onChange,options,placeholder="اختر..
   return()=>document.removeEventListener("mousedown",fn);
  },[]);
  const current=options.find(x=>x.value===value);
- const filtered=useMemo(()=>{const q=query.trim().toLocaleLowerCase("ar-EG");if(!q)return options;return options.filter(x=>(x.label+" "+(x.meta??"")+" "+x.value).toLocaleLowerCase("ar-EG").includes(q))},[options,query]);
+ const filtered=useMemo(()=>{const q=normalize(query);if(!q)return options;return options.filter(x=>normalize(x.label+" "+(x.meta??"")+(matchValue?" "+x.value:"")).includes(q))},[options,query,matchValue]);
  useEffect(()=>setActiveIndex(i=>Math.min(i,Math.max(0,filtered.length-1))),[filtered.length]);
  useEffect(()=>{if(open)searchRef.current?.focus()},[open]);
  const choose=(option:Option)=>{onChange(option.value);setOpen(false);setQuery("");setActiveIndex(0)};
