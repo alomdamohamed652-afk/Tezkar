@@ -8,17 +8,50 @@ import { hashPassword } from "../auth/auth.service.js";
 import { authenticateRequest } from "../auth/auth.middleware.js";
 import { requirePermission } from "../rbac/permission.guard.js";
 
+// An account can hold more than one role. roleCodes[] is the current field;
+// roleCode stays accepted so older screens and scripts keep working.
+const roleCodesSchema=z.array(z.string().trim().min(2).max(60)).max(20);
 const createUserSchema=z.object({
  username:z.string().trim().min(3).max(100).regex(/^[a-zA-Z0-9._-]+$/),
  password:z.string().min(12).max(200),
  employeeId:z.string().uuid().nullable().optional(),
- roleCode:z.string().trim().min(2).max(60)
-});
+ roleCode:z.string().trim().min(2).max(60).optional(),
+ roleCodes:roleCodesSchema.optional()
+}).refine(value=>resolveRoleCodes(value).length>0,{message:"اختر دورًا واحدًا على الأقل",path:["roleCodes"]});
 const editUserSchema=z.object({
  employeeId:z.string().uuid().nullable().optional(),
  roleCode:z.string().trim().min(2).max(60).optional(),
+ roleCodes:roleCodesSchema.optional(),
  isActive:z.boolean().optional()
-});
+}).refine(value=>(value.roleCode===undefined&&value.roleCodes===undefined)||resolveRoleCodes(value).length>0,{message:"اختر دورًا واحدًا على الأقل",path:["roleCodes"]});
+
+// roleCode and roleCodes are merged into one de-duplicated list so both shapes
+// produce the same set of user_roles rows.
+function resolveRoleCodes(input:{roleCode?:string|undefined;roleCodes?:string[]|undefined}):string[]{
+ const codes=[...(input.roleCodes??[]),...(input.roleCode?[input.roleCode]:[])];
+ return [...new Set(codes.map(code=>code.trim()).filter(Boolean))];
+}
+
+// Roles are resolved inside the caller's transaction. Every role that is not the
+// plain worker role still needs the system permission admin, exactly as the
+// single-role path required.
+async function resolveAssignableRoles(client: import("pg").PoolClient, actorUserId: string, codes: string[]) {
+ const result=await client.query(
+  `SELECT r.id,r.code,
+          EXISTS(SELECT 1 FROM role_permissions rp JOIN permissions p ON p.id=rp.permission_id
+                  WHERE rp.role_id=r.id AND p.code IN ('rbac.manage','users.manage_roles')) AS manages_rbac
+     FROM roles r WHERE r.code=ANY($1::text[]) AND r.is_active=TRUE`,
+  [codes]
+ );
+ const byCode=new Map(result.rows.map((row:{id:string;code:string;manages_rbac:boolean})=>[row.code,row]));
+ const missing=codes.filter(code=>!byCode.has(code));
+ if(missing.length)throw new AppError("ROLE_NOT_FOUND","الدور غير موجود أو غير نشط: "+missing.join("، "),422);
+ for(const code of codes){
+  const role=byCode.get(code)!;
+  if(String(role.code).toLowerCase()!=="worker"||role.manages_rbac)await assertSystemPermissionAdmin(actorUserId);
+ }
+ return codes.map(code=>byCode.get(code)!);
+}
 
 async function assertSystemPermissionAdmin(userId: string) {
  const result=await pool.query(
@@ -96,24 +129,16 @@ export async function userRoutes(app: FastifyInstance){
  app.post("/api/users",{preHandler:[authenticateRequest,requirePermission("users.create")]},async(request,reply)=>{
   const parsed=createUserSchema.safeParse(request.body);
   if(!parsed.success) throw new AppError("VALIDATION_ERROR","بيانات المستخدم غير صحيحة",422);
+  const roleCodes=resolveRoleCodes(parsed.data);
   const row=await withTransaction(async client=>{
-   const role=await client.query(
-    `SELECT r.id,r.code,r.is_system,
-            EXISTS(SELECT 1 FROM role_permissions rp JOIN permissions p ON p.id=rp.permission_id
-                    WHERE rp.role_id=r.id AND p.code IN ('rbac.manage','users.manage_roles')) AS manages_rbac
-       FROM roles r WHERE r.code=$1 AND r.is_active=TRUE`,
-    [parsed.data.roleCode]
-   );
-   if(!role.rowCount) throw new AppError("ROLE_NOT_FOUND","الدور غير موجود أو غير نشط",422);
-   if(String(role.rows[0].code).toLowerCase()!=="worker"||role.rows[0].manages_rbac)
-     await assertSystemPermissionAdmin(request.user!.userId);
+   const roles=await resolveAssignableRoles(client,request.user!.userId,roleCodes);
    if(parsed.data.employeeId){const employee=await client.query("SELECT id FROM employees WHERE id=$1 AND is_active=TRUE",[parsed.data.employeeId]);if(!employee.rowCount)throw new AppError("EMPLOYEE_NOT_FOUND","الموظف غير موجود أو غير نشط",422);}
    try{
     const user=await client.query("INSERT INTO users(username,password_hash,employee_id) VALUES($1,$2,$3) RETURNING id,code,username,employee_id,is_active,created_at",[parsed.data.username,hashPassword(parsed.data.password),parsed.data.employeeId??null]);
     const created=user.rows[0];
-    await client.query("INSERT INTO user_roles(user_id,role_id) VALUES($1,$2)",[created.id,role.rows[0].id]);
-    await writeAudit(client,{actorUserId:request.user!.userId,actorEmployeeId:request.user!.employeeId,action:"create",module:"iam",entityType:"user",entityId:created.id,afterData:{...created,roleCode:parsed.data.roleCode},ipAddress:request.ip,userAgent:request.headers["user-agent"]??null});
-    return created;
+    await client.query("INSERT INTO user_roles(user_id,role_id) SELECT $1,unnest($2::uuid[])",[created.id,roles.map(role=>role.id)]);
+    await writeAudit(client,{actorUserId:request.user!.userId,actorEmployeeId:request.user!.employeeId,action:"create",module:"iam",entityType:"user",entityId:created.id,afterData:{...created,roleCodes},ipAddress:request.ip,userAgent:request.headers["user-agent"]??null});
+    return {...created,role_codes:roleCodes};
    }catch(error){if((error as {code?:string}).code==="23505")throw new AppError("USERNAME_EXISTS","اسم المستخدم مستخدم بالفعل",409);throw error;}
   });
   return reply.code(201).send({data:row});
@@ -194,7 +219,14 @@ export async function userRoutes(app: FastifyInstance){
    const before=await client.query("SELECT id,code,username,employee_id,is_active,is_bootstrap FROM users WHERE id=$1 FOR UPDATE",[id]);
    if(!before.rowCount)throw new AppError("USER_NOT_FOUND","المستخدم غير موجود",404);
    if(before.rows[0].is_bootstrap)throw new AppError("BOOTSTRAP_LOCKED","حساب الإعداد الأولي لا يمكن إدارته من هنا",409);
-   if(parsed.data.roleCode){await assertSystemPermissionAdmin(request.user!.userId);const role=await client.query("SELECT id,code FROM roles WHERE code=$1 AND is_active=TRUE",[parsed.data.roleCode]);if(!role.rowCount)throw new AppError("ROLE_NOT_FOUND","الدور غير موجود أو غير نشط",422);await client.query("DELETE FROM user_roles WHERE user_id=$1",[id]);await client.query("INSERT INTO user_roles(user_id,role_id) VALUES($1,$2)",[id,role.rows[0].id]);}
+   if(parsed.data.roleCode||parsed.data.roleCodes){
+    // Replacing the role set stays restricted to the system permission admin, the
+    // same guard the single-role edit always applied.
+    await assertSystemPermissionAdmin(request.user!.userId);
+    const roles=await resolveAssignableRoles(client,request.user!.userId,resolveRoleCodes(parsed.data));
+    await client.query("DELETE FROM user_roles WHERE user_id=$1",[id]);
+    await client.query("INSERT INTO user_roles(user_id,role_id) SELECT $1,unnest($2::uuid[])",[id,roles.map(role=>role.id)]);
+   }
    if(parsed.data.employeeId!==undefined){if(parsed.data.employeeId){const emp=await client.query("SELECT id FROM employees WHERE id=$1 AND is_active=TRUE",[parsed.data.employeeId]);if(!emp.rowCount)throw new AppError("EMPLOYEE_NOT_FOUND","الموظف غير موجود أو غير نشط",422);}await client.query("UPDATE users SET employee_id=$1,updated_at=now() WHERE id=$2",[parsed.data.employeeId,id]);}
    if(parsed.data.isActive!==undefined){
     if(parsed.data.isActive){
