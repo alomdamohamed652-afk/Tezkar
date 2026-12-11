@@ -97,6 +97,250 @@ async function getEntry(client: import("pg").PoolClient, id: string, lock = fals
 
 
 
+// Shared approval workflow for a pending production entry.
+//
+// The approve endpoint and the direct-approval path used when production is
+// registered both run this function inside their own transaction, so the two
+// paths can never drift: the good quantity (gross minus recorded scrap), the
+// recalculated earning, the PRODUCTION_APPROVAL ledger credit, the warehouse
+// receipt with its cost lot, the order-stage completed quantity and the audit
+// row are written the same way.
+//
+// allowSelfApproval is only true on the direct-approval path: an account that
+// holds production.direct_approve registers production and approves it in one
+// step, so the "you cannot approve a record you registered yourself" guard
+// would block the very capability that permission grants.
+async function approveProductionEntry(client: import("pg").PoolClient, options: {
+  entryId: string;
+  actorUserId: string;
+  actorEmployeeId: string | null;
+  ipAddress: string | null;
+  userAgent: string | null;
+  allowSelfApproval?: boolean;
+  directApproval?: boolean;
+  auditAction?: string;
+}) {
+  const id = options.entryId;
+  const actorUserId = options.actorUserId;
+  const actorEmployeeId = options.actorEmployeeId;
+  const ipAddress = options.ipAddress;
+  const userAgent = options.userAgent;
+  // Use the same employee -> production-entry lock order as employee-level
+  // production closures. This serializes approval with closure snapshots and
+  // prevents an approval started earlier from receiving a pre-closure
+  // transaction timestamp while being omitted from the closure snapshot.
+  const identity = await client.query(
+    "SELECT employee_id FROM production_entries WHERE id=$1",
+    [id]
+  );
+  if (!identity.rowCount) throw new AppError("PRODUCTION_NOT_FOUND", "سجل الإنتاج غير موجود", 404);
+  await client.query("SELECT id FROM employees WHERE id=$1 FOR UPDATE", [identity.rows[0].employee_id]);
+
+  const current = await getEntry(client, id, true);
+  if (!current) throw new AppError("PRODUCTION_NOT_FOUND", "سجل الإنتاج غير موجود", 404);
+  if (current.employee_id !== identity.rows[0].employee_id) {
+    throw new AppError("PRODUCTION_EMPLOYEE_CHANGED", "تغير الموظف المرتبط بسجل الإنتاج؛ أعد المحاولة", 409);
+  }
+  if (current.status !== "PENDING") {
+    throw new AppError("INVALID_STATUS", "لا يمكن اعتماد سجل الإنتاج إلا إذا كان في حالة انتظار", 409);
+  }
+  await assertAccountingPeriodOpen(client, current.work_date instanceof Date ? current.work_date.toISOString().slice(0,10) : String(current.work_date).slice(0,10));
+  if (!options.allowSelfApproval && current.submitted_by === actorUserId) {
+    throw new AppError("SELF_APPROVAL", "لا يمكنك اعتماد سجل إنتاج قمت بتسجيله بنفسك", 409);
+  }
+
+  if (!current.warehouse_id || !current.location_id) {
+    throw new AppError("PRODUCTION_DESTINATION_REQUIRED", "الإنتاج القديم لا يحتوي على وجهة مخزنية؛ لا يمكن إدخاله للمخزن قبل تحديد الوجهة", 409);
+  }
+
+  const destination = await client.query(
+    "SELECT l.id,l.warehouse_id FROM warehouse_locations l JOIN warehouses w ON w.id=l.warehouse_id WHERE l.id=$1 AND l.warehouse_id=$2 AND l.is_active=TRUE AND w.is_active=TRUE",
+    [current.location_id, current.warehouse_id]
+  );
+  if (!destination.rowCount) throw new AppError("DESTINATION_NOT_FOUND", "وجهة الإنتاج غير موجودة أو غير نشطة", 409);
+
+  // Match warehouse movement lock order: serialize all stock mutations by product
+  // before locking/inserting a location balance. This also protects the
+  // first production receipt when no stock_balances row exists yet.
+  const stockProduct = await client.query(
+    "SELECT id FROM products WHERE id=$1 AND is_active=TRUE AND track_inventory=TRUE FOR UPDATE",
+    [current.product_id]
+  );
+  if (!stockProduct.rowCount) {
+    throw new AppError("PRODUCT_NOT_INVENTORIED", "المنتج غير موجود أو غير متابع مخزنيًا", 409);
+  }
+
+  const scrapResult = await client.query(
+    "SELECT COALESCE(SUM(quantity),0) AS quantity FROM production_scrap_records WHERE production_entry_id=$1",
+    [id]
+  );
+  const recordedScrapQuantity = Number(scrapResult.rows[0]?.quantity ?? 0);
+  if (recordedScrapQuantity > Number(current.quantity) + 1e-9) {
+    throw new AppError("SCRAP_EXCEEDS_PRODUCTION", "إجمالي الهالك المسجل يتجاوز كمية الإنتاج", 409);
+  }
+  // Production quantity is the gross processed amount. Only good units enter
+  // the regular warehouse; pre-approval scrap was already received separately.
+  const grossQuantity = Number(current.quantity);
+  const methodSnapshot = String(current.wage_type_method_snapshot ?? "");
+  const goodQuantity = Math.max(0, grossQuantity - recordedScrapQuantity);
+  const approvedEarning = methodSnapshot === "PER_PIECE"
+    ? goodQuantity * Number(current.rate_snapshot)
+    : methodSnapshot === "PER_1000"
+      ? goodQuantity / 1000 * Number(current.rate_snapshot)
+      : Number(current.earning_amount);
+  if (!Number.isFinite(approvedEarning) || approvedEarning < 0) {
+    throw new AppError("EARNING_CALCULATION_ERROR", "تعذر حساب مستحق الإنتاج الصالح بعد خصم الهالك", 409);
+  }
+  await client.query("UPDATE production_entries SET earning_amount=$1, updated_at=now() WHERE id=$2", [approvedEarning, id]);
+  const totalLaborCost = approvedEarning + Number(current.bonus_amount ?? 0) - Number(current.deduction_amount ?? 0);
+  const productionUnitCost = goodQuantity > 0 ? Math.max(0,totalLaborCost) / goodQuantity : 0;
+  const goodInventoryValue = goodQuantity * productionUnitCost;
+  const lockedBalance = await client.query(
+    "SELECT quantity,inventory_value,avg_unit_cost FROM stock_balances WHERE product_id=$1 AND warehouse_id=$2 AND location_id=$3 FOR UPDATE",
+    [current.product_id, current.warehouse_id, current.location_id]
+  );
+  const currentBalance = Number(lockedBalance.rows[0]?.quantity ?? 0);
+  const currentValue = Number(lockedBalance.rows[0]?.inventory_value ?? 0);
+  const currentAvg = Number(lockedBalance.rows[0]?.avg_unit_cost ?? 0);
+  if (goodQuantity > 0) {
+    const nextBalance = currentBalance + goodQuantity;
+    const nextValue = currentValue + goodInventoryValue;
+    const nextAvg = nextBalance > 0 ? nextValue / nextBalance : currentAvg;
+    if (lockedBalance.rowCount) {
+      await client.query(
+        "UPDATE stock_balances SET quantity=$1,avg_unit_cost=$2,inventory_value=$3,updated_at=now() WHERE product_id=$4 AND warehouse_id=$5 AND location_id=$6",
+        [nextBalance,nextAvg,nextValue,current.product_id,current.warehouse_id,current.location_id]
+      );
+    } else {
+      await client.query(
+        "INSERT INTO stock_balances(product_id,warehouse_id,location_id,quantity,avg_unit_cost,inventory_value) VALUES($1,$2,$3,$4,$5,$6)",
+        [current.product_id,current.warehouse_id,current.location_id,goodQuantity,productionUnitCost,goodInventoryValue]
+      );
+    }
+    await client.query(
+      `INSERT INTO stock_movements(
+         movement_type,product_id,warehouse_id,location_id,quantity,unit_id,unit_cost,total_cost,order_id,order_stage_id,
+         notes,created_by,reference_type,reference_id
+       )
+       VALUES('IN',$1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,'PRODUCTION',$12)
+       ON CONFLICT DO NOTHING`,
+      [
+        current.product_id,current.warehouse_id,current.location_id,goodQuantity,current.unit_id,
+        productionUnitCost,goodInventoryValue,current.order_id??null,current.order_stage_id??null,
+        "إدخال الإنتاج الصالح بعد استبعاد الهالك "+current.code,actorUserId,id
+      ]
+    );
+  }
+
+  const updated = await client.query(
+    `UPDATE production_entries
+        SET status='APPROVED',approved_by=$1,approved_at=now(),updated_at=now()
+      WHERE id=$2
+      RETURNING *`,
+    [actorUserId, id]
+  );
+
+  if (current.order_stage_id) {
+    const stageUpdate=await client.query(
+      `UPDATE order_stages
+          SET completed_quantity=completed_quantity+$1,
+              status=CASE
+                WHEN planned_quantity IS NOT NULL AND completed_quantity+$1 >= planned_quantity THEN 'COMPLETED'
+                WHEN status='PENDING' THEN 'IN_PROGRESS'
+                ELSE status
+              END,
+              completed_at=CASE
+                WHEN planned_quantity IS NOT NULL AND completed_quantity+$1 >= planned_quantity THEN COALESCE(completed_at,now())
+                ELSE completed_at
+              END
+        WHERE id=$2
+        RETURNING id,order_id,completed_quantity,status`,
+      [goodQuantity,current.order_stage_id]
+    );
+    if(!stageUpdate.rowCount) throw new AppError("ORDER_STAGE_NOT_FOUND","مرحلة الطلب المرتبطة بالإنتاج غير موجودة",409);
+    const orderCompletion=await client.query(
+      `SELECT COUNT(*)::int AS total,
+              COUNT(*) FILTER (WHERE status='COMPLETED')::int AS completed
+         FROM order_stages
+        WHERE order_id=$1 AND status<>'CANCELLED'`,
+      [stageUpdate.rows[0].order_id]
+    );
+    if(Number(orderCompletion.rows[0]?.total||0)>0 &&
+       Number(orderCompletion.rows[0]?.total||0)===Number(orderCompletion.rows[0]?.completed||0)){
+      await client.query(
+        "UPDATE production_orders SET status='COMPLETED',updated_at=now() WHERE id=$1 AND status NOT IN ('CANCELLED','COMPLETED')",
+        [stageUpdate.rows[0].order_id]
+      );
+    }
+  }
+
+  if (goodQuantity > 0) {
+    await createInventoryLot(client,{
+      productId:current.product_id,
+      warehouseId:current.warehouse_id,
+      locationId:current.location_id,
+      quantity:goodQuantity,
+      unitCost:productionUnitCost,
+      batchCode:current.code,
+      sourceType:"PRODUCTION",
+      sourceId:id
+    });
+  }
+
+  await client.query(
+    `INSERT INTO employee_earnings_ledger(
+       employee_id,entry_type,credit_amount,production_entry_id,created_by,notes
+     )
+     VALUES($1,'PRODUCTION_APPROVAL',$2,$3,$4,'Approved production earning')
+     ON CONFLICT DO NOTHING`,
+    [current.employee_id, approvedEarning, id, actorUserId]
+  );
+
+  // Advance repayment is intentionally not posted when production is approved.
+  // It is settled when the employee is actually paid, so production cost remains gross
+  // and the cash-custody payout can be split into gross due and advance recovery.
+  const adjustments = await client.query(
+    `SELECT id,adjustment_type,amount,reason
+       FROM employee_earnings_adjustments
+      WHERE production_entry_id=$1 AND ledger_id IS NULL
+      ORDER BY created_at,id
+      FOR UPDATE`,
+    [id]
+  );
+  for (const adjustment of adjustments.rows) {
+    const credit = adjustment.adjustment_type === "BONUS" ? Number(adjustment.amount) : 0;
+    const debit = adjustment.adjustment_type === "DEDUCTION" ? Number(adjustment.amount) : 0;
+    const ledger = await client.query(
+      `INSERT INTO employee_earnings_ledger(
+         employee_id,entry_type,credit_amount,debit_amount,production_entry_id,created_by,notes
+       ) VALUES($1,'ADJUSTMENT',$2,$3,$4,$5,$6)
+       RETURNING id`,
+      [current.employee_id,credit,debit,null,actorUserId,adjustment.reason]
+    );
+    await client.query("UPDATE employee_earnings_adjustments SET ledger_id=$1 WHERE id=$2",[ledger.rows[0].id,adjustment.id]);
+  }
+
+  const workerSettlementDifferenceAllocations=await allocatePendingWorkerPaymentDifferencesForProduction(
+    client,current.employee_id,id,actorUserId
+  );
+
+  await writeAudit(client, {
+    actorUserId: actorUserId,
+    actorEmployeeId: actorEmployeeId,
+    action: options.auditAction ?? "approve",
+    module: "production",
+    entityType: "production_entry",
+    entityId: id,
+    beforeData: current,
+    afterData: updated.rows[0],
+    metadata:{workerSettlementDifferenceAllocations,...(options.directApproval?{directApproval:true}:{})},
+    ipAddress: ipAddress,
+    userAgent: userAgent
+  });
+
+  return updated.rows[0];
+}
+
 export async function productionRoutes(app: FastifyInstance) {
   app.get("/api/production/destinations", {
     preHandler: [authenticateRequest, requirePermission("production.create")]
@@ -849,7 +1093,22 @@ payment_totals.paid_amount,
         userAgent: request.headers["user-agent"] ?? null
       });
 
-      return created;
+      // Direct approval: an account holding production.direct_approve records
+      // production and approves it in the same transaction, so the entry never
+      // waits in the approval queue. Every other account keeps the normal
+      // PENDING flow untouched.
+      const directApproval = await hasPermission(client, request.user!.userId, "production.direct_approve");
+      if (!directApproval) return created;
+      return approveProductionEntry(client, {
+        entryId: created.id,
+        actorUserId: request.user!.userId,
+        actorEmployeeId: request.user!.employeeId ?? null,
+        ipAddress: request.ip,
+        userAgent: request.headers["user-agent"] ?? null,
+        allowSelfApproval: true,
+        directApproval: true,
+        auditAction: "approve_direct"
+      });
     });
 
     return reply.code(201).send({ data: row });
@@ -1095,222 +1354,13 @@ payment_totals.paid_amount,
   }, async (request) => {
     const id = (request.params as { id: string }).id;
 
-    const row = await withTransaction(async (client) => {
-      // Use the same employee -> production-entry lock order as employee-level
-      // production closures. This serializes approval with closure snapshots and
-      // prevents an approval started earlier from receiving a pre-closure
-      // transaction timestamp while being omitted from the closure snapshot.
-      const identity = await client.query(
-        "SELECT employee_id FROM production_entries WHERE id=$1",
-        [id]
-      );
-      if (!identity.rowCount) throw new AppError("PRODUCTION_NOT_FOUND", "سجل الإنتاج غير موجود", 404);
-      await client.query("SELECT id FROM employees WHERE id=$1 FOR UPDATE", [identity.rows[0].employee_id]);
-
-      const current = await getEntry(client, id, true);
-      if (!current) throw new AppError("PRODUCTION_NOT_FOUND", "سجل الإنتاج غير موجود", 404);
-      if (current.employee_id !== identity.rows[0].employee_id) {
-        throw new AppError("PRODUCTION_EMPLOYEE_CHANGED", "تغير الموظف المرتبط بسجل الإنتاج؛ أعد المحاولة", 409);
-      }
-      if (current.status !== "PENDING") {
-        throw new AppError("INVALID_STATUS", "لا يمكن اعتماد سجل الإنتاج إلا إذا كان في حالة انتظار", 409);
-      }
-      await assertAccountingPeriodOpen(client, current.work_date instanceof Date ? current.work_date.toISOString().slice(0,10) : String(current.work_date).slice(0,10));
-      if (current.submitted_by === request.user!.userId) {
-        throw new AppError("SELF_APPROVAL", "لا يمكنك اعتماد سجل إنتاج قمت بتسجيله بنفسك", 409);
-      }
-
-      if (!current.warehouse_id || !current.location_id) {
-        throw new AppError("PRODUCTION_DESTINATION_REQUIRED", "الإنتاج القديم لا يحتوي على وجهة مخزنية؛ لا يمكن إدخاله للمخزن قبل تحديد الوجهة", 409);
-      }
-
-      const destination = await client.query(
-        "SELECT l.id,l.warehouse_id FROM warehouse_locations l JOIN warehouses w ON w.id=l.warehouse_id WHERE l.id=$1 AND l.warehouse_id=$2 AND l.is_active=TRUE AND w.is_active=TRUE",
-        [current.location_id, current.warehouse_id]
-      );
-      if (!destination.rowCount) throw new AppError("DESTINATION_NOT_FOUND", "وجهة الإنتاج غير موجودة أو غير نشطة", 409);
-
-      // Match warehouse movement lock order: serialize all stock mutations by product
-      // before locking/inserting a location balance. This also protects the
-      // first production receipt when no stock_balances row exists yet.
-      const stockProduct = await client.query(
-        "SELECT id FROM products WHERE id=$1 AND is_active=TRUE AND track_inventory=TRUE FOR UPDATE",
-        [current.product_id]
-      );
-      if (!stockProduct.rowCount) {
-        throw new AppError("PRODUCT_NOT_INVENTORIED", "المنتج غير موجود أو غير متابع مخزنيًا", 409);
-      }
-
-      const scrapResult = await client.query(
-        "SELECT COALESCE(SUM(quantity),0) AS quantity FROM production_scrap_records WHERE production_entry_id=$1",
-        [id]
-      );
-      const recordedScrapQuantity = Number(scrapResult.rows[0]?.quantity ?? 0);
-      if (recordedScrapQuantity > Number(current.quantity) + 1e-9) {
-        throw new AppError("SCRAP_EXCEEDS_PRODUCTION", "إجمالي الهالك المسجل يتجاوز كمية الإنتاج", 409);
-      }
-      // Production quantity is the gross processed amount. Only good units enter
-      // the regular warehouse; pre-approval scrap was already received separately.
-      const grossQuantity = Number(current.quantity);
-      const methodSnapshot = String(current.wage_type_method_snapshot ?? "");
-      const goodQuantity = Math.max(0, grossQuantity - recordedScrapQuantity);
-      const approvedEarning = methodSnapshot === "PER_PIECE"
-        ? goodQuantity * Number(current.rate_snapshot)
-        : methodSnapshot === "PER_1000"
-          ? goodQuantity / 1000 * Number(current.rate_snapshot)
-          : Number(current.earning_amount);
-      if (!Number.isFinite(approvedEarning) || approvedEarning < 0) {
-        throw new AppError("EARNING_CALCULATION_ERROR", "تعذر حساب مستحق الإنتاج الصالح بعد خصم الهالك", 409);
-      }
-      await client.query("UPDATE production_entries SET earning_amount=$1, updated_at=now() WHERE id=$2", [approvedEarning, id]);
-      const totalLaborCost = approvedEarning + Number(current.bonus_amount ?? 0) - Number(current.deduction_amount ?? 0);
-      const productionUnitCost = goodQuantity > 0 ? Math.max(0,totalLaborCost) / goodQuantity : 0;
-      const goodInventoryValue = goodQuantity * productionUnitCost;
-      const lockedBalance = await client.query(
-        "SELECT quantity,inventory_value,avg_unit_cost FROM stock_balances WHERE product_id=$1 AND warehouse_id=$2 AND location_id=$3 FOR UPDATE",
-        [current.product_id, current.warehouse_id, current.location_id]
-      );
-      const currentBalance = Number(lockedBalance.rows[0]?.quantity ?? 0);
-      const currentValue = Number(lockedBalance.rows[0]?.inventory_value ?? 0);
-      const currentAvg = Number(lockedBalance.rows[0]?.avg_unit_cost ?? 0);
-      if (goodQuantity > 0) {
-        const nextBalance = currentBalance + goodQuantity;
-        const nextValue = currentValue + goodInventoryValue;
-        const nextAvg = nextBalance > 0 ? nextValue / nextBalance : currentAvg;
-        if (lockedBalance.rowCount) {
-          await client.query(
-            "UPDATE stock_balances SET quantity=$1,avg_unit_cost=$2,inventory_value=$3,updated_at=now() WHERE product_id=$4 AND warehouse_id=$5 AND location_id=$6",
-            [nextBalance,nextAvg,nextValue,current.product_id,current.warehouse_id,current.location_id]
-          );
-        } else {
-          await client.query(
-            "INSERT INTO stock_balances(product_id,warehouse_id,location_id,quantity,avg_unit_cost,inventory_value) VALUES($1,$2,$3,$4,$5,$6)",
-            [current.product_id,current.warehouse_id,current.location_id,goodQuantity,productionUnitCost,goodInventoryValue]
-          );
-        }
-        await client.query(
-          `INSERT INTO stock_movements(
-             movement_type,product_id,warehouse_id,location_id,quantity,unit_id,unit_cost,total_cost,order_id,order_stage_id,
-             notes,created_by,reference_type,reference_id
-           )
-           VALUES('IN',$1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,'PRODUCTION',$12)
-           ON CONFLICT DO NOTHING`,
-          [
-            current.product_id,current.warehouse_id,current.location_id,goodQuantity,current.unit_id,
-            productionUnitCost,goodInventoryValue,current.order_id??null,current.order_stage_id??null,
-            "إدخال الإنتاج الصالح بعد استبعاد الهالك "+current.code,request.user!.userId,id
-          ]
-        );
-      }
-
-      const updated = await client.query(
-        `UPDATE production_entries
-            SET status='APPROVED',approved_by=$1,approved_at=now(),updated_at=now()
-          WHERE id=$2
-          RETURNING *`,
-        [request.user!.userId, id]
-      );
-
-      if (current.order_stage_id) {
-        const stageUpdate=await client.query(
-          `UPDATE order_stages
-              SET completed_quantity=completed_quantity+$1,
-                  status=CASE
-                    WHEN planned_quantity IS NOT NULL AND completed_quantity+$1 >= planned_quantity THEN 'COMPLETED'
-                    WHEN status='PENDING' THEN 'IN_PROGRESS'
-                    ELSE status
-                  END,
-                  completed_at=CASE
-                    WHEN planned_quantity IS NOT NULL AND completed_quantity+$1 >= planned_quantity THEN COALESCE(completed_at,now())
-                    ELSE completed_at
-                  END
-            WHERE id=$2
-            RETURNING id,order_id,completed_quantity,status`,
-          [goodQuantity,current.order_stage_id]
-        );
-        if(!stageUpdate.rowCount) throw new AppError("ORDER_STAGE_NOT_FOUND","مرحلة الطلب المرتبطة بالإنتاج غير موجودة",409);
-        const orderCompletion=await client.query(
-          `SELECT COUNT(*)::int AS total,
-                  COUNT(*) FILTER (WHERE status='COMPLETED')::int AS completed
-             FROM order_stages
-            WHERE order_id=$1 AND status<>'CANCELLED'`,
-          [stageUpdate.rows[0].order_id]
-        );
-        if(Number(orderCompletion.rows[0]?.total||0)>0 &&
-           Number(orderCompletion.rows[0]?.total||0)===Number(orderCompletion.rows[0]?.completed||0)){
-          await client.query(
-            "UPDATE production_orders SET status='COMPLETED',updated_at=now() WHERE id=$1 AND status NOT IN ('CANCELLED','COMPLETED')",
-            [stageUpdate.rows[0].order_id]
-          );
-        }
-      }
-
-      if (goodQuantity > 0) {
-        await createInventoryLot(client,{
-          productId:current.product_id,
-          warehouseId:current.warehouse_id,
-          locationId:current.location_id,
-          quantity:goodQuantity,
-          unitCost:productionUnitCost,
-          batchCode:current.code,
-          sourceType:"PRODUCTION",
-          sourceId:id
-        });
-      }
-
-      await client.query(
-        `INSERT INTO employee_earnings_ledger(
-           employee_id,entry_type,credit_amount,production_entry_id,created_by,notes
-         )
-         VALUES($1,'PRODUCTION_APPROVAL',$2,$3,$4,'Approved production earning')
-         ON CONFLICT DO NOTHING`,
-        [current.employee_id, approvedEarning, id, request.user!.userId]
-      );
-
-      // Advance repayment is intentionally not posted when production is approved.
-      // It is settled when the employee is actually paid, so production cost remains gross
-      // and the cash-custody payout can be split into gross due and advance recovery.
-      const adjustments = await client.query(
-        `SELECT id,adjustment_type,amount,reason
-           FROM employee_earnings_adjustments
-          WHERE production_entry_id=$1 AND ledger_id IS NULL
-          ORDER BY created_at,id
-          FOR UPDATE`,
-        [id]
-      );
-      for (const adjustment of adjustments.rows) {
-        const credit = adjustment.adjustment_type === "BONUS" ? Number(adjustment.amount) : 0;
-        const debit = adjustment.adjustment_type === "DEDUCTION" ? Number(adjustment.amount) : 0;
-        const ledger = await client.query(
-          `INSERT INTO employee_earnings_ledger(
-             employee_id,entry_type,credit_amount,debit_amount,production_entry_id,created_by,notes
-           ) VALUES($1,'ADJUSTMENT',$2,$3,$4,$5,$6)
-           RETURNING id`,
-          [current.employee_id,credit,debit,null,request.user!.userId,adjustment.reason]
-        );
-        await client.query("UPDATE employee_earnings_adjustments SET ledger_id=$1 WHERE id=$2",[ledger.rows[0].id,adjustment.id]);
-      }
-
-      const workerSettlementDifferenceAllocations=await allocatePendingWorkerPaymentDifferencesForProduction(
-        client,current.employee_id,id,request.user!.userId
-      );
-
-      await writeAudit(client, {
-        actorUserId: request.user!.userId,
-        actorEmployeeId: request.user!.employeeId,
-        action: "approve",
-        module: "production",
-        entityType: "production_entry",
-        entityId: id,
-        beforeData: current,
-        afterData: updated.rows[0],
-        metadata:{workerSettlementDifferenceAllocations},
-        ipAddress: request.ip,
-        userAgent: request.headers["user-agent"] ?? null
-      });
-
-      return updated.rows[0];
-    });
+    const row = await withTransaction((client) => approveProductionEntry(client, {
+      entryId: id,
+      actorUserId: request.user!.userId,
+      actorEmployeeId: request.user!.employeeId ?? null,
+      ipAddress: request.ip,
+      userAgent: request.headers["user-agent"] ?? null
+    }));
 
     return { data: row };
   });
