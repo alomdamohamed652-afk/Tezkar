@@ -317,13 +317,16 @@ export default function ProductionPage(){
   const signature=JSON.stringify({employeeId,shiftLeaderEmployeeId,orderStageId,productionTypeId,productId,stageId,shiftId,workDate,quantity:q,rate:rateOverride,baseAmount,hoursWorked,bonus,deduction,scrap,scrapType,scrapNotes:scrapNotes.trim()});
   if(!allowDuplicate&&signature===lastProductionSignature){setDuplicateProductionMessage("نفس بيانات الإنتاج اتسجلت قبل كده من نفس الصفحة. راجع العامل والطلبية والمرحلة والكمية.");setDuplicateProductionPending(true);return;}
   setSaving(true);
-  let createdProductionId:string|null=null;
   try{
-   const created=await api<{data:{id:string}}>("/api/production",{method:"POST",body:JSON.stringify({employeeId:employeeId||undefined,shiftLeaderEmployeeId:shiftLeaderEmployeeId||null,orderStageId,productionTypeId,productId:productId||undefined,stageId,shiftId,workDate,quantity:q,rateOverride:resolvedRate!==null&&rateOverride!==""?Number(normalizeNumber(rateOverride)):undefined,baseAmount:resolvedMethod==="PERCENTAGE"?Number(normalizeNumber(baseAmount)):undefined,hoursWorked:resolvedMethod==="PER_HOUR"?Number(normalizeNumber(hoursWorked)):undefined,
-     bonusAmount:bonus,bonusReason:(bonus>0||(bonusAmount.trim()==="0"&&bonusReason.trim()))?bonusReason.trim():null,deductionAmount:deduction,deductionReason:deduction>0?deductionReason.trim():null,allowDuplicate
+   await api("/api/production",{method:"POST",body:JSON.stringify({employeeId:employeeId||undefined,shiftLeaderEmployeeId:shiftLeaderEmployeeId||null,orderStageId,productionTypeId,productId:productId||undefined,stageId,shiftId,workDate,quantity:q,rateOverride:resolvedRate!==null&&rateOverride!==""?Number(normalizeNumber(rateOverride)):undefined,baseAmount:resolvedMethod==="PERCENTAGE"?Number(normalizeNumber(baseAmount)):undefined,hoursWorked:resolvedMethod==="PER_HOUR"?Number(normalizeNumber(hoursWorked)):undefined,
+     bonusAmount:bonus,bonusReason:(bonus>0||(bonusAmount.trim()==="0"&&bonusReason.trim()))?bonusReason.trim():null,deductionAmount:deduction,deductionReason:deduction>0?deductionReason.trim():null,
+     // Scrap travels with the registration itself: the API records it in the same
+     // transaction, so an account that approves production directly has it deducted
+     // before approval instead of as a post-approval scrap transfer.
+     scrapQuantity:scrap>0?scrap:undefined,scrapType:scrap>0?scrapType:undefined,scrapNotes:scrap>0?(scrapNotes.trim()||null):undefined,
+     allowDuplicate
     })});
-   createdProductionId=created.data.id;setLastProductionSignature(signature);setDuplicateProductionPending(false);
-   if(scrap>0){await api("/api/production/scrap",{method:"POST",body:JSON.stringify({productionEntryId:created.data.id,scrapType,quantity:scrap,notes:scrapNotes.trim()||null,idempotencyKey:crypto.randomUUID()})});}
+   setLastProductionSignature(signature);setDuplicateProductionPending(false);
    await api("/api/account/preferences/production",{method:"PUT",body:JSON.stringify({employeeId,shiftId,productionTypeId})}).catch(()=>{});
    setQuantity("");setScrapQuantity("0");setScrapType("WORKER_SCRAP");setScrapNotes("");setBaseAmount("");setHoursWorked("");setResolvedMethod("");setResolvedRate(null);setRateOverride("");setBonusAmount("");setBonusReason("");setDeductionAmount("");setDeductionReason("");await load();
   }catch(e){
@@ -333,9 +336,7 @@ export default function ProductionPage(){
     setDuplicateProductionPending(true);
     return;
    }
-   setError(createdProductionId&&scrap>0
-    ? `تم إنشاء سجل الإنتاج بالفعل (رقم داخلي: ${createdProductionId}) لكن تسجيل الهالك لم يكتمل. لا تعِد تسجيل الإنتاج؛ راجع صفحة الهالك وسجّل الكمية الناقصة. السبب: ${message}`
-    : message);
+   setError(message);
   }finally{setSaving(false)}
  }
  async function confirmReverseProduction(){

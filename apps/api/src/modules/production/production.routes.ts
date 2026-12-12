@@ -22,6 +22,7 @@ import { hasPermission } from "../rbac/rbac.service.js";
 import { createInventoryLot } from "../warehouse/inventory-lots.service.js";
 import { assertAccountingPeriodOpen } from "../accounting/period-lock.service.js";
 import { allocatePendingWorkerPaymentDifferencesForProduction } from "../payments/worker-payment-differences.service.js";
+import { recordProductionScrap } from "./production-scrap.service.js";
 
 const createSchema = z.object({
   employeeId: z.string().uuid().optional(),
@@ -42,6 +43,11 @@ const createSchema = z.object({
   bonusReason: z.string().trim().max(500).nullable().optional(),
   deductionAmount: z.number().nonnegative().optional().default(0),
   deductionReason: z.string().trim().max(500).nullable().optional(),
+  // Scrap is sent with the registration itself, not in a follow-up call, so a
+  // direct approval can deduct it before the entry is approved.
+  scrapQuantity: z.number().nonnegative().max(100000000).optional().default(0),
+  scrapType: z.enum(["WORKER_SCRAP", "MANUFACTURING_DEFECT"]).optional(),
+  scrapNotes: z.string().trim().max(1000).nullable().optional(),
   allowDuplicate: z.boolean().optional().default(false)
 });
 
@@ -1092,6 +1098,26 @@ payment_totals.paid_amount,
         ipAddress: request.ip,
         userAgent: request.headers["user-agent"] ?? null
       });
+
+      // Scrap sent with the registration is recorded inside this same transaction
+      // and before any approval: the approval workflow reads the recorded scrap to
+      // compute the good quantity, so a direct approval deducts it from the earning
+      // and stocks only the good units. A failure here rolls the whole registration
+      // back instead of leaving a record whose scrap never landed.
+      const scrapQuantity = Number(parsed.data.scrapQuantity ?? 0);
+      if (scrapQuantity > 0) {
+        if (!parsed.data.scrapType) {
+          throw new AppError("SCRAP_TYPE_REQUIRED", "اختر نوع الهالك المسجل مع الإنتاج", 422);
+        }
+        await recordProductionScrap(client, {
+          productionEntryId: created.id,
+          scrapType: parsed.data.scrapType,
+          quantity: scrapQuantity,
+          notes: parsed.data.scrapNotes ?? null,
+          actorUserId: request.user!.userId,
+          actorEmployeeId: request.user!.employeeId ?? null
+        });
+      }
 
       // Direct approval: an account holding production.direct_approve records
       // production and approves it in the same transaction, so the entry never
