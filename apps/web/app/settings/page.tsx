@@ -4,6 +4,8 @@ import {FormEvent,useEffect,useMemo,useRef,useState} from "react";
 import {api} from "../../lib/api";
 import {Sidebar,usePermissions} from "../../components/sidebar";
 import {SearchableSelect} from "../../components/searchable-select";
+import {RoleMultiSelect} from "../../components/role-multi-select";
+import {normalizedRoleCodes} from "../../lib/role-selection.mjs";
 import {useToast} from "../../components/toast-provider";
 import {RegistrationRequestsTab,PasswordResetRequestsTab,AdminSecurityTab} from "./settings-extra-tabs";
 import {SystemHealthTab} from "./system-health-tab";
@@ -69,7 +71,7 @@ export default function SettingsPage(){
  const [users,setUsers]=useState<User[]>([]),[employees,setEmployees]=useState<Employee[]>([]),[departments,setDepartments]=useState<Item[]>([]),[jobs,setJobs]=useState<Item[]>([]);
  const [query,setQuery]=useState(""),[permissionSearch,setPermissionSearch]=useState("");
  const [temporaryPasswordResult,setTemporaryPasswordResult]=useState<{username:string;temporaryPassword:string}|null>(null),[resetPasswordBusy,setResetPasswordBusy]=useState(false);
- const [showCreateUser,setShowCreateUser]=useState(false),[newUsername,setNewUsername]=useState(""),[newPassword,setNewPassword]=useState(""),[newUserRoleCode,setNewUserRoleCode]=useState(""),[creatingUser,setCreatingUser]=useState(false);
+ const [showCreateUser,setShowCreateUser]=useState(false),[newUsername,setNewUsername]=useState(""),[newPassword,setNewPassword]=useState(""),[newUserRoleCodes,setNewUserRoleCodes]=useState<string[]>([]),[creatingUser,setCreatingUser]=useState(false);
  const [showCreateRole,setShowCreateRole]=useState(false),[newRoleCode,setNewRoleCode]=useState(""),[newRoleName,setNewRoleName]=useState(""),[creatingRole,setCreatingRole]=useState(false);
  const [resetEnabled,setResetEnabled]=useState(false),[resetVisible,setResetVisible]=useState(false),[resetUsed,setResetUsed]=useState(false),[resetBusy,setResetBusy]=useState(false),[resetPhrase,setResetPhrase]=useState("");
  const [resetPreview,setResetPreview]=useState<{deletedRows:Record<string,number>;totalRows:number;preservedTables:string[];previewToken:string}|null>(null),[resetPreviewBusy,setResetPreviewBusy]=useState(false);
@@ -104,7 +106,7 @@ export default function SettingsPage(){
    ]);
    setRoles(r.data);setPermissions(p.data);setUsers(u.data);setEmployees(e.data);setDepartments(d.data);setJobs(j.data);
    if(!roleId&&r.data[0])setRoleId(r.data[0].id);
-   if(!newUserRoleCode&&r.data[0])setNewUserRoleCode(r.data[0].code);
+   if(!newUserRoleCodes.length&&r.data[0])setNewUserRoleCodes([r.data[0].code]);
   }catch(e){toast.error(e instanceof Error?e.message:"تعذر تحميل الإعدادات")}
  }
  useEffect(()=>{void load()},[]);
@@ -129,7 +131,7 @@ export default function SettingsPage(){
   setRolePermissionIds(Array.from(selected));
  }
 
- async function createRole(event:FormEvent<HTMLFormElement>){event.preventDefault();setCreatingRole(true);try{const result=await api<{data:Item}>("/api/roles",{method:"POST",body:JSON.stringify({code:newRoleCode.trim().toLowerCase(),name:newRoleName.trim()})});setRoles(v=>[...v,result.data]);setRoleId(result.data.id);setNewUserRoleCode(result.data.code);setNewRoleCode("");setNewRoleName("");setShowCreateRole(false);setRolePermissionIds([]);toast.success("تم إنشاء الدور. فعّل صلاحياته ثم احفظها قبل إسناده للمستخدمين.");}catch(e){toast.error(e instanceof Error?e.message:"تعذر إنشاء الدور")}finally{setCreatingRole(false)}}
+ async function createRole(event:FormEvent<HTMLFormElement>){event.preventDefault();setCreatingRole(true);try{const result=await api<{data:Item}>("/api/roles",{method:"POST",body:JSON.stringify({code:newRoleCode.trim().toLowerCase(),name:newRoleName.trim()})});setRoles(v=>[...v,result.data]);setRoleId(result.data.id);setNewUserRoleCodes(codes=>codes.includes(result.data.code)?codes:[...codes,result.data.code]);setNewRoleCode("");setNewRoleName("");setShowCreateRole(false);setRolePermissionIds([]);toast.success("تم إنشاء الدور. فعّل صلاحياته ثم احفظها قبل إسناده للمستخدمين.");}catch(e){toast.error(e instanceof Error?e.message:"تعذر إنشاء الدور")}finally{setCreatingRole(false)}}
  async function resetUserPassword(user:User){
   if(!await confirmAction("سيتم إنشاء كلمة مرور مؤقتة وإلغاء كل جلسات دخول المستخدم. هل تريد المتابعة؟"))return;
   setResetPasswordBusy(true);setTemporaryPasswordResult(null);
@@ -137,17 +139,19 @@ export default function SettingsPage(){
   catch(e){toast.error(e instanceof Error?e.message:"تعذرت إعادة تعيين كلمة المرور")}
   finally{setResetPasswordBusy(false)}
  }
- async function createStandaloneUser(event:FormEvent<HTMLFormElement>){event.preventDefault();setCreatingUser(true);try{await api("/api/users",{method:"POST",body:JSON.stringify({username:newUsername.trim(),password:newPassword,employeeId:null,roleCode:newUserRoleCode})});toast.success("تم إنشاء حساب المستخدم المستقل بنجاح، بدون إنشاء سجل موظف.");setNewUsername("");setNewPassword("");setShowCreateUser(false);await load()}catch(e){toast.error(e instanceof Error?e.message:"تعذر إنشاء حساب المستخدم")}finally{setCreatingUser(false)}}
- async function changeUserRole(user:User, roleCode:string){
-  const currentRole=user.role_codes[0]||"";
-  if(!roleCode||roleCode===currentRole)return;
-  const roleName=roles.find(role=>role.code===roleCode)?.name||roleCode;
-  if(!await confirmAction(`تغيير دور المستخدم ${user.username} إلى «${roleName}»؟ ستتغير صلاحياته فورًا.`))return;
+ async function createStandaloneUser(event:FormEvent<HTMLFormElement>){event.preventDefault();setCreatingUser(true);try{await api("/api/users",{method:"POST",body:JSON.stringify({username:newUsername.trim(),password:newPassword,employeeId:null,roleCodes:newUserRoleCodes})});toast.success("تم إنشاء حساب المستخدم المستقل بنجاح، بدون إنشاء سجل موظف.");setNewUsername("");setNewPassword("");setShowCreateUser(false);await load()}catch(e){toast.error(e instanceof Error?e.message:"تعذر إنشاء حساب المستخدم")}finally{setCreatingUser(false)}}
+ async function changeUserRoles(user:User, roleCodes:string[]){
+  const next=normalizedRoleCodes(roleCodes);
+  if(!next.length){toast.error("الحساب لازم يكون له دور واحد على الأقل.");return}
+  const current=normalizedRoleCodes(user.role_codes);
+  if(next.join(",")===current.join(","))return;
+  const roleNames=next.map(code=>roles.find(role=>role.code===code)?.name||code).join("، ");
+  if(!await confirmAction(`تغيير أدوار المستخدم ${user.username} إلى «${roleNames}»؟ ستتغير صلاحياته فورًا.`))return;
   try{
-   await api("/api/users/"+user.id,{method:"PATCH",body:JSON.stringify({roleCode})});
-   toast.success("تم تغيير دور المستخدم وتحديث صلاحياته.");
+   await api("/api/users/"+user.id,{method:"PATCH",body:JSON.stringify({roleCodes:next})});
+   toast.success("تم تحديث أدوار المستخدم وصلاحياته.");
    await load();
-  }catch(e){toast.error(e instanceof Error?e.message:"تعذر تغيير دور المستخدم")}
+  }catch(e){toast.error(e instanceof Error?e.message:"تعذر تغيير أدوار المستخدم")}
  }
  async function deactivateUser(id:string){if(!await confirmAction("تعطيل الحساب؟ لن يستطيع تسجيل الدخول بعد ذلك."))return;try{await api("/api/users/"+id,{method:"DELETE"});toast.success("تم تعطيل الحساب");await load()}catch(e){toast.error(e instanceof Error?e.message:"تعذر تعطيل الحساب")}}
  async function permanentlyDeleteUser(user:User){
@@ -192,10 +196,10 @@ export default function SettingsPage(){
    
 
    {activeTab==="users"&&<section className="card settings-wide"><div className="card-header settings-card-title"><div><h2 className="card-title">حسابات المستخدمين</h2><div className="settings-help">يمكن إنشاء حساب مستقل بصلاحيات دخول للنظام دون إنشاء موظف أو ربطه بسجل موظف. تعطيل الحساب يحافظ على السجل التاريخي.</div></div>{has("users.create")&&<button className="primary-button" onClick={()=>setShowCreateUser(v=>!v)}>{showCreateUser?"إلغاء":"＋ إنشاء مستخدم مستقل"}</button>}</div>
-    {showCreateUser&&has("users.create")&&<form className="card form-card" onSubmit={createStandaloneUser}><div className="card-header"><h3 className="card-title">إنشاء حساب مستخدم عادي</h3></div><p className="settings-help">الحساب هيكون له اسم مستخدم وكلمة مرور ودور يحدد صلاحياته، من غير كود موظف أو بيانات تعيين.</p><div className="form-grid"><label>اسم المستخدم<input value={newUsername} onChange={e=>setNewUsername(e.target.value)} minLength={3} maxLength={100} pattern="[A-Za-z0-9._-]+" autoComplete="off" required placeholder="مثال: ahmed.office"/></label><label>كلمة المرور<input type="password" value={newPassword} onChange={e=>setNewPassword(e.target.value)} minLength={12} maxLength={200} autoComplete="new-password" required placeholder="12 حرفًا على الأقل"/></label><label>دور المستخدم والصلاحيات<SearchableSelect value={newUserRoleCode} onChange={setNewUserRoleCode} options={roles.map(x=>({value:x.code,label:x.name}))}/><span className="form-hint">صلاحيات الحساب هي صلاحيات الدور المختار، ويمكن تعديلها من تبويب الصلاحيات والأدوار.</span></label></div><div className="form-actions"><button className="primary-button" disabled={creatingUser||!newUserRoleCode}>{creatingUser?"جارٍ إنشاء الحساب...":"إنشاء الحساب"}</button></div></form>}
+    {showCreateUser&&has("users.create")&&<form className="card form-card" onSubmit={createStandaloneUser}><div className="card-header"><h3 className="card-title">إنشاء حساب مستخدم عادي</h3></div><p className="settings-help">الحساب هيكون له اسم مستخدم وكلمة مرور ودور يحدد صلاحياته، من غير كود موظف أو بيانات تعيين.</p><div className="form-grid"><label>اسم المستخدم<input value={newUsername} onChange={e=>setNewUsername(e.target.value)} minLength={3} maxLength={100} pattern="[A-Za-z0-9._-]+" autoComplete="off" required placeholder="مثال: ahmed.office"/></label><label>كلمة المرور<input type="password" value={newPassword} onChange={e=>setNewPassword(e.target.value)} minLength={12} maxLength={200} autoComplete="new-password" required placeholder="12 حرفًا على الأقل"/></label><label>أدوار المستخدم والصلاحيات<RoleMultiSelect ariaLabel="أدوار الحساب الجديد" value={newUserRoleCodes} onChange={setNewUserRoleCodes} options={roles.map(x=>({value:x.code,label:x.name}))}/><span className="form-hint">صلاحيات الحساب هي مجموع صلاحيات الأدوار المختارة، ويمكن تعديلها من تبويب الصلاحيات والأدوار.</span></label></div><div className="form-actions"><button className="primary-button" disabled={creatingUser||!newUserRoleCodes.length}>{creatingUser?"جارٍ إنشاء الحساب...":"إنشاء الحساب"}</button></div></form>}
     <div className="settings-toolbar"><input placeholder="بحث بالاسم أو اسم المستخدم أو كود الحساب أو كود الموظف أو الدور" value={query} onChange={e=>setQuery(e.target.value)}/><a className="secondary-btn" href="/employees">إضافة موظف + حساب</a></div>
     {temporaryPasswordResult&&<div className="card" style={{border:"1px solid #86efac",marginBottom:16}}><div className="card-header"><h3 className="card-title">كلمة المرور المؤقتة — تظهر مرة واحدة</h3><button className="secondary-btn" onClick={()=>setTemporaryPasswordResult(null)}>إغلاق</button></div><p>الحساب: <strong>{temporaryPasswordResult.username}</strong></p><p dir="ltr" style={{fontSize:18,fontWeight:800,overflowWrap:"anywhere"}}>{temporaryPasswordResult.temporaryPassword}</p><p className="form-hint">انسخها وسلمها للمستخدم بطريقة آمنة. لن تظهر مرة أخرى؛ على المستخدم تغييرها من صفحة «حسابي» بعد تسجيل الدخول.</p><button className="secondary-btn" onClick={()=>{void navigator.clipboard?.writeText(temporaryPasswordResult.temporaryPassword);toast.success("تم طلب نسخ كلمة المرور المؤقتة.")}}>نسخ كلمة المرور</button></div>}
-    {filteredUsers.map(u=><div className="settings-account-row" key={u.id}><div><strong>{u.full_name||u.username}</strong><div className="form-hint">@{u.username}</div></div><div>{u.employee_code||"مستخدم مستقل — بدون موظف"}</div><div>{u.role_codes.join("، ")||"—"}</div><div>{u.is_bootstrap?<span className="status">حساب أساسي — محمي</span>:<div style={{display:"flex",gap:8,flexWrap:"wrap"}}>{has("users.manage_roles")&&<label style={{display:"flex",alignItems:"center",gap:6,fontSize:13}}>الدور<SearchableSelect ariaLabel={"تغيير دور "+u.username} value={u.role_codes[0]||""} disabled={!has("users.manage_roles")} onChange={v=>void changeUserRole(u,v)} options={roles.map(role=>({value:role.code,label:role.name}))}/></label>}{u.is_active&&canResetPasswords&&<button className="secondary-btn" disabled={resetPasswordBusy} onClick={()=>void resetUserPassword(u)}>إعادة تعيين كلمة المرور</button>}{u.is_active&&<button className="danger-button" disabled={!has("users.delete")} onClick={()=>void deactivateUser(u.id)}>تعطيل</button>}<button className="danger-button" disabled={!has("users.delete")} onClick={()=>void permanentlyDeleteUser(u)}>حذف نهائي</button></div>}</div></div>)}
+    {filteredUsers.map(u=><div className="settings-account-row" key={u.id}><div><strong>{u.full_name||u.username}</strong><div className="form-hint">@{u.username}</div></div><div>{u.employee_code||"مستخدم مستقل — بدون موظف"}</div><div>{u.role_codes.join("، ")||"—"}</div><div>{u.is_bootstrap?<span className="status">حساب أساسي — محمي</span>:<div style={{display:"flex",gap:8,flexWrap:"wrap"}}>{has("users.manage_roles")&&<label style={{display:"flex",alignItems:"center",gap:6,fontSize:13}}>الأدوار<RoleMultiSelect ariaLabel={"تغيير أدوار "+u.username} value={u.role_codes} disabled={!has("users.manage_roles")} onChange={codes=>void changeUserRoles(u,codes)} options={roles.map(role=>({value:role.code,label:role.name}))}/></label>}{u.is_active&&canResetPasswords&&<button className="secondary-btn" disabled={resetPasswordBusy} onClick={()=>void resetUserPassword(u)}>إعادة تعيين كلمة المرور</button>}{u.is_active&&<button className="danger-button" disabled={!has("users.delete")} onClick={()=>void deactivateUser(u.id)}>تعطيل</button>}<button className="danger-button" disabled={!has("users.delete")} onClick={()=>void permanentlyDeleteUser(u)}>حذف نهائي</button></div>}</div></div>)}
    </section>}
 
    {activeTab==="employees"&&<section className="card settings-wide"><div className="card-header settings-card-title"><div><h2 className="card-title">الموظفون</h2><div className="settings-help">تعطيل الموظف يعطل الحساب المرتبط به أيضًا.</div></div></div>

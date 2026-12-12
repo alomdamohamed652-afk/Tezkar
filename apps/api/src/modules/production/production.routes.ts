@@ -66,15 +66,20 @@ const adjustmentSchema = z.object({
 });
 
 async function isWorker(client: import("pg").PoolClient, userId: string) {
+  // Self-service worker rules apply to an account whose only role is worker. An
+  // account that also holds another role is staff: adding a role must never
+  // silently narrow what that account can record for other workers.
   const result = await client.query(
-    `SELECT EXISTS(
-       SELECT 1 FROM user_roles ur
+    `SELECT COUNT(*)::int AS role_count,
+            COUNT(*) FILTER (WHERE r.code='worker')::int AS worker_roles
+       FROM user_roles ur
        JOIN roles r ON r.id=ur.role_id
-       WHERE ur.user_id=$1 AND r.code='worker' AND r.is_active=TRUE
-     ) AS is_worker`,
+      WHERE ur.user_id=$1 AND r.is_active=TRUE`,
     [userId]
   );
-  return Boolean(result.rows[0]?.is_worker);
+  const roleCount = Number(result.rows[0]?.role_count ?? 0);
+  const workerRoles = Number(result.rows[0]?.worker_roles ?? 0);
+  return roleCount > 0 && workerRoles === roleCount;
 }
 
 async function getEntry(client: import("pg").PoolClient, id: string, lock = false) {
