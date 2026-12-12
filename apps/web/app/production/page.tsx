@@ -5,6 +5,7 @@ import { api } from "../../lib/api";
 import { Sidebar, usePermissions } from "../../components/sidebar";
 import {formatInteger,formatMoney,formatQuantity} from "../../lib/format";
 import { SearchableSelect } from "../../components/searchable-select";
+import { planPreferenceApplication } from "../../lib/production-form-state.mjs";
 
 type Item={id:string;code:string;name:string};
 type Employee={id:string;code:string;full_name:string;is_active?:boolean};
@@ -46,6 +47,9 @@ export default function ProductionPage(){
  const [payoutEmployeeId,setPayoutEmployeeId]=useState(""),[payoutOrderId,setPayoutOrderId]=useState(""),[payoutAmount,setPayoutAmount]=useState(""),[payoutNotes,setPayoutNotes]=useState(""),[allowOverpayment,setAllowOverpayment]=useState(false),[payoutSaving,setPayoutSaving]=useState(false);
  const [legacyOrderId,setLegacyOrderId]=useState(""),[legacyExpenseCategory,setLegacyExpenseCategory]=useState("فرق أجور العمالة"),[legacyExpenseDescription,setLegacyExpenseDescription]=useState(""),[legacyExpenseAmount,setLegacyExpenseAmount]=useState(""),[legacyExpenseDate,setLegacyExpenseDate]=useState(localDateKey()),[legacyExpenseSaving,setLegacyExpenseSaving]=useState(false);
  const [detailsTarget,setDetailsTarget]=useState<Entry|null>(null),[deleteTarget,setDeleteTarget]=useState<Entry|null>(null),[deletePassword,setDeletePassword]=useState(""),[deleting,setDeleting]=useState(false),[reverseTarget,setReverseTarget]=useState<Entry|null>(null),[reversePassword,setReversePassword]=useState(""),[reverseReason,setReverseReason]=useState(""),[reversing,setReversing]=useState(false);
+ // Saved worker/shift/type preferences belong to the page opening: they are applied
+ // once, and a field the user already touched is never overwritten by them.
+ const preferencesApplied=useRef(false),employeeTouched=useRef(false),shiftTouched=useRef(false),productionTypeTouched=useRef(false);
  useEffect(()=>{if(!error)return;const timer=window.setTimeout(()=>setError(""),6500);return()=>window.clearTimeout(timer)},[error]);
 
  async function load(){
@@ -79,13 +83,20 @@ export default function ProductionPage(){
    ]);
    setOrderStages(os.data);setProductionTypes(pt.data);
    const pref=await api<{data:Record<string,string>}>("/api/account/preferences/production").catch(()=>({data:{}}));
-   setEmployeeId((pref.data as any).employeeId||"");
-   const preferredShiftId=(pref.data as any).shiftId||"";
-   setShiftId(preferredShiftId);
+   const preferencePlan=planPreferenceApplication({
+     applied:preferencesApplied.current,
+     touched:{employeeId:employeeTouched.current,shiftId:shiftTouched.current,productionTypeId:productionTypeTouched.current},
+     preferences:pref.data as Record<string,string>,
+     fallbackProductionTypeId:pt.data[0]?.id||""
+   });
+   preferencesApplied.current=preferencePlan.applied;
+   if(preferencePlan.patch.employeeId!==undefined)setEmployeeId(preferencePlan.patch.employeeId);
+   const preferredShiftId=preferencePlan.patch.shiftId!==undefined?preferencePlan.patch.shiftId:shiftId;
+   if(preferencePlan.patch.shiftId!==undefined)setShiftId(preferencePlan.patch.shiftId);
    const assignedLeaders=leaders.data.filter(x=>x.shift_id===preferredShiftId);
    const accountEmployeeId=session?.employeeId ?? undefined;
    setShiftLeaderEmployeeId(accountEmployeeId&&assignedLeaders.some(x=>x.employee_id===accountEmployeeId)?accountEmployeeId:(assignedLeaders[0]?.employee_id||""));
-   setProductionTypeId((pref.data as any).productionTypeId||pt.data[0]?.id||"");
+   if(preferencePlan.patch.productionTypeId!==undefined)setProductionTypeId(preferencePlan.patch.productionTypeId);
   }catch(e){setError(e instanceof Error?e.message:"تعذر تحميل البيانات المرجعية")}finally{setLoading(false)}
  }
  // Wait for the session: before it loads has() is false for everyone, which sent admins down the no-prices lookup path.
@@ -246,7 +257,16 @@ export default function ProductionPage(){
  const stageOptions=useMemo(()=>stages.map(x=>({value:x.id,label:x.name})),[stages]);
  const shiftOptions=useMemo(()=>shifts.map(x=>({value:x.id,label:x.name})),[shifts]);
  const responsibleOptions=useMemo(()=>Array.from(new Map(shiftLeaders.filter(x=>!shiftId||x.shift_id===shiftId).map(x=>[x.employee_id,{value:x.employee_id,label:x.employee_name,meta:x.shift_name}])).values()),[shiftLeaders,shiftId]);
+ function selectEmployee(value:string){
+  employeeTouched.current=true;
+  setEmployeeId(value);
+ }
+ function selectProductionType(value:string){
+  productionTypeTouched.current=true;
+  setProductionTypeId(value);
+ }
  function selectShift(value:string){
+  shiftTouched.current=true;
   setShiftLeaderTouched(false);
   setShiftId(value);
   const assigned=shiftLeaders.filter(x=>x.shift_id===value);
@@ -328,7 +348,7 @@ export default function ProductionPage(){
     })});
    setLastProductionSignature(signature);setDuplicateProductionPending(false);
    await api("/api/account/preferences/production",{method:"PUT",body:JSON.stringify({employeeId,shiftId,productionTypeId})}).catch(()=>{});
-   setQuantity("");setScrapQuantity("0");setScrapType("WORKER_SCRAP");setScrapNotes("");setBaseAmount("");setHoursWorked("");setResolvedMethod("");setResolvedRate(null);setRateOverride("");setBonusAmount("");setBonusReason("");setDeductionAmount("");setDeductionReason("");await load();
+   setQuantity("");setScrapQuantity("0");setScrapType("WORKER_SCRAP");setScrapNotes("");setBaseAmount("");setHoursWorked("");setResolvedMethod("");setResolvedRate(null);setRateOverride("");setBonusAmount("");setBonusReason("");setDeductionAmount("");setDeductionReason("");void refreshProductionData(false);
   }catch(e){
    const message=e instanceof Error?e.message:"تعذر تسجيل الإنتاج";
    if(message.startsWith("POSSIBLE_DUPLICATE_PRODUCTION::")){
@@ -344,14 +364,14 @@ export default function ProductionPage(){
   setReversing(true);setError("");
   try{
    await api("/api/production/"+reverseTarget.id+"/reverse",{method:"POST",body:JSON.stringify({password:reversePassword,reason:reverseReason.trim()})});
-   setReverseTarget(null);setReversePassword("");setReverseReason("");await load();await loadAdjustments();
+   setReverseTarget(null);setReversePassword("");setReverseReason("");void refreshProductionData(false);void loadAdjustments();
   }catch(e){setError(e instanceof Error?e.message:"تعذر التراجع عن عملية الإنتاج")}
   finally{setReversing(false)}
  }
  async function confirmDeleteProduction(){
   if(!deleteTarget||!deletePassword)return;
   setDeleting(true);setError("");
-  try{await api("/api/production/"+deleteTarget.id,{method:"DELETE",body:JSON.stringify({password:deletePassword})});setDeleteTarget(null);setDeletePassword("");await load()}
+  try{await api("/api/production/"+deleteTarget.id,{method:"DELETE",body:JSON.stringify({password:deletePassword})});setDeleteTarget(null);setDeletePassword("");void refreshProductionData(false)}
   catch(e){setError(e instanceof Error?e.message:"تعذر حذف سجل الإنتاج")}
   finally{setDeleting(false)}
  }
@@ -379,7 +399,7 @@ export default function ProductionPage(){
   setEditSaving(true);setError("");
   try{
     await api("/api/production/"+editTarget.id,{method:"PATCH",body:JSON.stringify({employeeId:v.employeeId,orderStageId:v.orderStageId||null,productId:v.productId,stageId:v.stageId,productionTypeId:v.productionTypeId||null,shiftId:v.shiftId,shiftLeaderEmployeeId:v.shiftLeaderEmployeeId||null,workDate:v.workDate,quantity,hoursWorked:v.hoursWorked===""?null:Number(normalizeNumber(v.hoursWorked)),...(canViewProductionFinancials?{baseAmount:v.baseAmount===""?null:Number(normalizeNumber(v.baseAmount)),rateOverride:has("production.rate_override")&&v.rateOverride!==""?Number(normalizeNumber(v.rateOverride)):null,bonusAmount,bonusReason:bonusAmount?v.bonusReason.trim():null,deductionAmount,deductionReason:deductionAmount?v.deductionReason.trim():null}:{}),...(isApprovedEdit?{editReason:editReason.trim()}:{})})});
-    setEditTarget(null);await load();await loadAdjustments();
+    setEditTarget(null);void refreshProductionData(false);void loadAdjustments();
   }catch(e){setError(e instanceof Error?e.message:"تعذر تعديل سجل الإنتاج")}
   finally{setEditSaving(false)}
  }
@@ -405,12 +425,12 @@ export default function ProductionPage(){
   {(canSettleWorkers||canAddLegacyExpense)&&<section className="card"><div className="card-header"><div><h2 className="card-title">التسويات المالية</h2><p className="form-hint">تسويات العهد السابقة ومصروفاتها موجودة في القسم المالي حتى تظل صفحة الإنتاج مخصصة للتشغيل.</p></div><a className="primary-button" href="/finance/worker-settlements">فتح التسويات المالية</a></div></section>}
   {has("production.create")&&<form className="card production-form" onSubmit={submit}><div className="card-header"><div><h2 className="card-title">تسجيل إنتاج عامل</h2><span className="form-hint">الاسم فقط يظهر للمستخدم؛ الأكواد تستخدم داخليًا.</span></div></div>
    <div className="production-grid">
-    <label>الموظف<SearchableSelect value={employeeId} onChange={setEmployeeId} options={employeeOptions} placeholder="اختر الموظف" searchPlaceholder="ابحث باسم الموظف"/></label>
+    <label>الموظف<SearchableSelect value={employeeId} onChange={selectEmployee} options={employeeOptions} placeholder="اختر الموظف" searchPlaceholder="ابحث باسم الموظف"/></label>
     <label>الطلبية<SearchableSelect value={orderId} onChange={selectOrder} options={orderOptions} placeholder="اختر الطلبية" searchPlaceholder="ابحث باسم الطلبية"/></label>
     <label>المرحلة<SearchableSelect value={orderStageId} onChange={selectOrderStage} options={orderStageOptions} disabled={!orderId} placeholder={orderId?(orderStageOptions.length?"اختر مرحلة من الطلبية":"لا توجد مراحل مرتبطة بالطلبية"):"اختر الطلبية أولًا"} searchPlaceholder="ابحث في مراحل الطلبية" /></label>
     <label>المنتج<SearchableSelect value={productId} onChange={setProductId} options={productOptions} placeholder="اختيار المنتج" searchPlaceholder="ابحث عن المنتج"/></label>
     
-    <label>نوع الإنتاج<SearchableSelect value={productionTypeId} onChange={setProductionTypeId} options={typeOptions} placeholder="اختر نوع الإنتاج"/></label>
+    <label>نوع الإنتاج<SearchableSelect value={productionTypeId} onChange={selectProductionType} options={typeOptions} placeholder="اختر نوع الإنتاج"/></label>
     <label>الوردية<SearchableSelect value={shiftId} onChange={selectShift} options={shiftOptions} placeholder="اختر الوردية"/></label>
     <label>رئيس الوردية <span className="optional">(افتراضي من حسابك إذا كان مكلفًا بالوردية، ويمكن تغييره)</span><SearchableSelect value={shiftLeaderEmployeeId} onChange={selectResponsible} options={responsibleOptions} placeholder="اختر رئيس وردية" searchPlaceholder="ابحث عن المسؤول"/></label>
     <label>تاريخ الإنتاج<input type="date" value={workDate} onChange={e=>setWorkDate(e.target.value)} required/></label>
