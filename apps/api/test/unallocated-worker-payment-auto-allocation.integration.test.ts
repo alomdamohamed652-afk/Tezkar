@@ -97,7 +97,12 @@ test("money paid without production pays the worker's next approved records, onc
     const stageId = await firstId("stages", "INSERT INTO stages(code,name) VALUES('AA-STAGE','auto allocate stage') RETURNING id");
     const productId = await firstId("products",
       `INSERT INTO products(code,name,product_type,unit_id) VALUES('AA-PROD','auto allocate product','FINISHED_GOOD','${unitId}') RETURNING id`);
-    const wageType = (await q("SELECT id,code,method FROM wage_types LIMIT 1")).rows[0];
+    const wageType = (await q("SELECT id,code,method FROM wage_types WHERE method='PER_PIECE' LIMIT 1")).rows[0]
+      ?? (await q("SELECT id,code,method FROM wage_types LIMIT 1")).rows[0];
+    const warehouse = (await q("INSERT INTO warehouses(name) VALUES('Auto Allocate Warehouse') RETURNING id")).rows[0];
+    const location = (await q(
+      "INSERT INTO warehouse_locations(warehouse_id,code,name) VALUES($1,'AA-LOC','auto allocate location') RETURNING id",
+      [warehouse.id])).rows[0];
 
     /** A fresh worker with one open order, so each case starts from a clean balance. */
     const newWorker = async () => {
@@ -115,10 +120,10 @@ test("money paid without production pays the worker's next approved records, onc
       await q(
         `INSERT INTO production_entries(employee_id,product_id,stage_id,shift_id,work_date,quantity,unit_id,
            rate_snapshot,wage_type_id,wage_type_code_snapshot,wage_type_method_snapshot,earning_amount,
-           status,submitted_by,order_stage_id)
-         VALUES($1,$2,$3,$4,CURRENT_DATE,1,$5,$6,$7,$8,$9,$6,'PENDING',$10,$11)`,
+           status,submitted_by,order_stage_id,warehouse_id,location_id)
+         VALUES($1,$2,$3,$4,CURRENT_DATE,1,$5,$6,$7,$8,$9,$6,'PENDING',$10,$11,$12,$13)`,
         [workerId, productId, stageId, shiftId, unitId, amount, wageType.id,
-          wageType.code, wageType.method, leader.userId, orderStageId]);
+          wageType.code, wageType.method, leader.userId, orderStageId, warehouse.id, location.id]);
       return (await q(
         `SELECT id FROM production_entries WHERE employee_id=$1 AND order_stage_id=$2 AND earning_amount=$3
           ORDER BY created_at DESC LIMIT 1`, [workerId, orderStageId, amount])).rows[0].id as string;
