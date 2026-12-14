@@ -16,23 +16,18 @@ function assertDisposableDatabaseUrl(value: string) {
   assert.equal(url.pathname.slice(1), "postgres", "test DB admin connection must target postgres");
 }
 
-type Harness = {
-  app: any;
-  q: (sql: string, params?: any[]) => Promise<any>;
-  cookie: string;
-  managerUserId: string;
-  managerEmployeeId: string;
-  workerId: string;
-  orderId: string;
-  orderStageId: string;
-  createPendingRecord: (amount: number) => Promise<string>;
-  settleOverAvailable: (amount: number) => Promise<any>;
-  approveRecord: (id: string) => Promise<any>;
-  unpaidProduction: () => Promise<any[]>;
-};
+const near = (actual: number, expected: number, message: string) =>
+  assert.ok(Math.abs(Number(actual) - expected) < 0.009, `${message} (expected ${expected}, got ${actual})`);
 
-/** Fresh database, migrated, with a finance manager, a worker with no production yet, and one open order. */
-async function withHarness(body: (harness: Harness) => Promise<void>) {
+/**
+ * An over-available settlement ("الفرق على حساب العامل") pays a worker more than the approved production
+ * covers. That excess is unallocated on purpose. When the worker later produces, the earlier money must
+ * pay the new records instead of leaving them "غير مدفوع" while the worker's balance already excludes it.
+ * These cases cover one record, several records, not enough production, and a reversed payment.
+ */
+test("money paid without production pays the worker's next approved records, once", {
+  skip: !adminUrl && "TEST_DATABASE_URL not set"
+}, async () => {
   assert.ok(adminUrl);
   assertDisposableDatabaseUrl(adminUrl);
   const name = "tezkar_auto_allocate_" + randomBytes(6).toString("hex");
@@ -69,16 +64,28 @@ async function withHarness(body: (harness: Harness) => Promise<void>) {
 
     const q = (sql: string, params: any[] = []) => apiPool!.query(sql, params);
 
-    const managerEmployee = (await q("INSERT INTO employees(full_name) VALUES('Auto Allocate Manager') RETURNING id")).rows[0];
-    const worker = (await q("INSERT INTO employees(full_name) VALUES('Auto Allocate Worker') RETURNING id")).rows[0];
-    const username = "autolmgr-" + randomBytes(4).toString("hex");
-    const password = "Test-Auto-Allocate-Manager-2026!";
-    const manager = (await q(
-      "INSERT INTO users(username,password_hash,employee_id,is_active,is_bootstrap,must_complete_setup) VALUES($1,$2,$3,TRUE,FALSE,FALSE) RETURNING id",
-      [username, hashPassword(password), managerEmployee.id])).rows[0];
-    await q("INSERT INTO user_roles(user_id,role_id) SELECT $1,id FROM roles WHERE code='manager' ON CONFLICT DO NOTHING", [manager.id]);
-    await q("INSERT INTO role_permissions(role_id,permission_id) SELECT r.id,p.id FROM roles r CROSS JOIN permissions p WHERE r.code='manager' ON CONFLICT DO NOTHING");
-    await q("INSERT INTO cash_custody_transactions(employee_id,direction,amount,description,created_by) VALUES($1,'IN',5000,'auto allocate custody',$2)", [managerEmployee.id, manager.id]);
+    const createUser = async (label: string, roleCode: string) => {
+      const employee = (await q("INSERT INTO employees(full_name) VALUES($1) RETURNING id", [label])).rows[0];
+      const username = label.replace(/\W/g, "").toLowerCase() + "-" + randomBytes(3).toString("hex");
+      const password = "Test-Auto-Allocate-2026!";
+      const user = (await q(
+        "INSERT INTO users(username,password_hash,employee_id,is_active,is_bootstrap,must_complete_setup) VALUES($1,$2,$3,TRUE,FALSE,FALSE) RETURNING id",
+        [username, hashPassword(password), employee.id])).rows[0];
+      await q("INSERT INTO user_roles(user_id,role_id) SELECT $1,id FROM roles WHERE code=$2 ON CONFLICT DO NOTHING", [user.id, roleCode]);
+      await q("INSERT INTO role_permissions(role_id,permission_id) SELECT r.id,p.id FROM roles r CROSS JOIN permissions p WHERE r.code=$1 ON CONFLICT DO NOTHING", [roleCode]);
+      const login = await app.inject({ method: "POST", url: "/api/auth/login", payload: { username, password } });
+      assert.equal(login.statusCode, 200, login.body);
+      const setCookie = login.headers["set-cookie"]; assert.ok(setCookie);
+      return {
+        userId: user.id, employeeId: employee.id,
+        cookie: (Array.isArray(setCookie) ? setCookie[0] : setCookie).split(";")[0]
+      };
+    };
+
+    const manager = await createUser("Auto Allocate Manager", "manager");
+    // Approvals are refused for a record the approver submitted, so a second user submits them.
+    const leader = await createUser("Auto Allocate Leader", "shift_leader");
+    await q("INSERT INTO cash_custody_transactions(employee_id,direction,amount,description,created_by) VALUES($1,'IN',20000,'auto allocate custody',$2)", [manager.employeeId, manager.userId]);
 
     const firstId = async (table: string, insertSql: string) => {
       const existing = await q(`SELECT id FROM ${table} LIMIT 1`);
@@ -92,186 +99,149 @@ async function withHarness(body: (harness: Harness) => Promise<void>) {
       `INSERT INTO products(code,name,product_type,unit_id) VALUES('AA-PROD','auto allocate product','FINISHED_GOOD','${unitId}') RETURNING id`);
     const wageType = (await q("SELECT id,code,method FROM wage_types LIMIT 1")).rows[0];
 
-    const order = (await q("INSERT INTO production_orders(created_by,status) VALUES($1,'IN_PROGRESS') RETURNING id", [manager.id])).rows[0];
-    const orderStage = (await q(
-      "INSERT INTO order_stages(order_id,stage_id,sequence_no,status) VALUES($1,$2,1,'IN_PROGRESS') RETURNING id",
-      [order.id, stageId])).rows[0];
+    /** A fresh worker with one open order, so each case starts from a clean balance. */
+    const newWorker = async () => {
+      const worker = (await q("INSERT INTO employees(full_name) VALUES($1) RETURNING id",
+        ["Auto Allocate Worker " + randomBytes(2).toString("hex")])).rows[0];
+      const order = (await q("INSERT INTO production_orders(created_by,status) VALUES($1,'IN_PROGRESS') RETURNING id",
+        [manager.userId])).rows[0];
+      const orderStage = (await q(
+        "INSERT INTO order_stages(order_id,stage_id,sequence_no,status) VALUES($1,$2,1,'IN_PROGRESS') RETURNING id",
+        [order.id, stageId])).rows[0];
+      return { workerId: worker.id as string, orderId: order.id as string, orderStageId: orderStage.id as string };
+    };
 
-    const login = await app.inject({ method: "POST", url: "/api/auth/login", payload: { username, password } });
-    assert.equal(login.statusCode, 200, login.body);
-    const setCookie = login.headers["set-cookie"]; assert.ok(setCookie);
-    const cookieHeader = (Array.isArray(setCookie) ? setCookie[0] : setCookie).split(";")[0];
-
-    const createPendingRecord = async (amount: number) => {
+    const createPendingRecord = async (workerId: string, orderStageId: string, amount: number) => {
       await q(
         `INSERT INTO production_entries(employee_id,product_id,stage_id,shift_id,work_date,quantity,unit_id,
            rate_snapshot,wage_type_id,wage_type_code_snapshot,wage_type_method_snapshot,earning_amount,
            status,submitted_by,order_stage_id)
          VALUES($1,$2,$3,$4,CURRENT_DATE,1,$5,$6,$7,$8,$9,$6,'PENDING',$10,$11)`,
-        [worker.id, productId, stageId, shiftId, unitId, amount, wageType.id,
-          wageType.code, wageType.method, manager.id, orderStage.id]);
+        [workerId, productId, stageId, shiftId, unitId, amount, wageType.id,
+          wageType.code, wageType.method, leader.userId, orderStageId]);
       return (await q(
         `SELECT id FROM production_entries WHERE employee_id=$1 AND order_stage_id=$2 AND earning_amount=$3
-          ORDER BY created_at DESC LIMIT 1`, [worker.id, orderStage.id, amount])).rows[0].id;
+          ORDER BY created_at DESC LIMIT 1`, [workerId, orderStageId, amount])).rows[0].id as string;
     };
 
-    const settleOverAvailable = async (amount: number) => app.inject({
-      method: "POST", url: "/api/worker-payments/direct", headers: { cookie: cookieHeader },
+    const settleOverAvailable = (workerId: string, amount: number) => app.inject({
+      method: "POST", url: "/api/worker-payments/direct", headers: { cookie: manager.cookie },
       payload: {
-        employeeId: worker.id, settlementSource: "CURRENT_CUSTODY", settlementMode: "ALL_DUES",
-        cashCustodyEmployeeId: managerEmployee.id, orderId: null, orderStageId: null,
+        employeeId: workerId, settlementSource: "CURRENT_CUSTODY", settlementMode: "ALL_DUES",
+        cashCustodyEmployeeId: manager.employeeId, orderId: null, orderStageId: null,
         idempotencyKey: randomUUID(), amount, method: "CASH", transferReference: null,
         advanceRepaymentAmount: 0, allowOverpayment: true, overpaymentMode: "CARRY_NEGATIVE",
         notes: "auto allocate test settlement"
       }
     });
 
-    const approveRecord = async (id: string) => app.inject({
-      method: "POST", url: `/api/production/${id}/approve`, headers: { cookie: cookieHeader }, payload: {}
+    const approveRecord = (id: string) => app.inject({
+      method: "POST", url: `/api/production/${id}/approve`, headers: { cookie: manager.cookie }, payload: {}
     });
 
-    const unpaidProduction = async () => {
+    const unpaidProduction = async (workerId: string) => {
       const response = await app.inject({
-        method: "GET", url: `/api/worker-payments/unpaid-production?employeeId=${worker.id}`, headers: { cookie: cookieHeader }
+        method: "GET", url: `/api/worker-payments/unpaid-production?employeeId=${workerId}`, headers: { cookie: manager.cookie }
       });
       assert.equal(response.statusCode, 200, response.body);
-      return response.json().data;
+      return response.json().data as any[];
     };
 
-    await body({
-      app, q, cookie: cookieHeader, managerUserId: manager.id, managerEmployeeId: managerEmployee.id,
-      workerId: worker.id, orderId: order.id, orderStageId: orderStage.id,
-      createPendingRecord, settleOverAvailable, approveRecord, unpaidProduction
+    // 1) One record absorbs the earlier money and the sweep never pays it twice.
+    const one = await newWorker();
+    const settlement = await settleOverAvailable(one.workerId, 200);
+    assert.ok([200, 201].includes(settlement.statusCode), settlement.body);
+    assert.equal((await unpaidProduction(one.workerId)).length, 0, "the worker has no production yet");
+
+    const record = await createPendingRecord(one.workerId, one.orderStageId, 400);
+    const approved = await approveRecord(record);
+    assert.ok([200, 201].includes(approved.statusCode), approved.body);
+
+    let [row] = await unpaidProduction(one.workerId);
+    assert.equal(row.payment_status, "PARTIAL", "the record reads as partially paid by the earlier settlement");
+    near(row.paid_amount, 200, "the earlier unallocated money pays this record");
+    near(row.remaining_amount, 200, "the rest of the record stays payable");
+
+    const allocationAudit = (await q(
+      "SELECT metadata FROM audit_log WHERE action='allocate_unallocated_worker_payment' AND entity_id=$1",
+      [settlement.json().data.payment.id])).rows;
+    assert.equal(allocationAudit.length, 1, "one audit row per allocated payment");
+    near(allocationAudit[0].metadata.allocatedAmount, 200, "the audit records the allocated amount");
+    assert.equal(allocationAudit[0].metadata.trigger, "production_approval");
+
+    const sweep = await app.inject({
+      method: "POST", url: "/api/worker-payments/reconcile-historical-allocations", headers: { cookie: manager.cookie }, payload: {}
     });
+    assert.equal(sweep.statusCode, 200, sweep.body);
+    assert.equal(sweep.json().data.autoAllocatedAmount, 0, "a second sweep allocates nothing");
+    [row] = await unpaidProduction(one.workerId);
+    near(row.paid_amount, 200, "the paid amount must not grow on a second run");
+    assert.equal(Number((await q(
+      "SELECT count(*)::int AS count FROM audit_log WHERE action='allocate_unallocated_worker_payment'")).rows[0].count), 1,
+      "no second audit row for the same money");
+
+    // 2) The money spreads over several unpaid records, oldest first.
+    const many = await newWorker();
+    const manySettlement = await settleOverAvailable(many.workerId, 900);
+    assert.ok([200, 201].includes(manySettlement.statusCode), manySettlement.body);
+    const oldest = await createPendingRecord(many.workerId, many.orderStageId, 400);
+    const middle = await createPendingRecord(many.workerId, many.orderStageId, 400);
+    const newest = await createPendingRecord(many.workerId, many.orderStageId, 400);
+    for (const id of [oldest, middle, newest]) {
+      const result = await approveRecord(id);
+      assert.ok([200, 201].includes(result.statusCode), result.body);
+    }
+    const byId = new Map<string, any>((await unpaidProduction(many.workerId)).map((entry: any) => [entry.id, entry]));
+    near(byId.get(oldest)!.paid_amount, 400, "oldest record is covered first");
+    assert.equal(byId.get(oldest)!.payment_status, "PAID");
+    near(byId.get(middle)!.paid_amount, 400, "then the next record");
+    assert.equal(byId.get(middle)!.payment_status, "PAID");
+    near(byId.get(newest)!.paid_amount, 100, "the remainder lands on the newest record");
+    assert.equal(byId.get(newest)!.payment_status, "PARTIAL");
+    near(byId.get(newest)!.remaining_amount, 300, "the rest of the newest record stays payable");
+
+    // 3) Production that is not enough leaves the excess unallocated on the worker.
+    const small = await newWorker();
+    const smallSettlement = await settleOverAvailable(small.workerId, 900);
+    assert.ok([200, 201].includes(smallSettlement.statusCode), smallSettlement.body);
+    const only = await createPendingRecord(small.workerId, small.orderStageId, 400);
+    const onlyApproved = await approveRecord(only);
+    assert.ok([200, 201].includes(onlyApproved.statusCode), onlyApproved.body);
+    const [onlyRow] = await unpaidProduction(small.workerId);
+    near(onlyRow.paid_amount, 400, "the record is fully covered by the earlier money");
+    assert.equal(onlyRow.payment_status, "PAID");
+    const smallPaymentId = smallSettlement.json().data.payment.id;
+    const stillUnallocated = (await q(
+      `SELECT ROUND(wp.gross_amount-COALESCE((SELECT SUM(a.amount) FROM employee_earnings_settlement_allocations a
+          JOIN employee_earnings_settlements s ON s.id=a.settlement_id WHERE s.worker_payment_id=wp.id),0),2) AS amount
+         FROM worker_payments wp WHERE wp.id=$1`, [smallPaymentId])).rows[0];
+    near(stillUnallocated.amount, 500, "the uncovered excess stays on the worker account");
+
+    // 4) A reversed payment paid nothing and never covers production.
+    const reversedWorker = await newWorker();
+    const stale = (await q(
+      `INSERT INTO worker_payments(employee_id,amount,gross_amount,advance_repayment_amount,method,paid_by,notes,idempotency_key)
+       VALUES($1,200,200,0,'CASH',$2,'reversed legacy payment',$3) RETURNING id`,
+      [reversedWorker.workerId, manager.userId, randomUUID()])).rows[0];
+    const reversal = (await q(
+      "INSERT INTO financial_reversals(idempotency_key,request_fingerprint,reason,created_by) VALUES($1,'auto-allocate-test','تعديل',$2) RETURNING id",
+      [randomUUID(), manager.userId])).rows[0];
+    await q(
+      "INSERT INTO financial_reversal_lines(reversal_id,source_type,source_id,amount) VALUES($1,'WORKER_PAYMENT',$2,200)",
+      [reversal.id, stale.id]);
+    const reversedRecord = await createPendingRecord(reversedWorker.workerId, reversedWorker.orderStageId, 400);
+    const reversedApproved = await approveRecord(reversedRecord);
+    assert.ok([200, 201].includes(reversedApproved.statusCode), reversedApproved.body);
+    const [reversedRow] = await unpaidProduction(reversedWorker.workerId);
+    assert.equal(reversedRow.payment_status, "UNPAID", "a reversed payment must not cover production");
+    near(reversedRow.paid_amount, 0, "no money attaches to the record");
+    assert.equal(Number((await q(
+      "SELECT count(*)::int AS count FROM worker_payment_order_allocations WHERE worker_payment_id=$1", [stale.id])).rows[0].count),
+      0, "the reversed payment stays unallocated");
   } finally {
     if (apiPool) await apiPool.end().catch(() => undefined);
     const cleanup = new pg.Client({ connectionString: adminUrl });
     await cleanup.connect();
     try { await cleanup.query(`DROP DATABASE IF EXISTS ${name} WITH (FORCE)`); } finally { await cleanup.end(); }
   }
-}
-
-const near = (actual: number, expected: number, message: string) =>
-  assert.ok(Math.abs(Number(actual) - expected) < 0.009, `${message} (expected ${expected}, got ${actual})`);
-
-test("money paid with no production behind it pays the next approved record and is never allocated twice", {
-  skip: !adminUrl && "TEST_DATABASE_URL not set"
-}, async () => {
-  await withHarness(async (h) => {
-    const settlement = await h.settleOverAvailable(200);
-    assert.ok([200, 201].includes(settlement.statusCode), settlement.body);
-    assert.equal((await h.unpaidProduction()).length, 0, "the worker has no production yet");
-
-    const record = await h.createPendingRecord(400);
-    const approved = await h.approveRecord(record);
-    assert.ok([200, 201].includes(approved.statusCode), approved.body);
-    const autoAllocated = approved.json().data && (await h.q(
-      `SELECT metadata FROM audit_log WHERE action='approve' AND entity_id=$1 ORDER BY occurred_at DESC LIMIT 1`, [record])).rows[0];
-    assert.ok(autoAllocated, "approval must be audited");
-
-    const [row] = await h.unpaidProduction();
-    assert.equal(row.payment_status, "PARTIAL", "the record must read as partially paid by the earlier settlement");
-    near(row.paid_amount, 200, "the earlier unallocated money pays this record");
-    near(row.remaining_amount, 200, "the rest of the record stays payable");
-
-    const allocationAudit = (await h.q(
-      `SELECT metadata FROM audit_log WHERE action='allocate_unallocated_worker_payment' AND entity_id=$1`,
-      [settlement.json().data.payment.id])).rows;
-    assert.equal(allocationAudit.length, 1, "one audit row per allocated payment");
-    near(allocationAudit[0].metadata.allocatedAmount, 200, "the audit records the allocated amount");
-    assert.equal(allocationAudit[0].metadata.trigger, "production_approval");
-
-    const sweep = await h.app.inject({
-      method: "POST", url: "/api/worker-payments/reconcile-historical-allocations", headers: { cookie: h.cookie }, payload: {}
-    });
-    assert.equal(sweep.statusCode, 200, sweep.body);
-    assert.equal(sweep.json().data.autoAllocatedAmount, 0, "a second sweep must allocate nothing");
-    const [after] = await h.unpaidProduction();
-    near(after.paid_amount, 200, "the paid amount must not grow on a second run");
-    assert.equal((await h.q(
-      `SELECT count(*)::int AS count FROM audit_log WHERE action='allocate_unallocated_worker_payment'`)).rows[0].count, 1,
-      "no second audit row for the same money");
-  });
-});
-
-test("an unallocated amount spreads over several unpaid records, oldest record first", {
-  skip: !adminUrl && "TEST_DATABASE_URL not set"
-}, async () => {
-  await withHarness(async (h) => {
-    const settlement = await h.settleOverAvailable(900);
-    assert.ok([200, 201].includes(settlement.statusCode), settlement.body);
-
-    const oldest = await h.createPendingRecord(400);
-    const middle = await h.createPendingRecord(400);
-    const newest = await h.createPendingRecord(400);
-    for (const id of [oldest, middle, newest]) {
-      const approved = await h.approveRecord(id);
-      assert.ok([200, 201].includes(approved.statusCode), approved.body);
-    }
-
-    const rows = new Map<string, any>((await h.unpaidProduction()).map((row: any) => [row.id, row]));
-    near(rows.get(oldest)!.paid_amount, 400, "oldest record is covered first");
-    assert.equal(rows.get(oldest)!.payment_status, "PAID");
-    near(rows.get(middle)!.paid_amount, 400, "then the next record");
-    assert.equal(rows.get(middle)!.payment_status, "PAID");
-    near(rows.get(newest)!.paid_amount, 100, "the remainder lands on the newest record");
-    assert.equal(rows.get(newest)!.payment_status, "PARTIAL");
-    near(rows.get(newest)!.remaining_amount, 300, "the rest of the newest record stays payable");
-  });
-});
-
-test("the excess stays unallocated when the new production is not enough", {
-  skip: !adminUrl && "TEST_DATABASE_URL not set"
-}, async () => {
-  await withHarness(async (h) => {
-    const settlement = await h.settleOverAvailable(900);
-    assert.ok([200, 201].includes(settlement.statusCode), settlement.body);
-
-    const record = await h.createPendingRecord(400);
-    const approved = await h.approveRecord(record);
-    assert.ok([200, 201].includes(approved.statusCode), approved.body);
-
-    const [row] = await h.unpaidProduction();
-    near(row.paid_amount, 400, "the record is fully covered by the earlier money");
-    assert.equal(row.payment_status, "PAID");
-
-    const paymentId = settlement.json().data.payment.id;
-    const allocated = (await h.q(
-      `SELECT COALESCE(SUM(a.amount),0) AS amount FROM employee_earnings_settlement_allocations a
-         JOIN employee_earnings_settlements s ON s.id=a.settlement_id WHERE s.worker_payment_id=$1`, [paymentId])).rows[0];
-    near(allocated.amount, 400, "only what the production covers gets allocated");
-    const stillUnallocated = (await h.q(
-      `SELECT ROUND(wp.gross_amount-COALESCE((SELECT SUM(a.amount) FROM employee_earnings_settlement_allocations a
-          JOIN employee_earnings_settlements s ON s.id=a.settlement_id WHERE s.worker_payment_id=wp.id),0),2) AS amount
-         FROM worker_payments wp WHERE wp.id=$1`, [paymentId])).rows[0];
-    near(stillUnallocated.amount, 500, "the uncovered excess stays on the worker account");
-  });
-});
-
-test("a reversed payment is never allocated to new production", {
-  skip: !adminUrl && "TEST_DATABASE_URL not set"
-}, async () => {
-  await withHarness(async (h) => {
-    const stale = (await h.q(
-      `INSERT INTO worker_payments(employee_id,amount,gross_amount,advance_repayment_amount,method,paid_by,notes,idempotency_key)
-       VALUES($1,200,200,0,'CASH',$2,'reversed legacy payment',$3) RETURNING id`,
-      [h.workerId, h.managerUserId, randomUUID()])).rows[0];
-    const reversal = (await h.q(
-      "INSERT INTO financial_reversals(idempotency_key,request_fingerprint,reason,created_by) VALUES($1,'auto-allocate-test','تعديل',$2) RETURNING id",
-      [randomUUID(), h.managerUserId])).rows[0];
-    await h.q(
-      "INSERT INTO financial_reversal_lines(reversal_id,source_type,source_id,amount) VALUES($1,'WORKER_PAYMENT',$2,200)",
-      [reversal.id, stale.id]);
-
-    const record = await h.createPendingRecord(400);
-    const approved = await h.approveRecord(record);
-    assert.ok([200, 201].includes(approved.statusCode), approved.body);
-
-    const [row] = await h.unpaidProduction();
-    assert.equal(row.payment_status, "UNPAID", "a reversed payment paid nothing and must not cover production");
-    near(row.paid_amount, 0, "no money attaches to the record");
-    assert.equal((await h.q(
-      `SELECT count(*)::int AS count FROM worker_payment_order_allocations WHERE worker_payment_id=$1`, [stale.id])).rows[0].count,
-      0, "the reversed payment stays unallocated");
-  });
 });

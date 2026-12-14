@@ -44,7 +44,7 @@ const PRODUCTION_REMAINING_SQL = `GREATEST(COALESCE(p.total_earning_amount,p.ear
         WHERE aes.worker_payment_id=awp.id)
       AND NOT EXISTS(SELECT 1 FROM worker_payment_order_allocations aoa WHERE aoa.worker_payment_id=awp.id)),0)
   -COALESCE((SELECT SUM(hm.amount_snapshot) FROM historical_production_settlement_marks hm
-    WHERE hm.production_entry_id=p.id AND hm.status='PAID_PREVIOUSLY'),0)`;
+    WHERE hm.production_entry_id=p.id AND hm.status='PAID_PREVIOUSLY'),0),0)`;
 
 /**
  * Amount of one worker payment that is already attached to production, following the same
