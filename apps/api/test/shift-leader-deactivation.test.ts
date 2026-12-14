@@ -17,11 +17,13 @@ function assertDisposableDatabaseUrl(value: string) {
 }
 
 // Deactivating an employee closes the login but leaves the shift-leader assignment
-// row in place, so the shift-leader lists have to exclude inactive employees
-// themselves. A deactivated leader disappears from the leaders list, from the
-// shift staff list and from the production leader picker, and cannot be chosen as
-// the shift leader of a new production entry — while the assignment history stays
-// untouched.
+// row in place, so the shift-leader lists have to exclude inactive people
+// themselves — whether the person was deactivated from the employees screen
+// (employees.is_active) or only had their login disabled from the users screen
+// (users.is_active). A deactivated leader disappears from the leaders list, from
+// the shift staff list and from the production leader picker, and cannot be chosen
+// as the shift leader of a new production entry — while the assignment history
+// stays untouched.
 test("deactivated shift leader is not listed and cannot be selected", {
   skip: !adminUrl && "TEST_DATABASE_URL not set"
 }, async () => {
@@ -54,12 +56,13 @@ test("deactivated shift leader is not listed and cannot be selected", {
     process.env.SESSION_SECRET = "test-only-shift-leader-deactivation-secret";
     process.env.NODE_ENV = "test";
 
-    const [{ default: Fastify }, { default: cookie }, { authRoutes }, { employeeRoutes }, { operationsMasterRoutes }, { productionRoutes }, { hashPassword }, poolModule] =
+    const [{ default: Fastify }, { default: cookie }, { authRoutes }, { employeeRoutes }, { userRoutes }, { operationsMasterRoutes }, { productionRoutes }, { hashPassword }, poolModule] =
       await Promise.all([
         import("fastify"),
         import("@fastify/cookie"),
         import("../src/modules/auth/auth.routes.js"),
         import("../src/modules/employees/employees.routes.js"),
+        import("../src/modules/users/users.routes.js"),
         import("../src/modules/operations-master/operations-master.routes.js"),
         import("../src/modules/production/production.routes.js"),
         import("../src/modules/auth/auth.service.js"),
@@ -76,6 +79,7 @@ test("deactivated shift leader is not listed and cannot be selected", {
     });
     await server.register(authRoutes);
     await server.register(employeeRoutes);
+    await server.register(userRoutes);
     await server.register(operationsMasterRoutes);
     await server.register(productionRoutes);
 
@@ -197,6 +201,25 @@ test("deactivated shift leader is not listed and cannot be selected", {
     });
     assert.equal(reactivate.statusCode, 200, reactivate.body);
     assert.ok((await leaderIds()).includes(leader.id), "reactivating the employee brings the assignment back");
+
+    // The same person can also be disabled from the users screen, which closes the
+    // login without touching the employee record: the lists follow that too.
+    const leaderAccount = (await apiPool.query("SELECT id FROM users WHERE employee_id=$1", [leader.id])).rows[0];
+    assert.ok(leaderAccount, "the employee has a login account");
+    const disableLogin = await server.inject({
+      method: "PATCH", url: "/api/users/" + leaderAccount.id, headers: { cookie: adminCookie },
+      payload: { isActive: false }
+    });
+    assert.equal(disableLogin.statusCode, 200, disableLogin.body);
+    assert.ok(!(await leaderIds()).includes(leader.id), "a leader whose login is disabled is not listed");
+    assert.ok(!(await lookupLeaderIds()).includes(leader.id), "a leader whose login is disabled is not offered to production entry");
+
+    const enableLogin = await server.inject({
+      method: "PATCH", url: "/api/users/" + leaderAccount.id, headers: { cookie: adminCookie },
+      payload: { isActive: true }
+    });
+    assert.equal(enableLogin.statusCode, 200, enableLogin.body);
+    assert.ok((await leaderIds()).includes(leader.id), "enabling the login lists the leader again");
   } finally {
     if (app) await app.close();
     if (apiPool) await apiPool.end();
