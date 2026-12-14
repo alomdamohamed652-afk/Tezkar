@@ -12,6 +12,7 @@ import { hasPermission } from "../rbac/rbac.service.js";
 
 import { orderAccountSql, projectionAdjustmentBridgeSql, getSettlementReconciliation } from "./settlement-calculation.js";
 import { distributeProportionally } from "./overpayment-distribution.js";
+import { allocateUnallocatedWorkerPaymentsForEmployee } from "./worker-payment-unallocated-allocation.service.js";
 
 const requestSchema = z.object({
   amount: z.number().positive(),
@@ -1091,6 +1092,16 @@ export async function paymentsRoutes(app:FastifyInstance){
         });
         reconciledCount++;
       }
+      // Money already paid with no production behind it now has production to land on: attach it
+      // oldest record first before reporting what is still unresolved.
+      const autoAllocation = await allocateUnallocatedWorkerPaymentsForEmployee(client, {
+        employeeId: null,
+        actorUserId: request.user!.userId,
+        actorEmployeeId: request.user!.employeeId,
+        ipAddress: request.ip,
+        userAgent: request.headers["user-agent"] ?? null,
+        trigger: "manual_reconcile"
+      });
       const unresolved = await client.query(`
         SELECT COUNT(*)::int AS count,COALESCE(SUM(wp.gross_amount-COALESCE((SELECT SUM(rl.amount) FROM financial_reversal_lines rl WHERE rl.source_type='WORKER_PAYMENT' AND rl.source_id=wp.id),0)),0)::numeric(14,2) AS amount
           FROM worker_payments wp
@@ -1122,6 +1133,7 @@ export async function paymentsRoutes(app:FastifyInstance){
            )
       `);
       return {reconciledCount,skippedCount:skipped.length,skipped:skipped.slice(0,50),
+        autoAllocatedPaymentCount:autoAllocation.payments,autoAllocatedRecordCount:autoAllocation.records,autoAllocatedAmount:autoAllocation.amount,
         unresolvedCount:Number(unresolved.rows[0]?.count??0),unresolvedAmount:Number(unresolved.rows[0]?.amount??0)};
     });
     return {data:result};
