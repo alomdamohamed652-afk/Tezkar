@@ -131,7 +131,7 @@ export async function productionRoutes(app: FastifyInstance) {
       pool.query("SELECT id,code,order_name FROM production_orders WHERE status NOT IN ('CANCELLED','COMPLETED') ORDER BY created_at DESC LIMIT 500"),
       pool.query("SELECT id,name FROM shifts WHERE is_active=TRUE"),
       pool.query(`SELECT sl.shift_id,sl.employee_id,e.full_name AS employee_name
-        FROM shift_leaders sl JOIN employees e ON e.id=sl.employee_id WHERE sl.is_active=TRUE`),
+        FROM shift_leaders sl JOIN employees e ON e.id=sl.employee_id WHERE sl.is_active=TRUE AND e.is_active=TRUE`),
       pool.query(`SELECT os.id,os.order_id,s.id AS stage_id,s.name AS stage_name,os.output_product_id
         FROM order_stages os JOIN production_orders o ON o.id=os.order_id JOIN stages s ON s.id=os.stage_id
         WHERE os.status <> 'CANCELLED' AND o.status NOT IN ('COMPLETED','CANCELLED')
@@ -155,7 +155,7 @@ export async function productionRoutes(app: FastifyInstance) {
         WHERE s.is_active=TRUE ORDER BY s.code`),
       pool.query(`SELECT sl.id,sl.shift_id,s.name AS shift_name,sl.employee_id,e.full_name AS employee_name,sl.assignment_type
         FROM shift_leaders sl JOIN shifts s ON s.id=sl.shift_id JOIN employees e ON e.id=sl.employee_id
-        WHERE sl.is_active=TRUE ORDER BY s.code,e.code`),
+        WHERE sl.is_active=TRUE AND e.is_active=TRUE ORDER BY s.code,e.code`),
       pool.query(`SELECT os.id,os.order_id,o.code AS order_code,o.order_name,s.id AS stage_id,s.name AS stage_name,p.id AS output_product_id,p.name AS output_product_name,os.sequence_no,os.status,os.planned_quantity,os.completed_quantity,os.stage_rate_method,os.production_type_id,os.is_final_product
         FROM order_stages os JOIN production_orders o ON o.id=os.order_id JOIN stages s ON s.id=os.stage_id LEFT JOIN products p ON p.id=os.output_product_id
         WHERE os.status <> 'CANCELLED' AND o.status NOT IN ('COMPLETED','CANCELLED')
@@ -539,7 +539,7 @@ payment_totals.paid_amount,
       if (!employee.rowCount) throw new AppError("EMPLOYEE_NOT_FOUND", "الموظف غير موجود أو غير نشط", 422);
       if(parsed.data.shiftLeaderEmployeeId){
         const leader=await client.query(
-          "SELECT 1 FROM shift_leaders WHERE employee_id=$1 AND shift_id=$2 AND is_active=TRUE AND (starts_on IS NULL OR starts_on<=$3::date) AND (ends_on IS NULL OR ends_on>=$3::date) LIMIT 1",
+          "SELECT 1 FROM shift_leaders sl JOIN employees e ON e.id=sl.employee_id WHERE sl.employee_id=$1 AND sl.shift_id=$2 AND sl.is_active=TRUE AND e.is_active=TRUE AND (sl.starts_on IS NULL OR sl.starts_on<=$3::date) AND (sl.ends_on IS NULL OR sl.ends_on>=$3::date) LIMIT 1",
           [parsed.data.shiftLeaderEmployeeId,parsed.data.shiftId,parsed.data.workDate]
         );
         if(!leader.rowCount)throw new AppError("SHIFT_LEADER_NOT_ASSIGNED","مسؤول الوردية المختار غير مكلف بهذه الوردية في تاريخ الإنتاج",422);
