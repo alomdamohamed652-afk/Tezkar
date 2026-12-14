@@ -22,6 +22,7 @@ import { hasPermission } from "../rbac/rbac.service.js";
 import { createInventoryLot } from "../warehouse/inventory-lots.service.js";
 import { assertAccountingPeriodOpen } from "../accounting/period-lock.service.js";
 import { allocatePendingWorkerPaymentDifferencesForProduction } from "../payments/worker-payment-differences.service.js";
+import { allocateUnallocatedWorkerPaymentsForEmployee } from "../payments/worker-payment-unallocated-allocation.service.js";
 
 const createSchema = z.object({
   employeeId: z.string().uuid().optional(),
@@ -1295,6 +1296,19 @@ payment_totals.paid_amount,
         client,current.employee_id,id,request.user!.userId
       );
 
+      // New approved production is what an earlier over-available settlement was waiting for:
+      // attach that unallocated money to it now, oldest record first, so the record reads as paid
+      // instead of unpaid while the worker's balance already excludes the money.
+      const unallocatedWorkerPaymentAllocations=await allocateUnallocatedWorkerPaymentsForEmployee(client,{
+        employeeId: current.employee_id,
+        actorUserId: request.user!.userId,
+        actorEmployeeId: request.user!.employeeId,
+        ipAddress: request.ip,
+        userAgent: request.headers["user-agent"] ?? null,
+        trigger: "production_approval",
+        productionEntryId: id
+      });
+
       await writeAudit(client, {
         actorUserId: request.user!.userId,
         actorEmployeeId: request.user!.employeeId,
@@ -1304,7 +1318,7 @@ payment_totals.paid_amount,
         entityId: id,
         beforeData: current,
         afterData: updated.rows[0],
-        metadata:{workerSettlementDifferenceAllocations},
+        metadata:{workerSettlementDifferenceAllocations,unallocatedWorkerPaymentAllocations},
         ipAddress: request.ip,
         userAgent: request.headers["user-agent"] ?? null
       });

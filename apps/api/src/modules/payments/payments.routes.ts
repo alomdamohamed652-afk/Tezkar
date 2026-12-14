@@ -12,6 +12,7 @@ import { hasPermission } from "../rbac/rbac.service.js";
 
 import { orderAccountSql, projectionAdjustmentBridgeSql, getSettlementReconciliation } from "./settlement-calculation.js";
 import { distributeProportionally } from "./overpayment-distribution.js";
+import { allocateUnallocatedWorkerPaymentsForEmployee } from "./worker-payment-unallocated-allocation.service.js";
 
 const requestSchema = z.object({
   amount: z.number().positive(),
@@ -1091,6 +1092,16 @@ export async function paymentsRoutes(app:FastifyInstance){
         });
         reconciledCount++;
       }
+      // Money already paid with no production behind it now has production to land on: attach it
+      // oldest record first before reporting what is still unresolved.
+      const autoAllocation = await allocateUnallocatedWorkerPaymentsForEmployee(client, {
+        employeeId: null,
+        actorUserId: request.user!.userId,
+        actorEmployeeId: request.user!.employeeId,
+        ipAddress: request.ip,
+        userAgent: request.headers["user-agent"] ?? null,
+        trigger: "manual_reconcile"
+      });
       const unresolved = await client.query(`
         SELECT COUNT(*)::int AS count,COALESCE(SUM(wp.gross_amount-COALESCE((SELECT SUM(rl.amount) FROM financial_reversal_lines rl WHERE rl.source_type='WORKER_PAYMENT' AND rl.source_id=wp.id),0)),0)::numeric(14,2) AS amount
           FROM worker_payments wp
@@ -1122,6 +1133,7 @@ export async function paymentsRoutes(app:FastifyInstance){
            )
       `);
       return {reconciledCount,skippedCount:skipped.length,skipped:skipped.slice(0,50),
+        autoAllocatedPaymentCount:autoAllocation.payments,autoAllocatedRecordCount:autoAllocation.records,autoAllocatedAmount:autoAllocation.amount,
         unresolvedCount:Number(unresolved.rows[0]?.count??0),unresolvedAmount:Number(unresolved.rows[0]?.amount??0)};
     });
     return {data:result};
@@ -2159,6 +2171,11 @@ export async function paymentsRoutes(app:FastifyInstance){
             LEFT JOIN accounting_expenses ae ON ae.idempotency_key=wp.idempotency_key AND ae.source_worker_payment_id IS NULL
            WHERE wp.employee_id=$1
              AND NOT EXISTS(SELECT 1 FROM worker_payment_order_allocations owa WHERE owa.worker_payment_id=wp.id)
+             -- A reversed payment paid nothing and is excluded from the allocation review list
+             -- (GET /api/worker-payments/historical-unallocated), so it can never be cleared from
+             -- there. Blocking on it would leave the worker permanently unable to settle selected
+             -- records while the message points at a list that does not contain it.
+             AND NOT EXISTS(SELECT 1 FROM financial_reversal_lines fr WHERE fr.source_type='WORKER_PAYMENT' AND fr.source_id=wp.id)
              AND (
                (es.id IS NOT NULL AND (
                  ABS(COALESCE((SELECT SUM(esa.amount-COALESCE((SELECT SUM(r.amount) FROM worker_payment_allocation_reversals r WHERE r.allocation_source='EMPLOYEE_EARNINGS_SETTLEMENT' AND r.source_allocation_id=esa.id),0)) FROM employee_earnings_settlement_allocations esa WHERE esa.settlement_id=es.id),0)-LEAST(wp.gross_amount,GREATEST(0,
