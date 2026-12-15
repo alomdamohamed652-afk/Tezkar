@@ -3315,3 +3315,5 @@ tr.stage-row-dropover td{box-shadow:inset 0 3px 0 #2563eb}
  .cp-dash-grid{grid-template-columns:1fr}
  .cp-stats{grid-template-columns:repeat(2,minmax(0,1fr))}
 }
+.cp-dash-grid{align-items:start}
+.cp-dash-chart{min-height:0}
