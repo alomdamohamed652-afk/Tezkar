@@ -161,13 +161,13 @@ export default function CustomersPage(){
     <div className="card-header"><div><h2 className="card-title">سجل العملاء</h2><div className="form-hint">اضغط على العميل لإدارة طلبياته وحسابه ولينكاته.</div></div><span className="count-badge">{customers.length}</span></div>
     <div className="table-wrap"><table>
      <thead><tr><th>العميل</th><th>الكود</th><th>الهاتف</th><th>الطلبيات</th><th>حسابات الدخول</th><th>إجراء</th></tr></thead>
-     <tbody>{customers.map(customer=><tr key={customer.id} className={customer.id===selectedId?"cp-row-selected":""}>
+     <tbody>{customers.map(customer=><tr key={customer.id} className={customer.id===selectedId?"cp-row-selected":"cp-row-clickable"} onClick={()=>{setSelectedId(customer.id);setFreshLink("");setLinkOrderId("")}}>
       <td className="strong">{customer.name}</td>
       <td className="mono">{customer.code}</td>
       <td>{customer.phone||"—"}</td>
       <td>{formatQuantity(customer.order_count,0)}</td>
       <td>{formatQuantity(customer.account_count,0)}</td>
-      <td><button type="button" className="secondary-btn" onClick={()=>{setSelectedId(customer.id);setFreshLink("");setLinkOrderId("")}}>{customer.id===selectedId?"محدد":"إدارة"}</button></td>
+      <td onClick={event=>event.stopPropagation()}><button type="button" className="secondary-btn" onClick={()=>{setSelectedId(customer.id);setFreshLink("");setLinkOrderId("")}}>{customer.id===selectedId?"محدد":"إدارة"}</button></td>
      </tr>)}{!customers.length&&<tr><td colSpan={6}>لا يوجد عملاء بعد. أضف أول عميل من الفورم فوق.</td></tr>}</tbody>
     </table></div>
    </section>

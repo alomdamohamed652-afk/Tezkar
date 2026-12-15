@@ -55,16 +55,16 @@ export function CustomerOrderView({order,shareNote}:{order:CustomerOrder;shareNo
 
   <section className="card">
    <div className="card-header"><div><h2 className="card-title">الكميات لكل منتج</h2><div className="form-hint">المطلوب والمستلم والمتبقي لكل منتج في الطلبية.</div></div></div>
-   {order.lines.length?<div className="table-wrap"><table>
-    <thead><tr><th>المنتج</th><th>الكود</th><th>المطلوب</th><th>تم تسليمه</th><th>المتبقي</th></tr></thead>
-    <tbody>{order.lines.map(line=><tr key={line.productCode}>
-     <td className="strong">{line.productName}</td>
-     <td className="mono">{line.productCode}</td>
-     <td>{formatQuantity(line.ordered,0)}</td>
-     <td>{formatQuantity(line.delivered,0)}</td>
-     <td className={line.remaining>0?"cp-remaining":"cp-remaining done"}>{formatQuantity(line.remaining,0)}</td>
-    </tr>)}</tbody>
-   </table></div>:<div className="empty">لا توجد منتجات مسجلة على هذه الطلبية بعد.</div>}
+   {order.lines.length?<div className="cp-lines">
+    {order.lines.map(line=><article className="cp-line" key={line.productCode}>
+     <header><strong>{line.productName}</strong><span className="mono">{line.productCode}</span></header>
+     <div className="cp-line-stats">
+      <div><span>المطلوب</span><b>{formatQuantity(line.ordered,0)}</b></div>
+      <div><span>تم تسليمه</span><b>{formatQuantity(line.delivered,0)}</b></div>
+      <div><span>المتبقي</span><b className={line.remaining>0?"cp-remaining":"cp-remaining done"}>{formatQuantity(line.remaining,0)}</b></div>
+     </div>
+    </article>)}
+   </div>:<div className="empty">لا توجد منتجات مسجلة على هذه الطلبية بعد.</div>}
   </section>
 
   <section className="card">

@@ -139,7 +139,11 @@ function hashToken(token: string) {
 /** One order as the customer sees it: identity, status, progress, lines and documents. */
 async function customerOrderView(orderId: string) {
   const order = await pool.query(
-    `SELECT id, code, order_name, status, order_date, due_date, delivery_start_date, last_delivery_date
+    `SELECT id, code, order_name, status,
+            to_char(order_date,'YYYY-MM-DD') AS order_date,
+            to_char(due_date,'YYYY-MM-DD') AS due_date,
+            to_char(delivery_start_date,'YYYY-MM-DD') AS delivery_start_date,
+            to_char(last_delivery_date,'YYYY-MM-DD') AS last_delivery_date
        FROM production_orders WHERE id = $1`,
     [orderId]
   );
@@ -348,7 +352,9 @@ export async function customerPortalRoutes(app: FastifyInstance) {
     const customerId = await customerIdForUser(request.user!.userId);
     if (!customerId) throw new AppError("CUSTOMER_LINK_REQUIRED", "الحساب غير مرتبط بعميل", 403);
     const orders = await pool.query(
-      `SELECT id, code, order_name, status, order_date, due_date, delivery_start_date, last_delivery_date
+      `SELECT id, code, order_name, status,
+              to_char(order_date,'YYYY-MM-DD') AS order_date,
+              to_char(due_date,'YYYY-MM-DD') AS due_date
          FROM production_orders WHERE customer_id = $1
         ORDER BY COALESCE(due_date, order_date::date) DESC, code DESC`,
       [customerId]
