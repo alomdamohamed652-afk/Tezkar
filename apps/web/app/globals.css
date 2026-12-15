@@ -2269,17 +2269,20 @@ textarea:hover:not(:disabled) {
 .print-sheet.delivery-note .print-grid span{display:block;font-size:11pt;font-weight:700;color:#0f172a;line-height:1.45}
 .print-sheet.delivery-note .print-grid .dn-notes{grid-column:1/-1;border-inline-start:0;background:var(--surface-2)}
 .print-sheet.delivery-note .print-section-title{font-size:11pt;font-weight:800;color:#0f172a;margin:5mm 0 2.2mm;padding-inline-start:2.5mm;border-inline-start:1.1mm solid #2563eb;break-after:avoid}
-.print-sheet.delivery-note .print-delivery-lines{width:100%;min-width:0;table-layout:fixed;border-collapse:separate;border-spacing:0;border:1px solid #dbe3ee;border-radius:2mm;overflow:hidden;font-size:9pt}
+.print-sheet.delivery-note .print-delivery-lines{width:100%;min-width:0;table-layout:fixed;border-collapse:separate;border-spacing:0;border:1px solid #dbe3ee;border-radius:2mm;overflow:hidden;font-size:12pt}
 .print-sheet.delivery-note .print-delivery-lines thead{display:table-header-group}
 .print-sheet.delivery-note .print-delivery-lines tr{break-inside:avoid}
-.print-sheet.delivery-note .print-delivery-lines th,.print-sheet.delivery-note .print-delivery-lines td{border:0;border-inline-start:1px solid #e6ecf4;padding:2.2mm 2.4mm;vertical-align:middle;overflow-wrap:anywhere;white-space:normal;background:transparent;font-variant-numeric:tabular-nums}
+.print-sheet.delivery-note .print-delivery-lines th,.print-sheet.delivery-note .print-delivery-lines td{border:0;border-inline-start:1px solid #e6ecf4;padding:2.8mm 2.6mm;vertical-align:middle;overflow-wrap:anywhere;white-space:normal;background:transparent;font-variant-numeric:tabular-nums;font-size:12pt;font-weight:700}
 .print-sheet.delivery-note .print-delivery-lines th:last-child,.print-sheet.delivery-note .print-delivery-lines td:last-child{border-inline-start:0}
 .print-sheet.delivery-note .print-delivery-lines th:nth-child(2),.print-sheet.delivery-note .print-delivery-lines th:nth-child(3),.print-sheet.delivery-note .print-delivery-lines th:nth-child(4),.print-sheet.delivery-note .print-delivery-lines th:nth-child(5),.print-sheet.delivery-note .print-delivery-lines th:nth-child(6),
 .print-sheet.delivery-note .print-delivery-lines td:nth-child(2),.print-sheet.delivery-note .print-delivery-lines td:nth-child(3),.print-sheet.delivery-note .print-delivery-lines td:nth-child(4),.print-sheet.delivery-note .print-delivery-lines td:nth-child(5),.print-sheet.delivery-note .print-delivery-lines td:nth-child(6){text-align:center}
-.print-sheet.delivery-note .print-delivery-lines thead th{background:#dbeafe;color:#1e3a8a;font-weight:800;font-size:9.5pt;border-bottom:.5mm solid #2563eb}
+/* Quantity columns keep their figures on one line so ٤٠,٠٠٠ قطعة is never cut mid-number */
+.print-sheet.delivery-note .print-delivery-lines th:nth-child(2),.print-sheet.delivery-note .print-delivery-lines th:nth-child(3),.print-sheet.delivery-note .print-delivery-lines th:nth-child(4),.print-sheet.delivery-note .print-delivery-lines th:nth-child(5),
+.print-sheet.delivery-note .print-delivery-lines td:nth-child(2),.print-sheet.delivery-note .print-delivery-lines td:nth-child(3),.print-sheet.delivery-note .print-delivery-lines td:nth-child(4),.print-sheet.delivery-note .print-delivery-lines td:nth-child(5){white-space:nowrap;overflow-wrap:normal}
+.print-sheet.delivery-note .print-delivery-lines thead th{background:#dbeafe;color:#1e3a8a;font-weight:800;font-size:11.5pt;border-bottom:.5mm solid #2563eb}
 .print-sheet.delivery-note .print-delivery-lines tbody tr:nth-child(even){background:var(--surface-2)}
 .print-sheet.delivery-note .print-delivery-lines tbody tr+tr td{border-top:1px solid #e6ecf4}
-.print-sheet.delivery-note .print-delivery-lines tbody tr.dn-total-row td{background:#eff6ff;border-top:.5mm solid #2563eb;font-weight:800;color:#1e3a8a;font-size:10pt}
+.print-sheet.delivery-note .print-delivery-lines tbody tr.dn-total-row td{background:#eff6ff;border-top:.5mm solid #2563eb;font-weight:800;color:#1e3a8a;font-size:13pt}
 .print-sheet.delivery-note .print-extra{border:1px solid #e6ecf4;border-radius:2mm;background:var(--surface-2);padding:2.4mm 3.2mm;font-size:9pt;margin-top:2.5mm;text-align:right;break-inside:avoid}
 .print-sheet.delivery-note .print-extra b{color:#334155}
 .print-sheet.delivery-note .signature-row{display:flex;gap:5mm;margin-top:9mm;break-inside:avoid}
