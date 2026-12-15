@@ -229,8 +229,30 @@ try {
        OR ($1::uuid IS NULL AND (COALESCE(is_bootstrap, FALSE) = TRUE OR username = 'admin'))
   `, [protectedUserId]);
 
+  // Customer portal accounts: users stay, so the link to a customer must be cleared before the
+  // customer rows are truncated. The column only exists after the customer portal migration ran.
+  const hasCustomerLink = (await client.query(
+    "SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name='users' AND column_name='customer_id'"
+  )).rowCount;
+  if (hasCustomerLink) {
+    await client.query("UPDATE public.users SET customer_id = NULL WHERE customer_id IS NOT NULL");
+  }
+  // Kept tables (users) reference customers by foreign key, so these two are cleared with DELETE
+  // instead of TRUNCATE: links first, then the customers themselves.
+  // order_access_tokens is emptied first so the customer rows can go; it stays in the truncate
+  // list below. customers itself is never truncated: users keeps a foreign key to it, so it is
+  // removed with DELETE after every link to it is cleared.
+  const deletedByDelete = new Set<string>();
+  if (present.has("order_access_tokens")) {
+    await client.query("DELETE FROM public.order_access_tokens");
+  }
+  if (present.has("customers")) {
+    await client.query("DELETE FROM public.customers");
+    deletedByDelete.add("customers");
+  }
+
   // Delete every non-core table child-first. Employees and non-admin users are handled after dependent records are removed.
-  const targets = allTables.filter((table) => !keep.has(table) && table !== "employees");
+  const targets = allTables.filter((table) => !keep.has(table) && table !== "employees" && !deletedByDelete.has(table));
   // Truncate all operational targets together. A single statement safely handles
   // foreign-key cycles between operational tables without cascading into preserved
   // system/reference tables. No CASCADE is used: an unexpected outside dependency
@@ -244,6 +266,7 @@ try {
     await client.query(`TRUNCATE TABLE ${targets.map(qualified).join(", ")} RESTART IDENTITY`);
   }
   for (const table of targets) deleted[table] = beforeCounts[table] ?? 0;
+  for (const table of deletedByDelete) deleted[table] = beforeCounts[table] ?? 0;
 
   // Now all rows referencing trial users/employees have been cleared.
   if (present.has("user_roles")) {
