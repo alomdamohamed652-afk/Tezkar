@@ -3173,3 +3173,20 @@ tr.stage-row-dropover td{box-shadow:inset 0 3px 0 #2563eb}
   .settings-permission strong,.settings-permission{font-size:12.5px}
   .settings-permission code{font-size:10.5px}
 }
+
+/* Settings tab strip on a phone: the tabs are wider than the screen, so on small widths they
+   wrap onto a second line (every tab reachable by tap) and everywhere else the strip scrolls
+   inside itself instead of being clipped by the page. */
+.tabs,.settings-tabs{
+  max-width:100%;
+  overflow-x:auto;
+  overflow-y:hidden;
+  -webkit-overflow-scrolling:touch;
+  overscroll-behavior-x:contain;
+  scrollbar-width:thin;
+}
+@media(max-width:720px){
+  .settings-tabs{flex-wrap:wrap;overflow:visible;row-gap:6px}
+  .settings-tabs .tab{min-height:40px;white-space:nowrap}
+  .settings-tabs .tab.active{order:-1}
+}
