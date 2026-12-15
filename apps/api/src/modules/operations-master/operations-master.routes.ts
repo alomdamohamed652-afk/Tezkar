@@ -33,7 +33,9 @@ export async function operationsMasterRoutes(app:FastifyInstance){
   const r=await pool.query(`SELECT se.id,se.shift_id,se.employee_id,e.code AS employee_code,e.full_name AS employee_name,
       se.starts_on,se.ends_on,se.is_active
     FROM shift_employees se JOIN employees e ON e.id=se.employee_id
-    WHERE se.shift_id=$1 AND se.is_active=TRUE ORDER BY e.full_name`,[shiftId]);
+    WHERE se.shift_id=$1 AND se.is_active=TRUE AND e.is_active=TRUE
+      AND NOT EXISTS(SELECT 1 FROM users u WHERE u.employee_id=e.id AND u.is_active=FALSE)
+    ORDER BY e.full_name`,[shiftId]);
   return {data:r.rows};
  });
 
@@ -96,7 +98,9 @@ export async function operationsMasterRoutes(app:FastifyInstance){
  app.get("/api/shift-leaders",{preHandler:[authenticateRequest,requirePermission("shifts.view")]},async()=>{
   const r=await pool.query(`SELECT sl.id,sl.shift_id,s.code AS shift_code,s.name AS shift_name,sl.employee_id,e.code AS employee_code,e.full_name AS employee_name,sl.assignment_type,sl.starts_on,sl.ends_on,sl.is_active
     FROM shift_leaders sl JOIN shifts s ON s.id=sl.shift_id JOIN employees e ON e.id=sl.employee_id
-    WHERE sl.is_active=TRUE ORDER BY s.code,e.full_name`);
+    WHERE sl.is_active=TRUE AND e.is_active=TRUE
+      AND NOT EXISTS(SELECT 1 FROM users u WHERE u.employee_id=e.id AND u.is_active=FALSE)
+    ORDER BY s.code,e.full_name`);
   return {data:r.rows};
  });
  app.post("/api/shifts/:id/leaders",{preHandler:[authenticateRequest,requirePermission("shifts.assign_leader")]},async(req,reply)=>{const p=z.object({employeeId:z.string().uuid(),assignmentType:z.string().trim().min(2).max(40).default("primary"),startsOn:z.string().date().nullable().optional(),endsOn:z.string().date().nullable().optional()}).safeParse(req.body);if(!p.success)throw new AppError("VALIDATION_ERROR","بيانات قائد الوردية غير صحيحة",422);const shiftId=(req.params as {id:string}).id;const r=await withTransaction(async c=>{const s=await c.query("SELECT id FROM shifts WHERE id=$1 AND is_active=TRUE",[shiftId]);if(!s.rowCount)throw new AppError("SHIFT_NOT_FOUND","الوردية غير موجودة",404);const e=await c.query("SELECT id FROM employees WHERE id=$1 AND is_active=TRUE",[p.data.employeeId]);if(!e.rowCount)throw new AppError("EMPLOYEE_NOT_FOUND","الموظف غير موجود أو غير نشط",422);
