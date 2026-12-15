@@ -172,8 +172,7 @@ export function Sidebar({active}:{active:string}){
   {icon:"♧",label:"الإشعارات",href:"/notifications",group:"عام"},
   {icon:"◉",label:"حسابي",href:"/account",group:"عام"},
  ],[visibleGroups,permissions]);
- const navSections=visibleGroups.filter(g=>!g.plain).length;
- const useDrawer=isMobile&&permissions!==null&&navSections>4;
+ const useDrawer=isMobile&&permissions!==null;
  useEffect(()=>{if(!useDrawer)setMobileOpen(false);},[useDrawer]);
  useEffect(()=>{
   const root=document.documentElement;
