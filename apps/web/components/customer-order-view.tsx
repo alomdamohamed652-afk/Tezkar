@@ -47,8 +47,8 @@ export function CustomerOrderView({order,shareNote}:{order:CustomerOrder;shareNo
     <div className="cp-progress-fill" style={{width:percent+"%"}}/>
    </div>
    <div className="cp-progress-legend">
-    <span>تم تسليم {formatQuantity(order.progress.delivered,0)} من {formatQuantity(order.progress.required,0)}</span>
-    <span>المتبقي {formatQuantity(Math.max(0,order.progress.required-order.progress.delivered),0)}</span>
+    <span>المُسلَّم: <bdi>{formatQuantity(order.progress.delivered,0)}</bdi> / <bdi>{formatQuantity(order.progress.required,0)}</bdi></span>
+    <span>المتبقي: <bdi>{formatQuantity(Math.max(0,order.progress.required-order.progress.delivered),0)}</bdi></span>
    </div>
    {shareNote&&<div className="cp-share-note">{shareNote}</div>}
   </section>

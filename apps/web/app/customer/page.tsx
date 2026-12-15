@@ -132,8 +132,8 @@ export default function CustomerPortalPage(){
           <span className={"cp-chip cp-chip-"+order.status.toLowerCase()}>{orderStatusLabel(order.status)}</span>
          </div>
          <div className="cp-progress"><div className="cp-progress-fill" style={{width:percent+"%"}}/></div>
-         <div className="cp-order-card-foot"><b>{percentText(percent)}</b><span>سُلّم {formatQuantity(order.progress.delivered,0)} من {formatQuantity(order.progress.required,0)}</span></div>
-         <div className="cp-order-card-dates"><span>التسليم: {dayOnly(order.dueDate)}</span>{order.late?<span className="cp-late-flag">متأخرة</span>:<span className="cp-open">عرض التفاصيل ‹</span>}</div>
+         <div className="cp-order-card-foot"><b>{percentText(percent)}</b><span>المُسلَّم: <bdi>{formatQuantity(order.progress.delivered,0)}</bdi> / <bdi>{formatQuantity(order.progress.required,0)}</bdi></span></div>
+         <div className="cp-order-card-dates"><span>موعد التسليم: <bdi>{dayOnly(order.dueDate)}</bdi></span>{order.late?<span className="cp-late-flag">تجاوزت الموعد</span>:<span className="cp-open">عرض التفاصيل ‹</span>}</div>
         </a>}) : <div className="empty">لا توجد طلبيات مسجلة باسمك حتى الآن.</div>}
       </div>
      </section>
