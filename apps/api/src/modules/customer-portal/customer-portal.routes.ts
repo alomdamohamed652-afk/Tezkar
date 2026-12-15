@@ -382,6 +382,202 @@ export async function customerPortalRoutes(app: FastifyInstance) {
     return { data: await customerOrderView(order.rows[0].id) };
   });
 
+  // One dashboard for the customer: their own counts, per-product bars, weekly deliveries and the
+  // newest activity on their orders. Every value comes from rows scoped to their customer_id, and
+  // no money column is selected anywhere in this block.
+  app.get("/api/customer-portal/dashboard", { preHandler: [authenticateRequest, requirePermission("customer_portal.view_own", "own")] }, async request => {
+    const customerId = await customerIdForUser(request.user!.userId);
+    if (!customerId) throw new AppError("CUSTOMER_LINK_REQUIRED", "الحساب غير مرتبط بعميل", 403);
+
+    const orders = await pool.query(
+      `SELECT id, code, order_name, status,
+              to_char(order_date,'YYYY-MM-DD') AS order_date,
+              to_char(due_date,'YYYY-MM-DD') AS due_date
+         FROM production_orders WHERE customer_id = $1
+        ORDER BY COALESCE(due_date, order_date::date) DESC, code DESC`,
+      [customerId]
+    );
+    const progress = await orderProgress(orders.rows.map((row: any) => row.id));
+    const today = new Date().toISOString().slice(0, 10);
+    const rows = orders.rows.map((row: any) => {
+      const value = progress.get(row.id) ?? { required: 0, delivered: 0, percent: 0 };
+      return {
+        code: row.code,
+        orderName: row.order_name ?? row.code,
+        status: row.status,
+        orderDate: row.order_date,
+        dueDate: row.due_date,
+        progress: value,
+        late: Boolean(row.due_date) && row.due_date < today && value.percent < 100 && row.status !== "CANCELLED"
+      };
+    });
+
+    const stats = {
+      total: rows.length,
+      inProgress: rows.filter(row => row.status === "IN_PROGRESS" || row.status === "PLANNED").length,
+      delivered: rows.filter(row => row.progress.percent >= 100 || row.status === "COMPLETED").length,
+      late: rows.filter(row => row.late).length
+    };
+
+    const products = await pool.query(
+      `SELECT p.name AS product_name,
+              SUM(l.quantity) AS ordered_quantity,
+              COALESCE(SUM((
+                SELECT SUM(dl.quantity)
+                  FROM delivery_permission_lines dl
+                  JOIN delivery_permissions dp ON dp.id = dl.delivery_permission_id
+                 WHERE dp.order_id = l.order_id AND dl.product_id = l.product_id AND dp.status = 'RELEASED'
+              )),0) AS delivered_quantity
+         FROM production_order_lines l
+         JOIN production_orders o ON o.id = l.order_id
+         JOIN products p ON p.id = l.product_id
+        WHERE o.customer_id = $1
+        GROUP BY p.id, p.name
+        ORDER BY SUM(l.quantity) DESC
+        LIMIT 8`,
+      [customerId]
+    );
+
+    const weekly = await pool.query(
+      `SELECT to_char(date_trunc('week', dp.released_at),'YYYY-MM-DD') AS week,
+              SUM(dl.quantity) AS quantity
+         FROM delivery_permissions dp
+         JOIN delivery_permission_lines dl ON dl.delivery_permission_id = dp.id
+         JOIN production_orders o ON o.id = dp.order_id
+        WHERE o.customer_id = $1 AND dp.status = 'RELEASED' AND dp.released_at >= now() - interval '8 weeks'
+        GROUP BY 1 ORDER BY 1`,
+      [customerId]
+    );
+
+    const activity = await pool.query(
+      `SELECT * FROM (
+         SELECT 'delivery' AS kind, dp.status AS detail, dp.code AS reference, dp.released_at AS happened_at,
+                o.code AS order_code, o.order_name
+           FROM delivery_permissions dp JOIN production_orders o ON o.id = dp.order_id
+          WHERE o.customer_id = $1 AND dp.status IN ('READY','RELEASED') AND COALESCE(dp.released_at, dp.created_at) IS NOT NULL
+         UNION ALL
+         SELECT 'order' AS kind, o.status AS detail, o.code AS reference, o.created_at AS happened_at,
+                o.code AS order_code, o.order_name
+           FROM production_orders o WHERE o.customer_id = $1
+         UNION ALL
+         SELECT 'message' AS kind, m.author_kind AS detail, NULL AS reference, m.created_at AS happened_at,
+                NULL AS order_code, NULL AS order_name
+           FROM customer_messages m WHERE m.customer_id = $1
+       ) feed
+       ORDER BY happened_at DESC
+       LIMIT 12`,
+      [customerId]
+    );
+
+    return {
+      data: {
+        stats,
+        orders: rows,
+        products: products.rows.map((row: any) => ({
+          productName: row.product_name,
+          ordered: Number(row.ordered_quantity ?? 0),
+          delivered: Number(row.delivered_quantity ?? 0),
+          remaining: Math.max(0, Number(row.ordered_quantity ?? 0) - Number(row.delivered_quantity ?? 0))
+        })),
+        weekly: weekly.rows.map((row: any) => ({ week: row.week, quantity: Number(row.quantity ?? 0) })),
+        activity: activity.rows.map((row: any) => ({
+          kind: row.kind, detail: row.detail, reference: row.reference,
+          happenedAt: row.happened_at, orderCode: row.order_code, orderName: row.order_name
+        }))
+      }
+    };
+  });
+
+  // ---------- customer messages: the customer writes, permitted staff read and answer ----------
+
+  const messageSchema = z.object({
+    body: z.string().trim().min(1).max(2000),
+    orderId: z.string().uuid().nullable().optional()
+  });
+
+  app.post("/api/customer-portal/messages", { preHandler: [authenticateRequest, requirePermission("customer_portal.message.send_own", "own")] }, async (request, reply) => {
+    const customerId = await customerIdForUser(request.user!.userId);
+    if (!customerId) throw new AppError("CUSTOMER_LINK_REQUIRED", "الحساب غير مرتبط بعميل", 403);
+    const parsed = messageSchema.safeParse(request.body);
+    if (!parsed.success) throw new AppError("VALIDATION_ERROR", "اكتب نص الرسالة", 422);
+    if (parsed.data.orderId) {
+      const owned = await pool.query("SELECT 1 FROM production_orders WHERE id=$1 AND customer_id=$2", [parsed.data.orderId, customerId]);
+      if (!owned.rowCount) throw new AppError("ORDER_NOT_FOUND", "الطلبية غير موجودة", 404);
+    }
+    const created = await pool.query(
+      `INSERT INTO customer_messages(customer_id, order_id, author_user_id, author_kind, body)
+       VALUES($1,$2,$3,'CUSTOMER',$4)
+       RETURNING id, body, created_at`,
+      [customerId, parsed.data.orderId ?? null, request.user!.userId, parsed.data.body]
+    );
+    return reply.code(201).send({ data: created.rows[0] });
+  });
+
+  app.get("/api/customer-portal/messages", { preHandler: [authenticateRequest, requirePermission("customer_portal.message.send_own", "own")] }, async request => {
+    const customerId = await customerIdForUser(request.user!.userId);
+    if (!customerId) throw new AppError("CUSTOMER_LINK_REQUIRED", "الحساب غير مرتبط بعميل", 403);
+    const result = await pool.query(
+      `SELECT m.id, m.body, m.author_kind, m.created_at, o.code AS order_code
+         FROM customer_messages m
+         LEFT JOIN production_orders o ON o.id = m.order_id
+        WHERE m.customer_id = $1
+        ORDER BY m.created_at DESC
+        LIMIT 100`,
+      [customerId]
+    );
+    return { data: result.rows };
+  });
+
+  // Staff inbox: one row per customer that wrote, with the newest message and its unread count.
+  app.get("/api/customer-messages", { preHandler: [authenticateRequest, requirePermission("customer_portal.message.view")] }, async () => {
+    const result = await pool.query(
+      `SELECT c.id AS customer_id, c.code AS customer_code, c.name AS customer_name,
+              m.id AS message_id, m.body, m.author_kind, m.created_at, m.order_id,
+              (SELECT COUNT(*) FROM customer_messages u
+                WHERE u.customer_id = c.id AND u.author_kind = 'CUSTOMER' AND u.staff_read_at IS NULL)::int AS unread_count
+         FROM customers c
+         JOIN LATERAL (
+           SELECT id, body, author_kind, created_at, order_id
+             FROM customer_messages cm WHERE cm.customer_id = c.id
+            ORDER BY cm.created_at DESC LIMIT 1
+         ) m ON TRUE
+        ORDER BY m.created_at DESC`
+    );
+    return { data: result.rows };
+  });
+
+  app.get("/api/customer-messages/:customerId", { preHandler: [authenticateRequest, requirePermission("customer_portal.message.view")] }, async (request) => {
+    const customerId = (request.params as { customerId: string }).customerId;
+    const customer = await pool.query("SELECT id, code, name FROM customers WHERE id=$1", [customerId]);
+    if (!customer.rowCount) throw new AppError("CUSTOMER_NOT_FOUND", "العميل غير موجود", 404);
+    const messages = await pool.query(
+      `SELECT m.id, m.body, m.author_kind, m.created_at, o.code AS order_code
+         FROM customer_messages m
+         LEFT JOIN production_orders o ON o.id = m.order_id
+        WHERE m.customer_id = $1
+        ORDER BY m.created_at ASC
+        LIMIT 200`,
+      [customerId]
+    );
+    await pool.query("UPDATE customer_messages SET staff_read_at=now() WHERE customer_id=$1 AND author_kind='CUSTOMER' AND staff_read_at IS NULL", [customerId]);
+    return { data: { customer: customer.rows[0], messages: messages.rows } };
+  });
+
+  app.post("/api/customer-messages/:customerId/reply", { preHandler: [authenticateRequest, requirePermission("customer_portal.message.reply")] }, async (request, reply) => {
+    const customerId = (request.params as { customerId: string }).customerId;
+    const parsed = messageSchema.safeParse(request.body);
+    if (!parsed.success) throw new AppError("VALIDATION_ERROR", "اكتب نص الرد", 422);
+    const customer = await pool.query("SELECT id FROM customers WHERE id=$1", [customerId]);
+    if (!customer.rowCount) throw new AppError("CUSTOMER_NOT_FOUND", "العميل غير موجود", 404);
+    const created = await pool.query(
+      `INSERT INTO customer_messages(customer_id, order_id, author_user_id, author_kind, body, staff_read_at)
+       VALUES($1,$2,$3,'STAFF',$4,now())
+       RETURNING id, body, created_at`,
+      [customerId, parsed.data.orderId ?? null, request.user!.userId, parsed.data.body]
+    );
+    return reply.code(201).send({ data: created.rows[0] });
+  });
+
   // ---------- public: one order through its signed link, no session ----------
 
   app.get("/api/public/order/:token", async request => {
