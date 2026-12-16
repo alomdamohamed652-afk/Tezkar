@@ -88,12 +88,12 @@ test("customer portal isolates customers, signs order links and never returns mo
         `SELECT p.code FROM role_permissions rp JOIN roles r ON r.id=rp.role_id JOIN permissions p ON p.id=rp.permission_id
           WHERE r.code='customer' ORDER BY p.code`
       )).rows.map(r => r.code as string);
-      assert.deepEqual(customerGrants, ["customer_portal.view_own"]);
+      assert.deepEqual(customerGrants, ["customer_portal.message.send_own", "customer_portal.view_own"]);
       const managerGrants = (await apiPool.query(
         `SELECT p.code FROM role_permissions rp JOIN roles r ON r.id=rp.role_id JOIN permissions p ON p.id=rp.permission_id
           WHERE r.code='manager' AND p.code LIKE 'customer_portal.%' ORDER BY p.code`
       )).rows.map(r => r.code as string);
-      assert.deepEqual(managerGrants, ["customer_portal.link.create", "customer_portal.manage", "customer_portal.view"]);
+      assert.deepEqual(managerGrants, ["customer_portal.link.create", "customer_portal.manage", "customer_portal.message.reply", "customer_portal.message.view", "customer_portal.view"]);
 
       // --- Fixtures: catalog rows the orders and delivery documents need.
       const unitId = (await apiPool.query("INSERT INTO units(code,name) VALUES($1,$2) RETURNING id", ["UNT-CP-" + randomBytes(3).toString("hex"), "قطعة"]).catch(async () =>
