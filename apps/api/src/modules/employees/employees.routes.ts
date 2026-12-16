@@ -9,13 +9,18 @@ import { requireAnyPermission, requirePermission } from "../rbac/permission.guar
 import { hasPermission } from "../rbac/rbac.service.js";
 import { hashPassword } from "../auth/auth.service.js";
 
+const roleCodesSchema = z.array(z.string().trim().min(2).max(60)).max(20);
+
 const createEmployeeSchema = z.object({
   fullName: z.string().trim().min(2).max(200),
   phone: z.string().trim().max(40).optional(),
   departmentId: z.string().uuid().nullable().optional(),
   jobTitleId: z.string().uuid().nullable().optional(),
   hiredAt: z.string().date().nullable().optional(),
-  roleCode: z.string().trim().min(2).max(60).default("worker")
+  // An employee account can hold more than one role. roleCodes[] is the current
+  // field; roleCode stays accepted so older screens keep working.
+  roleCode: z.string().trim().min(2).max(60).optional(),
+  roleCodes: roleCodesSchema.optional()
 });
 
 async function assertCanAssignPrivilegedRole(
@@ -36,6 +41,39 @@ async function assertCanAssignPrivilegedRole(
     throw new AppError("RBAC_ADMIN_REQUIRED","تعيين دور إداري أو تشغيلي مميز متاح لمدير النظام فقط",403);
 }
 
+// roleCode and roleCodes merge into one de-duplicated list, so both request
+// shapes produce the same set of user_roles rows.
+function requestedRoleCodes(input:{roleCode?:string|undefined;roleCodes?:string[]|undefined}):string[]|undefined{
+  if(input.roleCodes===undefined&&input.roleCode===undefined)return undefined;
+  const codes=[...(input.roleCodes??[]),...(input.roleCode?[input.roleCode]:[])];
+  return [...new Set(codes.map(code=>code.trim()).filter(Boolean))];
+}
+
+// Resolves every requested code in the caller's transaction and applies the same
+// privileged-role guard to each one, so a multi-role set cannot smuggle a role in
+// through the role that the single-role field used to hide.
+async function resolveEmployeeRoles(
+  client: import("pg").PoolClient,
+  actorUserId: string,
+  codes: string[]
+) {
+  if(!codes.length)throw new AppError("ROLE_REQUIRED","اختر دورًا واحدًا على الأقل",422);
+  const result=await client.query(
+    `SELECT r.id,r.code,r.is_system,
+            EXISTS(SELECT 1 FROM role_permissions rp JOIN permissions p ON p.id=rp.permission_id
+                    WHERE rp.role_id=r.id AND p.code IN ('rbac.manage','users.manage_roles')) AS manages_rbac
+       FROM roles r WHERE r.code=ANY($1::text[]) AND r.is_active=TRUE`,
+    [codes]
+  );
+  type RoleRow={id:string;code:string;is_system:boolean;manages_rbac:boolean};
+  const byCode=new Map<string,RoleRow>(result.rows.map((row:RoleRow)=>[row.code,row]));
+  const missing=codes.filter(code=>!byCode.has(code));
+  if(missing.length)throw new AppError("ROLE_NOT_FOUND","دور المستخدم غير موجود أو غير نشط: "+missing.join("، "),422);
+  const roles=codes.map(code=>byCode.get(code)!);
+  for(const role of roles)await assertCanAssignPrivilegedRole(client,actorUserId,role);
+  return roles;
+}
+
 export async function employeeRoutes(app: FastifyInstance) {
   app.get("/api/employees", {
     preHandler: [authenticateRequest, requireAnyPermission(["employees.view", "all"], ["employees.lookup", "all"])]
@@ -53,14 +91,21 @@ export async function employeeRoutes(app: FastifyInstance) {
         `SELECT e.id, e.code, e.full_name, e.phone,
                 d.code AS department_code, d.name AS department_name,
                 j.code AS job_title_code, j.name AS job_title_name,
-                r.code AS role_code,
+                COALESCE(account.role_codes, ARRAY[]::text[]) AS role_codes,
+                account.role_codes[1] AS role_code,
                 e.is_active, e.hired_at
          FROM employees e
          LEFT JOIN departments d ON d.id = e.department_id
          LEFT JOIN job_titles j ON j.id = e.job_title_id
-         LEFT JOIN users u ON u.employee_id = e.id
-         LEFT JOIN user_roles ur ON ur.user_id = u.id
-         LEFT JOIN roles r ON r.id = ur.role_id
+         -- One row per employee: an account can hold several roles, so the role
+         -- set is aggregated instead of multiplying the employee row per role.
+         LEFT JOIN LATERAL (
+           SELECT array_agg(r.code ORDER BY r.code) AS role_codes
+             FROM users u
+             JOIN user_roles ur ON ur.user_id = u.id
+             JOIN roles r ON r.id = ur.role_id AND r.is_active = TRUE
+            WHERE u.employee_id = e.id
+         ) account ON TRUE
          ORDER BY e.code`
       );
       return { data: result.rows };
@@ -84,16 +129,8 @@ export async function employeeRoutes(app: FastifyInstance) {
         ]
       );
       const row = result.rows[0];
-      const role = await client.query(
-        `SELECT r.id,r.code,r.is_system,
-                EXISTS(SELECT 1 FROM role_permissions rp JOIN permissions p ON p.id=rp.permission_id
-                        WHERE rp.role_id=r.id AND p.code IN ('rbac.manage','users.manage_roles')) AS manages_rbac
-           FROM roles r WHERE r.code=$1 AND r.is_active=TRUE`,
-        [parsed.data.roleCode]
-      );
-      if (!role.rowCount) throw new AppError("ROLE_NOT_FOUND", "دور المستخدم غير موجود أو غير نشط", 422);
-      await assertCanAssignPrivilegedRole(client,request.user!.userId,role.rows[0]);
-
+      const roleCodes = requestedRoleCodes(parsed.data) ?? ["worker"];
+      const roles = await resolveEmployeeRoles(client, request.user!.userId, roleCodes);
       const generatedPassword = "Tz" + crypto.randomBytes(9).toString("base64url");
       const generatedUsername = row.code.toLowerCase();
 
@@ -103,7 +140,7 @@ export async function employeeRoutes(app: FastifyInstance) {
       );
       const createdUser = userResult.rows[0];
 
-      await client.query("INSERT INTO user_roles(user_id,role_id) VALUES($1,$2)", [createdUser.id, role.rows[0].id]);
+      await client.query("INSERT INTO user_roles(user_id,role_id) SELECT $1,unnest($2::uuid[])",[createdUser.id,roles.map(role=>role.id)]);
 
       await writeAudit(client, {
         actorUserId: request.user!.userId,
@@ -112,11 +149,11 @@ export async function employeeRoutes(app: FastifyInstance) {
         module: "employees",
         entityType: "employee",
         entityId: row.id,
-        afterData: { ...row, userCode: createdUser.code, roleCode: parsed.data.roleCode },
+        afterData: { ...row, userCode: createdUser.code, roleCodes },
         ipAddress: request.ip,
         userAgent: request.headers["user-agent"] ?? null
       });
-      return { employee: row, credentials: { username: generatedUsername, password: generatedPassword, roleCode: parsed.data.roleCode } };
+      return { employee: row, credentials: { username: generatedUsername, password: generatedPassword, roleCode: roleCodes[0], roleCodes } };
     });
 
     return reply.code(201).send({ data: employee });
@@ -129,7 +166,8 @@ export async function employeeRoutes(app: FastifyInstance) {
       departmentId: z.string().uuid().nullable().optional(),
       jobTitleId: z.string().uuid().nullable().optional(),
       hiredAt: z.string().date().nullable().optional(),
-      roleCode: z.string().trim().min(2).max(60).optional()
+      roleCode: z.string().trim().min(2).max(60).optional(),
+      roleCodes: roleCodesSchema.optional()
     }).safeParse(request.body);
     if (!parsed.success) throw new AppError("VALIDATION_ERROR", "بيانات تعديل الموظف غير صحيحة", 422);
 
@@ -138,6 +176,7 @@ export async function employeeRoutes(app: FastifyInstance) {
       if (!before.rowCount) throw new AppError("EMPLOYEE_NOT_FOUND", "الموظف غير موجود", 404);
 
       const p = parsed.data;
+      const requestedCodes = requestedRoleCodes(p);
       const sets:string[] = [];
       const params:unknown[] = [];
       const add = (sql:string, value:unknown) => { params.push(value); sets.push(sql.replace("$N", "$"+params.length)); };
@@ -146,7 +185,7 @@ export async function employeeRoutes(app: FastifyInstance) {
       if (p.departmentId !== undefined) add("department_id=$N", p.departmentId);
       if (p.jobTitleId !== undefined) add("job_title_id=$N", p.jobTitleId);
       if (p.hiredAt !== undefined) add("hired_at=$N", p.hiredAt);
-      if (!sets.length && p.roleCode === undefined) return before.rows[0];
+      if (!sets.length && requestedCodes === undefined) return before.rows[0];
 
       let row = before.rows[0];
       if (sets.length) {
@@ -158,20 +197,25 @@ export async function employeeRoutes(app: FastifyInstance) {
         row = result.rows[0];
       }
 
-      if (p.roleCode !== undefined) {
-        const role = await client.query(
-          `SELECT r.id,r.code,r.is_system,
-                  EXISTS(SELECT 1 FROM role_permissions rp JOIN permissions p ON p.id=rp.permission_id
-                          WHERE rp.role_id=r.id AND p.code IN ('rbac.manage','users.manage_roles')) AS manages_rbac
-             FROM roles r WHERE r.code=$1 AND r.is_active=TRUE`,
-          [p.roleCode]
-        );
-        if (!role.rowCount) throw new AppError("ROLE_NOT_FOUND", "دور المستخدم غير موجود أو غير نشط", 422);
-        await assertCanAssignPrivilegedRole(client,request.user!.userId,role.rows[0]);
+      // Roles are only touched when the caller actually sends a role set, and a set
+      // identical to the current one is a no-op: editing a phone number never
+      // rewrites (or collapses) a multi-role account, and saving other fields on an
+      // account that keeps a privileged role does not demand the system admin again.
+      if (requestedCodes !== undefined) {
         const user = await client.query("SELECT id FROM users WHERE employee_id=$1 FOR UPDATE", [id]);
         if (!user.rowCount) throw new AppError("EMPLOYEE_ACCOUNT_NOT_FOUND", "لا يوجد حساب دخول مرتبط بالموظف", 409);
-        await client.query("DELETE FROM user_roles WHERE user_id=$1", [user.rows[0].id]);
-        await client.query("INSERT INTO user_roles(user_id,role_id) VALUES($1,$2)", [user.rows[0].id, role.rows[0].id]);
+        const current = await client.query(
+          `SELECT r.code FROM user_roles ur JOIN roles r ON r.id=ur.role_id
+            WHERE ur.user_id=$1 AND r.is_active=TRUE ORDER BY r.code`,
+          [user.rows[0].id]
+        );
+        const currentCodes = current.rows.map((role:{code:string})=>role.code).sort();
+        const nextCodes = [...requestedCodes].sort();
+        if (currentCodes.join("|") !== nextCodes.join("|")) {
+          const roles = await resolveEmployeeRoles(client, request.user!.userId, nextCodes);
+          await client.query("DELETE FROM user_roles WHERE user_id=$1", [user.rows[0].id]);
+          await client.query("INSERT INTO user_roles(user_id,role_id) SELECT $1,unnest($2::uuid[])", [user.rows[0].id, roles.map(role=>role.id)]);
+        }
       }
 
       await writeAudit(client, {
