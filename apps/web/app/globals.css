@@ -3321,3 +3321,20 @@ tr.stage-row-dropover td{box-shadow:inset 0 3px 0 #2563eb}
 }
 .cp-dash-grid{align-items:start}
 .cp-dash-chart{min-height:0}
+
+/* Wide dashboard tables become cards on a phone: one labelled row per value, no sideways scroll. */
+@media(max-width:720px){
+  .table-wrap table.stack-mobile{min-width:0;width:100%}
+  .table-wrap table.stack-mobile thead{display:none}
+  .table-wrap table.stack-mobile tbody,.table-wrap table.stack-mobile tr{display:block}
+  .table-wrap table.stack-mobile tr{border:1px solid var(--border);border-radius:12px;margin:10px;padding:6px 12px;background:var(--surface)}
+  .table-wrap table.stack-mobile td{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;border:0;padding:6px 0;white-space:normal;word-break:break-word;font-size:12px;text-align:left}
+  .table-wrap table.stack-mobile td+td{border-top:1px dashed var(--border)}
+  .table-wrap table.stack-mobile td:before{content:attr(data-label);flex:0 0 42%;color:var(--muted);font-weight:700;font-size:11px;text-align:right}
+  .table-wrap table.stack-mobile td:empty{display:none}
+}
+
+@media(max-width:720px){
+  .table-wrap table.stack-mobile td{white-space:normal!important}
+  .table-wrap table.stack-mobile td *{white-space:normal!important;overflow:visible!important;text-overflow:clip!important;max-width:100%}
+}
