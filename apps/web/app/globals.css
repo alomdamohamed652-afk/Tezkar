@@ -427,6 +427,11 @@ a{color:inherit;text-decoration:none}
   background:#eff6ff;
   color:#1d4ed8;
 }
+.alert.warning{
+  border-color:#fde68a;
+  background:#fffbeb;
+  color:#b45309;
+}
 .success-box{
   margin:0 auto 14px;
   padding:11px 13px;

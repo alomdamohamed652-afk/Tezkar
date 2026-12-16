@@ -113,7 +113,7 @@ test("a carried settlement is withdrawn from later production oldest first, exac
     await q("INSERT INTO warehouses(name) VALUES('carry fifo wh')");
     await q(
       `INSERT INTO rates(product_id,stage_id,rate_group_id,wage_type_id,unit_id,rate,effective_range,is_active,created_by)
-       VALUES($1,$2,$3,$4,$5,10,daterange(CURRENT_DATE-1,CURRENT_DATE+30,'[)'),TRUE,$6)`,
+       VALUES($1,$2,$3,$4,$5,10,daterange(CURRENT_DATE-7,CURRENT_DATE+30,'[)'),TRUE,$6)`,
       [productId, stageId, rateGroup.id, wageType.id, unitId, manager.userId]);
 
     const worker = (await q("INSERT INTO employees(full_name) VALUES('Carry Fifo Worker') RETURNING id")).rows[0];

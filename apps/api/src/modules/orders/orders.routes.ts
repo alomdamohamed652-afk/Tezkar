@@ -855,6 +855,7 @@ export async function orderRoutes(app: FastifyInstance) {
     if(parsed.data.goodQuantity!=null && Math.abs(parsed.data.goodQuantity-parsed.data.quantity)>0.0001) throw new AppError("GOOD_QUANTITY_MISMATCH","الكمية المخزنية يجب أن تساوي الكمية الجيدة",422);
     if(Number(parsed.data.scrapQuantity ?? 0)>0 && !parsed.data.scrapReasonId) throw new AppError("SCRAP_REASON_REQUIRED","اختر سبب الهالك من قائمة الأسباب المعتمدة",422);
     if(new Set(parsed.data.operatorEmployeeIds).size!==parsed.data.operatorEmployeeIds.length) throw new AppError("DUPLICATE_OPERATOR","لا يمكن اختيار نفس المشغل أكثر من مرة",422);
+    let machineOverageWarning: string | null = null;
     const row=await withTransaction(async(client)=>{
       if(idempotencyKey){
         const existing=await client.query("SELECT * FROM machine_productions WHERE idempotency_key=$1 FOR UPDATE",[idempotencyKey]);
@@ -918,8 +919,14 @@ export async function orderRoutes(app: FastifyInstance) {
         if(!stage.rowCount) throw new AppError("ORDER_STAGE_NOT_FOUND","مرحلة الطلب غير موجودة",422);
         const s=stage.rows[0];
         if(s.order_status==="CANCELLED"||s.stage_status==="CANCELLED") throw new AppError("ORDER_CANCELLED","لا يمكن تسجيل إنتاج ماكينة لمرحلة طلبية أو مرحلة ملغاة",409);
-        if(s.order_status==="DRAFT"||s.order_status==="COMPLETED") throw new AppError("ORDER_NOT_ACTIVE","لا يمكن تسجيل إنتاج ماكينة لطلبية مسودة أو مكتملة؛ فعّل الطلبية أو أعد فتحها أولًا",409);
-        if(s.stage_status==="COMPLETED") throw new AppError("ORDER_STAGE_COMPLETED","لا يمكن تسجيل إنتاج إضافي لمرحلة مكتملة؛ أعد فتح الطلبية أو المرحلة وفق الإجراء المعتمد",409);
+        if(s.order_status==="DRAFT") throw new AppError("ORDER_NOT_ACTIVE","لا يمكن تسجيل إنتاج ماكينة لطلبية مسودة؛ فعّل الطلبية أولًا",409);
+        // A stage or an order that already reached its plan still accepts the machine output:
+        // the quantity is recorded and the caller gets a warning, exactly like worker production.
+        if(s.stage_status==="COMPLETED"||s.order_status==="COMPLETED"){
+          machineOverageWarning = s.stage_status==="COMPLETED"
+            ? "المرحلة وصلت للكمية المخططة، والكمية دي هتتسجل كزيادة."
+            : "الطلبية مكتملة، والكمية دي هتتسجل كزيادة وهترجّع الطلبية «قيد التنفيذ».";
+        }
         if(!s.output_product_id) throw new AppError("ORDER_STAGE_OUTPUT_REQUIRED","اربط منتجًا ناتجًا بمرحلة الطلبية قبل تسجيل إنتاج الماكينة",422);
         if(s.output_product_id!==parsed.data.productId) throw new AppError("ORDER_STAGE_PRODUCT_MISMATCH","المنتج المختار لا يطابق المنتج الناتج من المرحلة المحددة",409);
       }
@@ -1022,7 +1029,7 @@ export async function orderRoutes(app: FastifyInstance) {
                   status=CASE WHEN planned_quantity IS NOT NULL AND completed_quantity+$1>=planned_quantity THEN 'COMPLETED'
                               WHEN status='PENDING' THEN 'IN_PROGRESS' ELSE status END,
                   completed_at=CASE WHEN planned_quantity IS NOT NULL AND completed_quantity+$1>=planned_quantity THEN COALESCE(completed_at,now()) ELSE completed_at END
-            WHERE id=$2 RETURNING order_id`,
+            WHERE id=$2 RETURNING order_id,planned_quantity,completed_quantity`,
           [quantity,parsed.data.orderStageId]
         );
         if (stageUpdate.rowCount) {
@@ -1032,6 +1039,13 @@ export async function orderRoutes(app: FastifyInstance) {
           );
           if(Number(completion.rows[0]?.total??0)>0 && Number(completion.rows[0].total)===Number(completion.rows[0].completed)) {
             await client.query("UPDATE production_orders SET status='COMPLETED',updated_at=now() WHERE id=$1 AND status NOT IN ('CANCELLED','COMPLETED')",[stageUpdate.rows[0].order_id]);
+          }
+          // More than the plan: keep the work open, exactly like worker production.
+          const plannedQuantity=stageUpdate.rows[0].planned_quantity;
+          const completedNow=Number(stageUpdate.rows[0].completed_quantity??0);
+          if(plannedQuantity!==null && plannedQuantity!==undefined && completedNow>Number(plannedQuantity)+1e-9){
+            await client.query("UPDATE order_stages SET status='IN_PROGRESS',completed_at=NULL WHERE id=$1 AND status='COMPLETED'",[parsed.data.orderStageId]);
+            await client.query("UPDATE production_orders SET status='IN_PROGRESS',updated_at=now() WHERE id=$1 AND status='COMPLETED'",[stageUpdate.rows[0].order_id]);
           }
         }
       }
@@ -1084,7 +1098,7 @@ export async function orderRoutes(app: FastifyInstance) {
       await writeAudit(client,{actorUserId:request.user!.userId,actorEmployeeId:request.user!.employeeId,action:"create",module:"orders",entityType:"machine_production",entityId:r.rows[0].id,afterData:r.rows[0],...(parsed.data.orderStageId?{metadata:{inventoryWarehouseType:"ORDER_STAGE_ROUTED",inventoryMovementType:"MACHINE_PRODUCTION"}}:{metadata:{inventoryWarehouseType:"GENERAL_STOCK",inventoryMovementType:"MACHINE_PRODUCTION"}}),ipAddress:request.ip,userAgent:request.headers["user-agent"]??null});
       return r.rows[0];
     });
-    return reply.code(idempotentReplay?200:201).send({data:row,idempotentReplay});
+    return reply.code(idempotentReplay?200:201).send({data:row,idempotentReplay,...(machineOverageWarning?{warning:machineOverageWarning}:{})});
   });
 
   app.get("/api/machine-production", { preHandler: [authenticateRequest, requirePermission("machine_production.view")] }, async () => {
