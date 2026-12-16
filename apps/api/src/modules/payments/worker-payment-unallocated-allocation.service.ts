@@ -160,26 +160,52 @@ export async function allocateUnallocatedWorkerPaymentsForEmployee(
       if (unallocated <= 0.009) break;
       const take = Math.round(Math.min(unallocated, Number(row.remaining ?? 0)) * 100) / 100;
       if (take <= 0.009) continue;
+      // One allocation row per (payment or settlement, record) is enforced by a unique constraint,
+      // and a rebalance reverses the old placement instead of deleting it. So: a pair that still
+      // stands is left alone; a pair whose rows were fully reversed is topped up by the new amount;
+      // a pair with no row gets one.
       if (settlementId) {
-        await client.query(
-          `INSERT INTO employee_earnings_settlement_allocations(settlement_id,production_entry_id,amount)
-           SELECT $1,$2,$3
-            WHERE NOT EXISTS(
-              SELECT 1 FROM employee_earnings_settlement_allocations
-               WHERE settlement_id=$1 AND production_entry_id=$2
-            )`,
-          [settlementId, row.id, take]
+        const existing = await client.query(
+          `SELECT a.id, a.amount-COALESCE((SELECT SUM(r.amount) FROM worker_payment_allocation_reversals r
+                   WHERE r.allocation_source='EMPLOYEE_EARNINGS_SETTLEMENT' AND r.source_allocation_id=a.id),0) AS standing
+             FROM employee_earnings_settlement_allocations a
+            WHERE a.settlement_id=$1 AND a.production_entry_id=$2
+            ORDER BY a.id LIMIT 1`,
+          [settlementId, row.id]
         );
+        if (!existing.rowCount) {
+          await client.query(
+            "INSERT INTO employee_earnings_settlement_allocations(settlement_id,production_entry_id,amount) VALUES($1,$2,$3)",
+            [settlementId, row.id, take]
+          );
+        } else if (Number(existing.rows[0].standing) <= 0.009) {
+          await client.query(
+            "UPDATE employee_earnings_settlement_allocations SET amount=amount+$2 WHERE id=$1",
+            [existing.rows[0].id, take]
+          );
+        }
+        // A pair that already stands is not written again, but the money still counts as placed
+        // here, exactly as the previous NOT EXISTS form behaved.
       } else {
-        await client.query(
-          `INSERT INTO worker_payment_order_allocations(worker_payment_id,production_entry_id,amount)
-           SELECT $1,$2,$3
-            WHERE NOT EXISTS(
-              SELECT 1 FROM worker_payment_order_allocations
-               WHERE worker_payment_id=$1 AND production_entry_id=$2
-            )`,
-          [locked.rows[0].id, row.id, take]
+        const existing = await client.query(
+          `SELECT a.id, a.amount-COALESCE((SELECT SUM(r.amount) FROM worker_payment_allocation_reversals r
+                   WHERE r.allocation_source='WORKER_PAYMENT_ORDER' AND r.source_allocation_id=a.id),0) AS standing
+             FROM worker_payment_order_allocations a
+            WHERE a.worker_payment_id=$1 AND a.production_entry_id=$2
+            ORDER BY a.id LIMIT 1`,
+          [locked.rows[0].id, row.id]
         );
+        if (!existing.rowCount) {
+          await client.query(
+            "INSERT INTO worker_payment_order_allocations(worker_payment_id,production_entry_id,amount) VALUES($1,$2,$3)",
+            [locked.rows[0].id, row.id, take]
+          );
+        } else if (Number(existing.rows[0].standing) <= 0.009) {
+          await client.query(
+            "UPDATE worker_payment_order_allocations SET amount=amount+$2 WHERE id=$1",
+            [existing.rows[0].id, take]
+          );
+        }
       }
       allocatedNow = Math.round((allocatedNow + take) * 100) / 100;
       unallocated = Math.round((unallocated - take) * 100) / 100;

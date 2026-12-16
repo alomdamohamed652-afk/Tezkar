@@ -934,6 +934,10 @@ html[data-theme="dark"] .dp-chip.on{color:var(--text,#e2e8f0);border-color:rgba(
   .stage-editor-list{padding:0 14px 14px}
   .stage-editor-row{grid-template-columns:1fr}
   .stage-editor-row .danger-button{grid-column:auto;justify-self:start}
+  /* A phone cannot hold the two-column dashboard grid: its second column demands
+     320px, so both columns collapsed to a sliver and the cards overlapped. */
+  .grid,.settings-grid{grid-template-columns:1fr}
+  .settings-grid .settings-wide{grid-column:auto}
 }
 
 
