@@ -23,6 +23,7 @@ import { createInventoryLot } from "../warehouse/inventory-lots.service.js";
 import { assertAccountingPeriodOpen } from "../accounting/period-lock.service.js";
 import { allocatePendingWorkerPaymentDifferencesForProduction } from "../payments/worker-payment-differences.service.js";
 import { allocateUnallocatedWorkerPaymentsForEmployee } from "../payments/worker-payment-unallocated-allocation.service.js";
+import { rebalanceCarriedWorkerPaymentAllocations } from "../payments/worker-payment-allocation-rebalance.service.js";
 import { recordProductionScrap } from "./production-scrap.service.js";
 
 const createSchema = z.object({
@@ -340,7 +341,10 @@ async function approveProductionEntry(client: import("pg").PoolClient, options: 
   // attach that unallocated money to it now, oldest record first, so the record reads as paid
   // instead of unpaid while the worker's balance already excludes the money. This runs on the
   // normal approval path and on the direct-approval path, which share this function.
-  const unallocatedWorkerPaymentAllocations=await allocateUnallocatedWorkerPaymentsForEmployee(client,{
+  // A carried settlement withdraws in approval order, so a record approved later can hold money
+  // an older record should have taken. Rebalance the withdrawal onto work_date order first, then
+  // allocate whatever is still unallocated. Both steps only move allocation rows.
+  const allocationRebalance=await rebalanceCarriedWorkerPaymentAllocations(client,{
     employeeId: current.employee_id,
     actorUserId: actorUserId,
     actorEmployeeId: actorEmployeeId,
@@ -349,6 +353,7 @@ async function approveProductionEntry(client: import("pg").PoolClient, options: 
     trigger: "production_approval",
     productionEntryId: id
   });
+  const unallocatedWorkerPaymentAllocations=allocationRebalance;
 
   await writeAudit(client, {
     actorUserId: actorUserId,

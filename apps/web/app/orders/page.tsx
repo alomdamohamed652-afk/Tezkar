@@ -1,10 +1,11 @@
 "use client";
 
-import {FormEvent,useEffect,useState} from "react";
+import {FormEvent,useEffect,useRef,useState} from "react";
 import {api} from "../../lib/api";
 import {Sidebar,usePermissions} from "../../components/sidebar";
 import {SearchableSelect} from "../../components/searchable-select";
 import {formatQuantity} from "../../lib/format";
+import {allowedStatusTargets,canChangeStatus} from "../../lib/order-status.mjs";
 
 // API returns DATE columns as ISO timestamps; show the calendar day only.
 const dayOnly=(v:string|null|undefined)=>v?String(v).slice(0,10):"—";
@@ -25,6 +26,10 @@ export default function OrdersPage(){
  const [orderName,setOrderName]=useState(""),[customer,setCustomer]=useState(""),[contractValue,setContractValue]=useState("0"),[date,setDate]=useState(new Date().toISOString().slice(0,10)),[deliveryStart,setDeliveryStart]=useState(""),[lastDelivery,setLastDelivery]=useState(""),[notes,setNotes]=useState("");
  const [stageRows,setStageRows]=useState<StageRow[]>([]);
  const [error,setError]=useState(""),[saving,setSaving]=useState(false);
+ const errorRef=useRef<HTMLDivElement>(null);
+ // The status picker sits far down a long table, so a rejected change used to leave its message
+ // off-screen above the viewport and the row looking unchanged. Bring the reason into view.
+ useEffect(()=>{if(error)errorRef.current?.scrollIntoView({block:"center",behavior:"smooth"})},[error]);
  const [deleteTarget,setDeleteTarget]=useState<Order|null>(null),[deletePassword,setDeletePassword]=useState(""),[deleting,setDeleting]=useState(false);
 
  async function load(){try{const [o,t]=await Promise.all([api<{data:Order[]}>("/api/orders"),api<{data:ProductionType[]}>("/api/production-types")]);setOrders(o.data);setProductionTypes(t.data)}catch(e){setError(e instanceof Error?e.message:"تعذر تحميل الطلبات أو أنواع الإنتاج")}}
@@ -63,7 +68,7 @@ export default function OrdersPage(){
 
  return <div className="app-shell"><Sidebar active="/orders"/><main className="main">
   <header className="topbar"><div><h1 className="page-title">الطلبات</h1><p className="page-subtitle">حدد المنتج النهائي وكمية التسليم، ثم اربط كل مرحلة بالمنتج الناتج عنها.</p></div></header>
-  <section className="content">{error&&<div className="alert error">{error}</div>}
+  <section className="content">{error&&<div className="alert error" ref={errorRef}>{error}</div>}
    {has("orders.create")&&<form className="card form-card" onSubmit={submit}>
     <div className="card-header"><div><h2 className="card-title">تسجيل طلبية جديدة</h2><div className="form-hint">لو كتبت منتجًا أو مرحلة غير موجودة، تذكار ينشئها تلقائيًا في البيانات الأساسية.</div></div></div>
     <div className="form-grid">
@@ -95,7 +100,7 @@ export default function OrdersPage(){
 
    <section className="card"><div className="card-header"><div><h2 className="card-title">لوحة الطلبات</h2><div className="form-hint">كل طلبية لها ملف مستقل للتشغيل والتكلفة والمسحوبات والتسليم.</div></div><span className="count-badge">{orders.length}</span></div>
     <div className="table-wrap"><table><thead><tr><th>اسم الطلبية</th><th>رقم الطلب</th><th>تاريخ الطلب</th><th>بداية التسليم</th><th>آخر دفعة</th>{canViewOrderFinancials&&<th>قيمة البيع / الإيراد المستحق</th>}<th>الكمية</th><th>المنجز</th><th>الحالة</th><th>إجراءات</th></tr></thead>
-    <tbody>{orders.map(x=><tr key={x.id} onClick={canOpenOrderDetails?()=>window.location.href="/orders/"+x.id:undefined} style={{cursor:canOpenOrderDetails?"pointer":"default"}}><td className="strong">{x.order_name}</td><td className="mono">{x.code}</td><td>{dayOnly(x.order_date)}</td><td>{dayOnly(x.delivery_start_date)}</td><td>{dayOnly(x.last_delivery_date??x.due_date)}</td>{canViewOrderFinancials&&<td>{Number(x.contract_value||0).toLocaleString("ar-EG",{style:"currency",currency:"EGP",maximumFractionDigits:2})}</td>}<td>{formatQuantity(x.ordered_quantity,0)}</td><td>{formatQuantity(x.completed_quantity,0)}</td><td onClick={e=>e.stopPropagation()}>{has("orders.edit")&&x.status!=="CANCELLED"?<SearchableSelect ariaLabel={"حالة "+x.order_name} value={x.status} onChange={v=>void changeOrderStatus(x,v)} options={statusOptions.filter(option=>option.value!=="CANCELLED").map(option=>({value:option.value,label:option.label}))}/>:<span className="status">{labels[x.status]??x.status}</span>}</td><td onClick={e=>e.stopPropagation()}>{has("orders.delete")&&x.status!=="COMPLETED"&&x.status!=="CANCELLED"&&<button type="button" className="danger-button" onClick={e=>{e.stopPropagation();setDeleteTarget(x);setDeletePassword("")}}>حذف</button>}</td></tr>)}{!orders.length&&<tr><td colSpan={canViewOrderFinancials?10:9}>لا توجد طلبات حتى الآن.</td></tr>}</tbody></table></div>
+    <tbody>{orders.map(x=><tr key={x.id} onClick={canOpenOrderDetails?()=>window.location.href="/orders/"+x.id:undefined} style={{cursor:canOpenOrderDetails?"pointer":"default"}}><td className="strong">{x.order_name}</td><td className="mono">{x.code}</td><td>{dayOnly(x.order_date)}</td><td>{dayOnly(x.delivery_start_date)}</td><td>{dayOnly(x.last_delivery_date??x.due_date)}</td>{canViewOrderFinancials&&<td>{Number(x.contract_value||0).toLocaleString("ar-EG",{style:"currency",currency:"EGP",maximumFractionDigits:2})}</td>}<td>{formatQuantity(x.ordered_quantity,0)}</td><td>{formatQuantity(x.completed_quantity,0)}</td><td onClick={e=>e.stopPropagation()}>{has("orders.edit")&&x.status!=="CANCELLED"&&canChangeStatus(x.status)?<SearchableSelect ariaLabel={"حالة "+x.order_name} value={x.status} onChange={v=>void changeOrderStatus(x,v)} options={statusOptions.filter(option=>allowedStatusTargets(x.status).includes(option.value)).map(option=>({value:option.value,label:option.label}))}/>:<span className="status">{labels[x.status]??x.status}</span>}</td><td onClick={e=>e.stopPropagation()}>{has("orders.delete")&&x.status!=="COMPLETED"&&x.status!=="CANCELLED"&&<button type="button" className="danger-button" onClick={e=>{e.stopPropagation();setDeleteTarget(x);setDeletePassword("")}}>حذف</button>}</td></tr>)}{!orders.length&&<tr><td colSpan={canViewOrderFinancials?10:9}>لا توجد طلبات حتى الآن.</td></tr>}</tbody></table></div>
    </section>
   </section>
   {deleteTarget&&<div className="modal-backdrop" onClick={()=>{if(!deleting)setDeleteTarget(null)}}><section className="modal-card" role="dialog" aria-modal="true" aria-labelledby="delete-order-title" onClick={e=>e.stopPropagation()}><div className="card-header"><div><h2 id="delete-order-title" className="card-title">تأكيد حذف الطلبية</h2><div className="form-hint">سيتم إلغاء الطلبية وإخفاؤها من التشغيل، مع الاحتفاظ بسجل المراجعة. أدخل كلمة مرور حسابك للتأكيد.</div></div><button type="button" className="secondary-btn" onClick={()=>setDeleteTarget(null)} disabled={deleting}>إغلاق</button></div><p className="strong">{deleteTarget.order_name} · {deleteTarget.code}</p><label>كلمة المرور<input type="password" autoComplete="current-password" value={deletePassword} onChange={e=>setDeletePassword(e.target.value)} required/></label><div className="form-actions"><button type="button" className="secondary-btn" onClick={()=>setDeleteTarget(null)} disabled={deleting}>إلغاء</button><button type="button" className="danger-button" disabled={deleting||!deletePassword} onClick={()=>void confirmDeleteOrder()}>{deleting?"جارٍ الحذف...":"تأكيد الحذف"}</button></div></section></div>}
