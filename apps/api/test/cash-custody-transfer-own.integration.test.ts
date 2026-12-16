@@ -66,7 +66,7 @@ test("cash custody own-scope transfers and permission grouping normalization", {
       const catalog = await apiPool.query("SELECT count(*)::int AS n, count(DISTINCT code)::int AS d FROM permissions");
       assert.equal(catalog.rows[0].n, catalog.rows[0].d, "permission codes must stay unique");
       const modules = (await apiPool.query("SELECT DISTINCT module FROM permissions")).rows.map(r => r.module as string);
-      const canonical = new Set(["attendance","iam","hr","employees","payroll","orders","production","machine_production","warehouse","finance","tasks","master_data","laser_designs","reverse_coding","system","reports","dashboard","earnings","auth","custody","cash_custody"]);
+      const canonical = new Set(["attendance","iam","hr","employees","payroll","orders","production","machine_production","warehouse","finance","tasks","master_data","laser_designs","reverse_coding","system","reports","dashboard","earnings","auth","custody","cash_custody","customer_portal"]);
       assert.deepEqual(modules.filter(m => !canonical.has(m)), [], "every module must map to a named settings section");
       const employeeGrants = (await apiPool.query(
         "SELECT p.code FROM role_permissions rp JOIN roles r ON r.id=rp.role_id JOIN permissions p ON p.id=rp.permission_id WHERE r.code='employee' AND p.code LIKE 'cash_custody.%' ORDER BY p.code"
