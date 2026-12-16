@@ -2,12 +2,12 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { ORDER_STATUS_TRANSITIONS, allowedStatusTargets, canChangeStatus } from "./order-status.mjs";
 
-test("a draft order cannot jump straight to in-progress or completed, which is what the API rejects", () => {
-  assert.deepEqual(allowedStatusTargets("DRAFT"), ["PLANNED"]);
+test("a draft order can be planned or started directly, but not completed", () => {
+  assert.deepEqual(allowedStatusTargets("DRAFT"), ["PLANNED", "IN_PROGRESS"]);
 });
 
-test("a planned order can start production or fall back to draft, but cannot be completed in one step", () => {
-  assert.deepEqual(allowedStatusTargets("PLANNED"), ["DRAFT", "IN_PROGRESS"]);
+test("a planned order can start production, fall back to draft, or be completed once its stages are done", () => {
+  assert.deepEqual(allowedStatusTargets("PLANNED"), ["DRAFT", "IN_PROGRESS", "COMPLETED"]);
 });
 
 test("an in-progress order can be completed or moved back to planned", () => {
