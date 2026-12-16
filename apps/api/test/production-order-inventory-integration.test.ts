@@ -805,21 +805,44 @@ test("order -> staged production -> approval -> inventory lot and order dashboar
     });
     assert.equal(addOutputToCompletedOrder.statusCode, 409, addOutputToCompletedOrder.body);
     assert.equal(addOutputToCompletedOrder.json().error.code, "ORDER_COMPLETED_LOCKED");
-    // A completed stage cannot receive machine production even if the parent order is reopened.
+    // A completed stage and a completed order now accept machine production: the quantity is
+    // recorded with a warning and the stage and order go back to IN_PROGRESS, like worker production.
     await apiPool.query("UPDATE production_orders SET status='IN_PROGRESS' WHERE id=$1", [orderId]);
     const testMachine = (await apiPool.query(
       "INSERT INTO machines(name,machine_type) VALUES($1,$2) RETURNING id",
       ["Completed stage guard " + randomBytes(4).toString("hex"), "TEST"]
     )).rows[0];
+    // Its own product keeps this fixture out of the final-product stock numbers asserted below.
+    const overageMachineProduct = (await apiPool.query(
+      "INSERT INTO products(code,name,product_type,unit_id,track_inventory) VALUES($1,$2,'FINISHED_GOOD',$3,TRUE) RETURNING id",
+      ["OVG-" + randomBytes(3).toString("hex"), "Completed stage machine overage " + randomBytes(3).toString("hex"), finalStage.unit_id]
+    )).rows[0];
+    const completedMachineOrder = (await apiPool.query(
+      "INSERT INTO production_orders(order_name,created_by,status) VALUES($1,$2,'COMPLETED') RETURNING id",
+      ["Completed stage machine overage " + randomBytes(4).toString("hex"), submitter.userId]
+    )).rows[0];
+    const completedMachineStage = (await apiPool.query(
+      `INSERT INTO order_stages(order_id,stage_id,sequence_no,status,output_product_id,planned_quantity,completed_quantity,is_final_product)
+       SELECT $1,stage_id,1,'COMPLETED',$2,10,10,TRUE FROM order_stages WHERE id=$3 RETURNING id`,
+      [completedMachineOrder.id, overageMachineProduct.id, finalStage.id]
+    )).rows[0];
     const machineProductionOnCompletedStage = await app.inject({
       method: "POST", url: "/api/machine-production", headers: { cookie: submitter.cookie },
       payload: {
-        orderStageId: finalStage.id, machineId: testMachine.id, productId: finalStage.output_product_id,
+        orderStageId: completedMachineStage.id, machineId: testMachine.id, productId: overageMachineProduct.id,
         workDate: "2099-01-05", quantity: 1
       }
     });
-    assert.equal(machineProductionOnCompletedStage.statusCode, 409, machineProductionOnCompletedStage.body);
-    assert.equal(machineProductionOnCompletedStage.json().error.code, "ORDER_STAGE_COMPLETED");
+    assert.equal(machineProductionOnCompletedStage.statusCode, 201, machineProductionOnCompletedStage.body);
+    assert.ok(String(machineProductionOnCompletedStage.json().warning ?? "").length > 0,
+      "machine output on a completed stage comes back with a warning");
+    const completedStageAfterMachine = await apiPool.query(
+      "SELECT os.status AS stage_status,os.completed_quantity,po.status AS order_status FROM order_stages os JOIN production_orders po ON po.id=os.order_id WHERE os.id=$1",
+      [completedMachineStage.id]
+    );
+    assert.equal(completedStageAfterMachine.rows[0].stage_status, "IN_PROGRESS", "machine overage reopens the stage");
+    assert.equal(completedStageAfterMachine.rows[0].order_status, "IN_PROGRESS", "machine overage reopens the order");
+    assert.equal(Number(completedStageAfterMachine.rows[0].completed_quantity), 11, "the overage is recorded on the stage");
 
     // Cancelled machine runs are historical evidence, not active work that should lock order cancellation.
     const cancelledMachineOrder=(await apiPool.query(
