@@ -54,12 +54,14 @@ test("production above the stage plan is recorded with a warning and reopens the
     process.env.SESSION_SECRET = "test-only-carry-fifo-session-secret";
     process.env.NODE_ENV = "test";
 
-    const [{ default: Fastify }, { default: cookie }, { authRoutes }, { paymentsRoutes }, { productionRoutes }, { hashPassword }, poolModule] =
+    const [{ default: Fastify }, { default: cookie }, { authRoutes }, { paymentsRoutes }, { productionRoutes }, { orderRoutes }, { machineProductionCancellationRoutes }, { hashPassword }, poolModule] =
       await Promise.all([
         import("fastify"), import("@fastify/cookie"),
         import("../src/modules/auth/auth.routes.js"),
         import("../src/modules/payments/payments.routes.js"),
         import("../src/modules/production/production.routes.js"),
+        import("../src/modules/orders/orders.routes.js"),
+        import("../src/modules/production/machine-production.routes.js"),
         import("../src/modules/auth/auth.service.js"),
         import("../src/db/pool.js")
       ]);
@@ -75,13 +77,15 @@ test("production above the stage plan is recorded with a warning and reopens the
     await server.register(authRoutes);
     await server.register(paymentsRoutes);
     await server.register(productionRoutes);
+    await server.register(orderRoutes);
+    await server.register(machineProductionCancellationRoutes);
 
     const q = (sql: string, params: any[] = []) => apiPool!.query(sql, params);
 
     const mkUser = async (label: string, roleCode: string) => {
       const employee = (await q("INSERT INTO employees(full_name) VALUES($1) RETURNING id", [label])).rows[0];
       const username = label.replace(/\W/g, "").toLowerCase() + "-" + randomBytes(3).toString("hex");
-      const password = "Test-Carry-Fifo-2026!";
+      const password = managerPassword;
       const user = (await q(
         "INSERT INTO users(username,password_hash,employee_id,is_active,is_bootstrap,must_complete_setup) VALUES($1,$2,$3,TRUE,FALSE,FALSE) RETURNING id",
         [username, hashPassword(password), employee.id])).rows[0];
@@ -97,6 +101,7 @@ test("production above the stage plan is recorded with a warning and reopens the
       };
     };
 
+    const managerPassword = "Test-Carry-Fifo-2026!";
     const manager = await mkUser("Carry Fifo Manager", "manager");
     const leader = await mkUser("Carry Fifo Leader", "shift_leader");
 
@@ -113,7 +118,7 @@ test("production above the stage plan is recorded with a warning and reopens the
     await q("INSERT INTO warehouses(name) VALUES('carry fifo wh')");
     await q(
       `INSERT INTO rates(product_id,stage_id,rate_group_id,wage_type_id,unit_id,rate,effective_range,is_active,created_by)
-       VALUES($1,$2,$3,$4,$5,10,daterange(CURRENT_DATE-1,CURRENT_DATE+30,'[)'),TRUE,$6)`,
+       VALUES($1,$2,$3,$4,$5,10,daterange(CURRENT_DATE-7,CURRENT_DATE+30,'[)'),TRUE,$6)`,
       [productId, stageId, rateGroup.id, wageType.id, unitId, manager.userId]);
 
     const worker = (await q("INSERT INTO employees(full_name) VALUES('Carry Fifo Worker') RETURNING id")).rows[0];
@@ -219,6 +224,52 @@ test("production above the stage plan is recorded with a warning and reopens the
     });
     assert.equal(again.statusCode, 201, again.body);
     assert.ok(String(again.json().warning ?? "").length > 0, "a closed stage answers with a warning instead of a refusal");
+
+    // ---- machine production follows the same rule ----
+    const machine = (await q("INSERT INTO machines(name,machine_type) VALUES('overage machine','LASER') RETURNING id")).rows[0];
+    const wh = (await q("INSERT INTO warehouses(name,warehouse_type) VALUES('overage finished','FINISHED_GOODS') RETURNING id")).rows[0];
+    await q("INSERT INTO warehouse_locations(warehouse_id,code,name) VALUES($1,'L1','loc')", [wh.id]);
+
+    // the stage is closed again, and the order with it
+    await q("UPDATE order_stages SET status='COMPLETED' WHERE id=$1", [olderOrder.orderStageId]);
+    await q("UPDATE production_orders SET status='COMPLETED' WHERE id=$1", [olderOrder.orderId]);
+
+    const machineOver = await server.inject({
+      method: "POST", url: "/api/machine-production", headers: { cookie: manager.cookie },
+      payload: { machineId: machine.id, productId, quantity: 10, orderStageId: olderOrder.orderStageId, workDate: day(today), shiftId }
+    });
+    assert.equal(machineOver.statusCode, 201, machineOver.body);
+    assert.ok(String(machineOver.json().warning ?? "").length > 0, "machine output above the plan comes back with a warning");
+    const machineId = machineOver.json().data.id as string;
+
+    const stageAfterMachine = (await q("SELECT status, completed_quantity FROM order_stages WHERE id=$1", [olderOrder.orderStageId])).rows[0];
+    assert.equal(stageAfterMachine.status, "IN_PROGRESS", "machine overage reopens the stage");
+    const orderAfterMachine = (await q("SELECT status FROM production_orders WHERE id=$1", [olderOrder.orderId])).rows[0];
+    assert.equal(orderAfterMachine.status, "IN_PROGRESS", "machine overage reopens the order");
+
+    // cancelling a machine production still rolls the stage back (the existing behaviour)
+    const cancelled = await server.inject({
+      method: "POST", url: `/api/machine-production/${machineId}/cancel`, headers: { cookie: manager.cookie },
+      payload: { reason: "اختبار إلغاء", password: managerPassword }
+    });
+    assert.ok([200, 201].includes(cancelled.statusCode), cancelled.body);
+    const stageAfterCancel = (await q("SELECT status, completed_quantity FROM order_stages WHERE id=$1", [olderOrder.orderStageId])).rows[0];
+    near(stageAfterCancel.completed_quantity, 120, "cancelling the machine run removes its quantity from the stage");
+
+    // a draft order and a cancelled stage are still refused
+    await q("UPDATE production_orders SET status='DRAFT' WHERE id=$1", [newerOrder.orderId]);
+    const draftRefused = await server.inject({
+      method: "POST", url: "/api/machine-production", headers: { cookie: manager.cookie },
+      payload: { machineId: machine.id, productId, quantity: 1, orderStageId: newerOrder.orderStageId, workDate: day(today), shiftId }
+    });
+    assert.equal(draftRefused.statusCode, 409, draftRefused.body);
+    await q("UPDATE production_orders SET status='IN_PROGRESS' WHERE id=$1", [newerOrder.orderId]);
+    await q("UPDATE order_stages SET status='CANCELLED' WHERE id=$1", [newerOrder.orderStageId]);
+    const cancelledRefused = await server.inject({
+      method: "POST", url: "/api/machine-production", headers: { cookie: manager.cookie },
+      payload: { machineId: machine.id, productId, quantity: 1, orderStageId: newerOrder.orderStageId, workDate: day(today), shiftId }
+    });
+    assert.equal(cancelledRefused.statusCode, 409, cancelledRefused.body);
   } finally {
     if (app) await app.close();
     if (apiPool) await apiPool.end();
