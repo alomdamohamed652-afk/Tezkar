@@ -407,7 +407,7 @@ export async function orderRoutes(app: FastifyInstance) {
         throw new AppError("ORDER_COMPLETED_LOCKED","أعد فتح الطلبية قبل تعديل بياناتها",409);
       }
       if(p.status!==undefined && p.status!==before.status){
-        const allowed:Record<string,string[]>={DRAFT:["PLANNED","CANCELLED"],PLANNED:["DRAFT","IN_PROGRESS","CANCELLED"],IN_PROGRESS:["COMPLETED","PLANNED","CANCELLED"],COMPLETED:["IN_PROGRESS"],CANCELLED:[]};
+        const allowed:Record<string,string[]>={DRAFT:["PLANNED","IN_PROGRESS","CANCELLED"],PLANNED:["DRAFT","IN_PROGRESS","COMPLETED","CANCELLED"],IN_PROGRESS:["COMPLETED","PLANNED","CANCELLED"],COMPLETED:["IN_PROGRESS"],CANCELLED:[]};
         if(!(allowed[before.status]??[]).includes(p.status)) throw new AppError("ORDER_STATUS_TRANSITION_INVALID","انتقال حالة الطلبية غير مسموح",409);
         if(p.status==="COMPLETED"){
           const pending=await client.query("SELECT COUNT(*)::int AS count FROM production_entries pe JOIN order_stages os ON os.id=pe.order_stage_id WHERE os.order_id=$1 AND pe.status='PENDING'",[id]);

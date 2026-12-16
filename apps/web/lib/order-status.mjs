@@ -3,8 +3,8 @@
 // PATCH /api/orders/:id); this copy mirrors it so the picker cannot propose a transition the
 // server rejects with ORDER_STATUS_TRANSITION_INVALID.
 export const ORDER_STATUS_TRANSITIONS = {
-  DRAFT: ["PLANNED", "CANCELLED"],
-  PLANNED: ["DRAFT", "IN_PROGRESS", "CANCELLED"],
+  DRAFT: ["PLANNED", "IN_PROGRESS", "CANCELLED"],
+  PLANNED: ["DRAFT", "IN_PROGRESS", "COMPLETED", "CANCELLED"],
   IN_PROGRESS: ["COMPLETED", "PLANNED", "CANCELLED"],
   COMPLETED: ["IN_PROGRESS"],
   CANCELLED: []
