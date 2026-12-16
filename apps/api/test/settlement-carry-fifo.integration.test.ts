@@ -150,6 +150,20 @@ test("a carried settlement is withdrawn from later production oldest first, exac
     assert.ok([200, 201].includes(settlement.statusCode), settlement.body);
     const paymentId = settlement.json().data.payment.id as string;
 
+    const registerAndApproveFor = async (employeeId: string, orderStageId: string, workDate: string, quantity: number) => {
+      const registered = await server.inject({
+        method: "POST", url: "/api/production", headers: { cookie: leader.cookie },
+        payload: { employeeId, orderStageId, stageId, shiftId, workDate, quantity, allowDuplicate: true }
+      });
+      assert.equal(registered.statusCode, 201, registered.body);
+      const entry = registered.json().data as { id: string };
+      const approved = await server.inject({
+        method: "POST", url: `/api/production/${entry.id}/approve`, headers: { cookie: manager.cookie }, payload: {}
+      });
+      assert.equal(approved.statusCode, 200, approved.body);
+      return entry.id;
+    };
+
     const registerAndApprove = async (orderStageId: string, workDate: string, quantity: number) => {
       const registered = await server.inject({
         method: "POST", url: "/api/production", headers: { cookie: leader.cookie },
@@ -171,13 +185,27 @@ test("a carried settlement is withdrawn from later production oldest first, exac
 
     // The money can be attached as a settlement allocation or an order allocation depending on how
     // it was paid out, so both tables are read; what matters is the total per production record.
+    // An allocation that was moved is kept in the books with a reversal against it, so the standing
+    // amount of a record is its allocations minus the reversals written for them.
     const allocations = (await q(
-      `SELECT production_entry_id, amount FROM worker_payment_order_allocations WHERE worker_payment_id = $1
-       UNION ALL
-       SELECT a.production_entry_id, a.amount
-         FROM employee_earnings_settlement_allocations a
-         JOIN employee_earnings_settlements s ON s.id = a.settlement_id
-        WHERE s.employee_id = $2`,
+      `SELECT production_entry_id, SUM(amount) AS amount FROM (
+         SELECT production_entry_id, amount FROM worker_payment_order_allocations WHERE worker_payment_id = $1
+         UNION ALL
+         SELECT production_entry_id, -amount FROM worker_payment_allocation_reversals
+          WHERE worker_payment_id = $1 AND allocation_source = 'WORKER_PAYMENT_ORDER'
+         UNION ALL
+         SELECT a.production_entry_id, a.amount
+           FROM employee_earnings_settlement_allocations a
+           JOIN employee_earnings_settlements s ON s.id = a.settlement_id
+          WHERE s.employee_id = $2
+         UNION ALL
+         SELECT r.production_entry_id, -r.amount
+           FROM worker_payment_allocation_reversals r
+           JOIN employee_earnings_settlements s ON s.worker_payment_id = r.worker_payment_id
+          WHERE s.employee_id = $2 AND r.allocation_source = 'EMPLOYEE_EARNINGS_SETTLEMENT'
+       ) standing
+       GROUP BY production_entry_id
+      HAVING ABS(SUM(amount)) > 0.009`,
       [paymentId, worker.id])).rows;
     const byEntry = new Map(allocations.map(row => [String(row.production_entry_id), Number(row.amount)]));
     const allocatedTotal = allocations.reduce((sum, row) => sum + Number(row.amount), 0);
@@ -185,6 +213,15 @@ test("a carried settlement is withdrawn from later production oldest first, exac
     near(byEntry.get(olderEntry), 200, "the older work is covered first (FIFO by work date)");
     near(byEntry.get(newerEntry), 100, "the newer work takes what is left");
     assert.equal(allocations.filter(row => String(row.production_entry_id) === olderEntry).length, 1, "no record is allocated twice");
+    const reversals = (await q(
+      "SELECT COALESCE(SUM(amount),0) AS total FROM worker_payment_allocation_reversals WHERE worker_payment_id = $1",
+      [paymentId])).rows[0];
+    near(reversals.total, 200, "the newer record's first placement is reversed, not silently moved");
+    const settlementRow = (await q(
+      "SELECT gross_amount, cash_paid_amount FROM employee_earnings_settlements WHERE worker_payment_id = $1",
+      [paymentId])).rows[0];
+    near(settlementRow.gross_amount, 300, "the closed settlement amount is untouched");
+    near(settlementRow.cash_paid_amount, 300, "the closed settlement cash amount is untouched");
 
     const unpaid = await server.inject({
       method: "GET", url: `/api/worker-payments/unpaid-production?employeeId=${worker.id}`, headers: { cookie: manager.cookie }
@@ -210,11 +247,60 @@ test("a carried settlement is withdrawn from later production oldest first, exac
     near(debited, 300, "the carried settlement debits 300 once");
     near(credited - debited, 100, "the worker is owed 100, so nothing was counted twice");
 
+    // The withdrawal is written down each time it happens, and a rebalance writes down what it took
+    // back, so the trail nets to the amount that is actually attached to production.
     const audits = (await q(
       "SELECT metadata->>'allocatedAmount' AS allocated FROM audit_log WHERE action='allocate_unallocated_worker_payment' AND entity_id=$1",
       [paymentId])).rows;
-    const auditTotal = audits.reduce((sum, row) => sum + Number(row.allocated ?? 0), 0);
-    near(auditTotal, 300, "the audit trail matches the withdrawn amount");
+    const rebalances = (await q(
+      "SELECT metadata->>'reversedAmount' AS reversed FROM audit_log WHERE action='rebalance_worker_payment_allocations' AND entity_id=$1",
+      [paymentId])).rows;
+    const auditNet = audits.reduce((sum, row) => sum + Number(row.allocated ?? 0), 0)
+      - rebalances.reduce((sum, row) => sum + Number(row.reversed ?? 0), 0);
+    near(auditNet, 300, "the audit trail nets to the withdrawn amount");
+
+    // 3b) A closed settlement that has nothing to do with a carried debt must not move at all.
+    const otherWorker = (await q("INSERT INTO employees(full_name) VALUES('Carry Fifo Settled Worker') RETURNING id")).rows[0];
+    const otherOrder = await mkOrderStage("settled", 100);
+    const settledEntry = await registerAndApproveFor(otherWorker.id, otherOrder.orderStageId, day(yesterday), 20); // 200 earned
+    const exactSettlement = await server.inject({
+      method: "POST", url: "/api/worker-payments/direct", headers: { cookie: manager.cookie },
+      payload: {
+        employeeId: otherWorker.id, settlementSource: "CURRENT_CUSTODY", settlementMode: "ALL_DUES",
+        cashCustodyEmployeeId: manager.employeeId, orderId: null, orderStageId: null,
+        idempotencyKey: randomUUID(), amount: 200, method: "CASH", transferReference: null,
+        advanceRepaymentAmount: 0, allowOverpayment: false,
+        notes: "closed settlement with no carried difference"
+      }
+    });
+    assert.ok([200, 201].includes(exactSettlement.statusCode), exactSettlement.body);
+    const closedPaymentId = exactSettlement.json().data.payment.id as string;
+    const closedBefore = (await q(
+      `SELECT s.gross_amount, s.cash_paid_amount,
+              COALESCE((SELECT SUM(a.amount) FROM employee_earnings_settlement_allocations a WHERE a.settlement_id=s.id),0) AS allocated
+         FROM employee_earnings_settlements s WHERE s.worker_payment_id=$1`,
+      [closedPaymentId])).rows[0];
+    near(closedBefore.allocated, 200, "the closed settlement was fully allocated to the production it paid for");
+
+    // New production arrives for that worker afterwards: nothing may be taken from the closed settlement.
+    const laterOrder = await mkOrderStage("settled later", 100);
+    await registerAndApproveFor(otherWorker.id, laterOrder.orderStageId, day(today), 20);
+    const closedAfter = (await q(
+      `SELECT s.gross_amount, s.cash_paid_amount,
+              COALESCE((SELECT SUM(a.amount) FROM employee_earnings_settlement_allocations a WHERE a.settlement_id=s.id),0) AS allocated
+         FROM employee_earnings_settlements s WHERE s.worker_payment_id=$1`,
+      [closedPaymentId])).rows[0];
+    near(closedAfter.gross_amount, Number(closedBefore.gross_amount), "the closed settlement amount is unchanged");
+    near(closedAfter.cash_paid_amount, Number(closedBefore.cash_paid_amount), "the closed settlement cash is unchanged");
+    near(closedAfter.allocated, Number(closedBefore.allocated), "its allocation is unchanged");
+    const closedReversals = (await q(
+      "SELECT COUNT(*)::int AS count FROM worker_payment_allocation_reversals WHERE worker_payment_id=$1",
+      [closedPaymentId])).rows[0];
+    assert.equal(closedReversals.count, 0, "no reversal was written against the unrelated closed settlement");
+    const laterAllocations = (await q(
+      "SELECT COUNT(*)::int AS count FROM employee_earnings_settlement_allocations a JOIN employee_earnings_settlements s ON s.id=a.settlement_id WHERE s.worker_payment_id=$1",
+      [closedPaymentId])).rows[0];
+    assert.equal(laterAllocations.count, 1, "the later production was not paid from the closed settlement");
   } finally {
     if (app) await app.close();
     if (apiPool) await apiPool.end();
