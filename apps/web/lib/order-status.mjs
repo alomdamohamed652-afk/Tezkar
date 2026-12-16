@@ -21,3 +21,21 @@ export function allowedStatusTargets(status) {
 export function canChangeStatus(status) {
   return allowedStatusTargets(status).length > 0;
 }
+
+// The status picker shows every status the order screen supports, not only the ones the API will
+// accept right now: a picker with two entries reads as a broken screen. Targets the API refuses are
+// listed but disabled, so the set of statuses is visible and an impossible pick cannot be made.
+export const ORDER_STATUS_OPTIONS = [
+  { value: "DRAFT", label: "مسودة" },
+  { value: "PLANNED", label: "مخططة" },
+  { value: "IN_PROGRESS", label: "قيد التنفيذ" },
+  { value: "COMPLETED", label: "مكتملة" }
+];
+
+export function statusOptionsFor(status) {
+  const allowed = allowedStatusTargets(status);
+  return ORDER_STATUS_OPTIONS.map(option => ({
+    ...option,
+    disabled: option.value !== status && !allowed.includes(option.value)
+  }));
+}

@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { ORDER_STATUS_TRANSITIONS, allowedStatusTargets, canChangeStatus } from "./order-status.mjs";
+import { ORDER_STATUS_TRANSITIONS, allowedStatusTargets, canChangeStatus, statusOptionsFor, ORDER_STATUS_OPTIONS } from "./order-status.mjs";
 
 test("a draft order can be planned or started directly, but not completed", () => {
   assert.deepEqual(allowedStatusTargets("DRAFT"), ["PLANNED", "IN_PROGRESS"]);
@@ -42,4 +42,25 @@ test("every offered target is a real status that the API accepts in its enum", (
 test("an unknown status coming from an old record offers nothing instead of throwing", () => {
   assert.deepEqual(allowedStatusTargets("SOMETHING_OLD"), []);
   assert.equal(canChangeStatus("SOMETHING_OLD"), false);
+});
+
+test("the picker lists every status the screen supports, so it never shrinks to two entries", () => {
+  for (const status of Object.keys(ORDER_STATUS_TRANSITIONS)) {
+    assert.equal(statusOptionsFor(status).length, ORDER_STATUS_OPTIONS.length, `${status} must list every status`);
+  }
+});
+
+test("a status the API would refuse is listed but disabled", () => {
+  const options = statusOptionsFor("IN_PROGRESS");
+  const byValue = new Map(options.map(option => [option.value, option]));
+  assert.equal(byValue.get("DRAFT").disabled, true, "draft is not reachable from in-progress");
+  assert.equal(byValue.get("PLANNED").disabled, false);
+  assert.equal(byValue.get("COMPLETED").disabled, false);
+  assert.equal(byValue.get("IN_PROGRESS").disabled, false, "the current status stays selectable as a no-op");
+});
+
+test("a completed order can only move back to in-progress", () => {
+  const options = statusOptionsFor("COMPLETED");
+  const enabled = options.filter(option => !option.disabled).map(option => option.value);
+  assert.deepEqual(enabled, ["IN_PROGRESS", "COMPLETED"]);
 });
