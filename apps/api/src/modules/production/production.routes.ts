@@ -425,7 +425,8 @@ export async function productionRoutes(app: FastifyInstance) {
   }, async () => {
     const [employees, orders, products, shifts, shiftLeaders, orderStages] = await Promise.all([
       pool.query("SELECT id,code,full_name,is_active FROM employees WHERE is_active=TRUE ORDER BY code"),
-      pool.query("SELECT id,code,order_name,status FROM production_orders WHERE status <> 'CANCELLED' ORDER BY created_at DESC LIMIT 500"),
+      // Only orders still open for production: a completed order must not appear in the picker.
+      pool.query("SELECT id,code,order_name,status FROM production_orders WHERE status NOT IN ('CANCELLED','COMPLETED') ORDER BY created_at DESC LIMIT 500"),
       pool.query("SELECT id,code,name FROM products WHERE is_active=TRUE ORDER BY code"),
       pool.query(`SELECT s.id,s.code,s.name,g.name AS rate_group_name
         FROM shifts s LEFT JOIN rate_groups g ON g.id=s.rate_group_id
