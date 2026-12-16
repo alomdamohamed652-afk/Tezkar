@@ -134,6 +134,7 @@ async function approveProductionEntry(client: import("pg").PoolClient, options: 
   auditAction?: string;
 }) {
   const id = options.entryId;
+  let overageWarning: string | null = null;
   const actorUserId = options.actorUserId;
   const actorEmployeeId = options.actorEmployeeId;
   const ipAddress = options.ipAddress;
@@ -267,7 +268,7 @@ async function approveProductionEntry(client: import("pg").PoolClient, options: 
                 ELSE completed_at
               END
         WHERE id=$2
-        RETURNING id,order_id,completed_quantity,status`,
+        RETURNING id,order_id,completed_quantity,planned_quantity,status`,
       [goodQuantity,current.order_stage_id]
     );
     if(!stageUpdate.rowCount) throw new AppError("ORDER_STAGE_NOT_FOUND","مرحلة الطلب المرتبطة بالإنتاج غير موجودة",409);
@@ -284,6 +285,16 @@ async function approveProductionEntry(client: import("pg").PoolClient, options: 
         "UPDATE production_orders SET status='COMPLETED',updated_at=now() WHERE id=$1 AND status NOT IN ('CANCELLED','COMPLETED')",
         [stageUpdate.rows[0].order_id]
       );
+    }
+    // Recording more than the stage planned is allowed on purpose: the work is kept, the
+    // worker is credited for it, and the stage and its order go back to IN_PROGRESS because
+    // there is now more work than the plan covered.
+    const plannedQuantity = stageUpdate.rows[0].planned_quantity;
+    const completedNow = Number(stageUpdate.rows[0].completed_quantity ?? 0);
+    if (plannedQuantity !== null && plannedQuantity !== undefined && completedNow > Number(plannedQuantity) + 1e-9) {
+      overageWarning = `تم تسجيل الكمية وزيادة عن المخطط: المخطط ${Number(plannedQuantity).toLocaleString("ar-EG")} والمسجل ${completedNow.toLocaleString("ar-EG")}. المرحلة والطلبية رجعوا «قيد التنفيذ».`;
+      await client.query("UPDATE order_stages SET status='IN_PROGRESS',completed_at=NULL WHERE id=$1 AND status='COMPLETED'", [current.order_stage_id]);
+      await client.query("UPDATE production_orders SET status='IN_PROGRESS',updated_at=now() WHERE id=$1 AND status='COMPLETED'", [stageUpdate.rows[0].order_id]);
     }
   }
 
@@ -369,7 +380,7 @@ async function approveProductionEntry(client: import("pg").PoolClient, options: 
     userAgent: userAgent
   });
 
-  return updated.rows[0];
+  return overageWarning ? { ...updated.rows[0], overageWarning } : updated.rows[0];
 }
 
 export async function productionRoutes(app: FastifyInstance) {
@@ -425,7 +436,8 @@ export async function productionRoutes(app: FastifyInstance) {
   }, async () => {
     const [employees, orders, products, shifts, shiftLeaders, orderStages] = await Promise.all([
       pool.query("SELECT id,code,full_name,is_active FROM employees WHERE is_active=TRUE ORDER BY code"),
-      pool.query("SELECT id,code,order_name,status FROM production_orders WHERE status <> 'CANCELLED' ORDER BY created_at DESC LIMIT 500"),
+      // Only orders still open for production: a completed order must not appear in the picker.
+      pool.query("SELECT id,code,order_name,status FROM production_orders WHERE status NOT IN ('CANCELLED','COMPLETED') ORDER BY created_at DESC LIMIT 500"),
       pool.query("SELECT id,code,name FROM products WHERE is_active=TRUE ORDER BY code"),
       pool.query(`SELECT s.id,s.code,s.name,g.name AS rate_group_name
         FROM shifts s LEFT JOIN rate_groups g ON g.id=s.rate_group_id
@@ -777,6 +789,8 @@ payment_totals.paid_amount,
   app.post("/api/production", {
     preHandler: [authenticateRequest, requirePermission("production.create")]
   }, async (request, reply) => {
+    // Set when the entry is registered on a stage or order that already reached its plan.
+    let registrationOverageWarning: string | null = null;
     const parsed = createSchema.safeParse(request.body);
     if (!parsed.success) {
       const firstIssue = parsed.error.issues[0];
@@ -886,8 +900,14 @@ payment_totals.paid_amount,
         if (!orderStage.rowCount) throw new AppError("ORDER_STAGE_NOT_FOUND","مرحلة الطلب غير موجودة",422);
         const os=orderStage.rows[0];
         if (os.order_status === "CANCELLED" || os.stage_status === "CANCELLED") throw new AppError("ORDER_CANCELLED","لا يمكن تسجيل إنتاج لمرحلة طلبية أو مرحلة ملغاة",409);
-        if (os.order_status === "DRAFT" || os.order_status === "COMPLETED") throw new AppError("ORDER_NOT_ACTIVE","لا يمكن تسجيل إنتاج لطلبية مسودة أو مكتملة؛ فعّل الطلبية أو أعد فتحها أولًا",409);
-        if (os.stage_status === "COMPLETED") throw new AppError("ORDER_STAGE_COMPLETED","لا يمكن تسجيل إنتاج إضافي لمرحلة مكتملة",409);
+        if (os.order_status === "DRAFT") throw new AppError("ORDER_NOT_ACTIVE","لا يمكن تسجيل إنتاج لطلبية مسودة؛ فعّل الطلبية أولًا",409);
+        // A stage or an order that already reached its plan still accepts the entry: the extra
+        // quantity is recorded, the worker is credited for it, and the caller gets a warning.
+        if (os.stage_status === "COMPLETED" || os.order_status === "COMPLETED") {
+          registrationOverageWarning = os.stage_status === "COMPLETED"
+            ? "المرحلة وصلت للكمية المخططة، والكمية دي هتتسجل كزيادة."
+            : "الطلبية مكتملة، والكمية دي هتتسجل كزيادة وهترجّع الطلبية «قيد التنفيذ».";
+        }
         const finalStage=await client.query("SELECT MAX(sequence_no) AS max_sequence,BOOL_OR(is_final_product) AS has_explicit_final FROM order_stages WHERE order_id=$1 AND status <> 'CANCELLED'",[os.order_id]);
         const warehouseType=os.is_final_product||(!finalStage.rows[0]?.has_explicit_final&&Number(os.sequence_no)===Number(finalStage.rows[0]?.max_sequence)) ? "FINISHED_GOODS" : "WIP";
         const virtualWarehouse=await client.query("SELECT id FROM warehouses WHERE warehouse_type=$1 AND is_active=TRUE ORDER BY created_at,id LIMIT 1",[warehouseType]);
@@ -1170,7 +1190,8 @@ payment_totals.paid_amount,
       });
     });
 
-    return reply.code(201).send({ data: row });
+    const warning = registrationOverageWarning ?? (row as { overageWarning?: string } | null)?.overageWarning ?? null;
+    return reply.code(201).send({ data: row, ...(warning ? { warning } : {}) });
   });
 
   app.delete("/api/production/:id",{preHandler:[authenticateRequest,requireAnyPermission(["production.edit","all"],["production.edit_own","own"])]},async(request)=>{

@@ -136,6 +136,12 @@ test("production lookup-data serves narrowed roles order stages without monetary
     await apiPool!.query("INSERT INTO shifts(name,start_time,end_time,rate_group_id) VALUES('Lookup shift','08:00','16:00',$1)", [rateGroup.id]);
     await apiPool!.query("INSERT INTO employees(full_name) VALUES('Lookup Employee')");
 
+    // A completed order must never come back as a registration target.
+    const completedOrder = (await apiPool!.query(
+      "INSERT INTO production_orders(code,order_name,status,created_by) VALUES($1,$2,'COMPLETED',$3) RETURNING id",
+      ["ORD-TC-" + suffix, "Lookup completed order", creator.id]
+    )).rows[0];
+
     const narrowedCookie = await login("narrowed-" + suffix);
     const res = await server.inject({ method: "GET", url: "/api/production/lookup-data", headers: { cookie: narrowedCookie } });
     assert.equal(res.statusCode, 200, res.body);
@@ -145,6 +151,9 @@ test("production lookup-data serves narrowed roles order stages without monetary
     } };
     assert.ok(Array.isArray(body.data.employees) && body.data.employees.length > 0, "employees fallback data");
     assert.ok(Array.isArray(body.data.orders) && body.data.orders.length > 0, "orders fallback data");
+    const orderIds = (body.data.orders as Array<{ id: string }>).map(row => row.id);
+    assert.ok(orderIds.includes(order.id as string), "the open order is offered for registration");
+    assert.ok(!orderIds.includes(completedOrder.id as string), "a completed order is not offered for registration");
     assert.ok(Array.isArray(body.data.products) && body.data.products.length > 0, "products fallback data");
     assert.ok(Array.isArray(body.data.shifts) && body.data.shifts.length > 0, "shifts fallback data");
     assert.ok(Array.isArray(body.data.orderStages), "orderStages present");

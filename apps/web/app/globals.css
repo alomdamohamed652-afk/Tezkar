@@ -3338,3 +3338,13 @@ tr.stage-row-dropover td{box-shadow:inset 0 3px 0 #2563eb}
   .table-wrap table.stack-mobile td{white-space:normal!important}
   .table-wrap table.stack-mobile td *{white-space:normal!important;overflow:visible!important;text-overflow:clip!important;max-width:100%}
 }
+
+@media(max-width:720px){
+  /* Inside a card the picker takes the value column and stays put; the menu is a portal so it
+     cannot be clipped by the card. */
+  .table-wrap table.stack-mobile td .search-select{width:100%;min-width:0}
+  .table-wrap table.stack-mobile td .search-select-trigger{width:100%}
+  .table-wrap table.stack-mobile td .danger-button,.table-wrap table.stack-mobile td .secondary-btn{min-height:34px}
+}
+
+.search-select-option.option-disabled{opacity:.45;cursor:not-allowed}
