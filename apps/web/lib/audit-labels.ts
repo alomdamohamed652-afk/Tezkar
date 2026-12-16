@@ -9,7 +9,7 @@ export const MODULE_LABELS: Record<string, string> = {
   master_data: "البيانات الأساسية", orders: "الطلبات", payments: "المدفوعات", payroll: "المرتبات", production: "الإنتاج",
   reverse_coding: "التكويد العكسي", system: "النظام", tasks: "المهام", warehouse: "المخزن", api: "النظام", reports: "التقارير",
   notifications: "الإشعارات", account: "حسابي", search: "البحث", deliveries: "التسليمات", settings: "الإعدادات", shifts: "الورديات",
-  earnings: "المستحقات", products: "المنتجات", "shift-withdrawals": "مسحوبات الوردية", "audit-log": "سجل العمليات"
+  earnings: "المستحقات", products: "المنتجات", customer_portal: "بوابة العملاء", "shift-withdrawals": "مسحوبات الوردية", "audit-log": "سجل العمليات"
 };
 
 export const ENTITY_LABELS: Record<string, L> = {
@@ -25,6 +25,8 @@ export const ENTITY_LABELS: Record<string, L> = {
   attendance_settings: ["إعدادات الحضور", "قواعد احتساب الحضور"],
   attendance_weekly_schedule_version: ["جدول أسبوعي", "جدول الدوام الأسبوعي"],
   carton: ["كرتونة", "وحدة تعبئة"],
+  customer: ["عميل", "عميل مسجل في بوابة العملاء"],
+  order_access_token: ["لينك طلبية", "لينك مشترك لطلبية عميل"],
   cash_custody_transaction: ["حركة عهدة نقدية", "إضافة أو صرف من العهدة"],
   cash_custody_transfer: ["تحويل عهدة", "نقل مبلغ بين عهدتين"],
   coding_template: ["قالب تكويد", "قالب لتوليد الأكواد"],
@@ -184,7 +186,11 @@ export const ACTION_LABELS: Record<string, L> = {
   worker_payment_advance_repayment: ["سداد سلفة من دفعة عامل", "خصم من الدفعة"],
   zero_warehouse: ["تصفير المخزن", "جعل الرصيد صفر"],
   transfer_worker_payment_settlement_difference: ["ترحيل فرق تسوية", "نقل الفرق لدفعة أخرى"],
-  reconcile: ["مطابقة", "مطابقة الأرصدة"]
+  reconcile: ["مطابقة", "مطابقة الأرصدة"],
+  attach_order: ["ربط طلبية بعميل", "ربط يدوي من شاشة العملاء"],
+  detach_order: ["فصل طلبية عن عميل", "فصل يدوي من شاشة العملاء"],
+  create_order_link: ["إنشاء لينك طلبية", "لينك موقّع لطلبية عميل"],
+  revoke_order_link: ["إلغاء لينك طلبية", "إبطال لينك مشترك"]
 };
 
 const METHOD_VERB: Record<string, string> = { get: "عرض", post: "إضافة أو تنفيذ", put: "تعديل", patch: "تعديل", delete: "حذف" };

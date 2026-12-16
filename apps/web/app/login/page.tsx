@@ -44,7 +44,9 @@ export default function LoginPage() {
       notifyApiSessionChanged("login");
       if(body?.newDevice) window.dispatchEvent(new CustomEvent("tezkar:mutation-success",{detail:{title:"تم التعرف على جهاز جديد",message:"تم حفظ هذا الجهاز في سجل أمان حسابك."}}));
       const requested = new URLSearchParams(window.location.search).get("next");
-      const safeNext = requested && requested.startsWith("/") && !requested.startsWith("//") && !requested.startsWith("/\\") ? requested : "/";
+      const isCustomer = Array.isArray(body?.data?.roleCodes) && body.data.roleCodes.some((code: string) => String(code).toLowerCase() === "customer");
+      const fallback = isCustomer ? "/customer" : "/";
+      const safeNext = requested && requested.startsWith("/") && !requested.startsWith("//") && !requested.startsWith("/\\") ? requested : fallback;
       router.replace(body?.requiresSetup ? "/setup" : body?.data?.mustChangePassword ? "/account" : safeNext);
     } catch(err) {
       setError(err instanceof Error ? err.message : "تعذر تسجيل الدخول");
