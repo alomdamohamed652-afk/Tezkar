@@ -93,7 +93,10 @@ test("order -> staged production -> approval -> inventory lot and order dashboar
         [user.rows[0].id]
       );
       await apiPool!.query(
-        "INSERT INTO role_permissions(role_id,permission_id) SELECT r.id,p.id FROM roles r CROSS JOIN permissions p WHERE r.code='manager' ON CONFLICT DO NOTHING"
+        // production.direct_approve is excluded on purpose: this scenario needs a
+        // PENDING entry to approve later, and an account holding that permission
+        // approves its own production at registration instead.
+        "INSERT INTO role_permissions(role_id,permission_id) SELECT r.id,p.id FROM roles r CROSS JOIN permissions p WHERE r.code='manager' AND p.code<>'production.direct_approve' ON CONFLICT DO NOTHING"
       );
       const login = await app!.inject({ method: "POST", url: "/api/auth/login", payload: { username, password: "Test-only-password-2026!" } });
       assert.equal(login.statusCode, 200, login.body);
