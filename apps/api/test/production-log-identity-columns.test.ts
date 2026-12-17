@@ -79,3 +79,24 @@ test("details view carries the recorder, approver, shift leader, product and pro
   assert.match(modal, /<span>المنتج<\/span><strong>\{detailsTarget\.product_name\|\|"—"\}<\/strong>/);
   assert.ok(!/<span>سجّل السجل<\/span><strong>\{detailsTarget\.employee_name/.test(modal), "recorder must not fall back to the worker");
 });
+
+test("approval method comes from the recorded approval audit row, not from a missing name", () => {
+  const endpoint = listQuerySource();
+  assert.match(endpoint, /LEFT JOIN LATERAL \(/);
+  assert.match(endpoint, /FROM audit_log a/);
+  assert.match(endpoint, /a\.entity_type='production_entry' AND a\.entity_id=p\.id/);
+  assert.match(endpoint, /a\.action IN \('approve','approve_direct'\)/);
+  assert.match(endpoint, /ORDER BY a\.occurred_at DESC LIMIT 1/);
+  assert.match(endpoint, /latest_approval\.action AS approval_source/);
+
+  const titleAt = page.indexOf('id="production-details-title"');
+  const modal = page.slice(titleAt, page.indexOf("</section>", titleAt));
+  assert.ok(modal.includes("<span>طريقة الاعتماد</span>"), "details view must label the approval method");
+  // The three states are driven by status + the recorded audit action.
+  assert.match(modal, /detailsTarget\.approval_source==="approve_direct"\?"اعتماد فوري عند التسجيل"/);
+  assert.match(modal, /detailsTarget\.approval_source==="approve"\?"اعتماد يدوي"/);
+  assert.match(modal, /:"غير محدد المصدر"/);
+  assert.match(modal, /detailsTarget\.status==="PENDING"\?"لم يُعتمد بعد"/);
+  // Never decide the method from whether the approver name is empty.
+  assert.ok(!/طريقة الاعتماد<\/span><strong>\{detailsTarget\.approved_by_name/.test(modal));
+});

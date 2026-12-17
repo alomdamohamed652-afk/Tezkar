@@ -631,7 +631,7 @@ payment_totals.paid_amount,
               pt.name AS production_type_name,
               sh.code AS shift_code,sh.name AS shift_name,
               u.code AS unit_code,u.name AS unit_name,
-              p.wage_type_code_snapshot,p.wage_type_method_snapshot,p.order_stage_id,p.production_type_id,p.submitted_by,po_order.order_name AS order_name,po_order.code AS order_code,COALESCE(submitter_employee.full_name,submitter.username) AS submitted_by_name,COALESCE(approver_employee.full_name,approver.username) AS approved_by_name
+              p.wage_type_code_snapshot,p.wage_type_method_snapshot,p.order_stage_id,p.production_type_id,p.submitted_by,po_order.order_name AS order_name,po_order.code AS order_code,COALESCE(submitter_employee.full_name,submitter.username) AS submitted_by_name,COALESCE(approver_employee.full_name,approver.username) AS approved_by_name,latest_approval.action AS approval_source
          FROM page page_rows
          JOIN production_entries p ON p.id=page_rows.id
          JOIN employees e ON e.id=p.employee_id
@@ -647,6 +647,11 @@ payment_totals.paid_amount,
          LEFT JOIN employees submitter_employee ON submitter_employee.id=submitter.employee_id
          LEFT JOIN users approver ON approver.id=p.approved_by
          LEFT JOIN employees approver_employee ON approver_employee.id=approver.employee_id
+         LEFT JOIN LATERAL (
+           SELECT a.action FROM audit_log a
+            WHERE a.entity_type='production_entry' AND a.entity_id=p.id AND a.action IN ('approve','approve_direct')
+            ORDER BY a.occurred_at DESC LIMIT 1
+         ) latest_approval ON TRUE
          CROSS JOIN LATERAL (SELECT ${canViewFinancials ? paidSql : "NULL::numeric"} AS paid_amount) payment_totals
         ORDER BY p.work_date DESC,p.created_at DESC,p.id DESC`,
       params
