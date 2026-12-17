@@ -4,7 +4,7 @@ import {formatQuantity} from "../lib/format";
 
 export type CustomerOrderLine={productCode:string;productName:string;ordered:number;delivered:number;remaining:number};
 export type CustomerDeliveryLine={productCode:string;productName:string;quantity:number};
-export type CustomerDeliveryDocument={code:string;status:string;createdAt:string|null;releasedAt:string|null;officerName:string|null;lines:CustomerDeliveryLine[]};
+export type CustomerDeliveryDocument={code:string;status:string;createdAt:string|null;releasedAt:string|null;officerName:string|null;receiverName?:string|null;lines:CustomerDeliveryLine[]};
 export type CustomerOrder={
   code:string;orderName:string;status:string;orderDate:string|null;dueDate:string|null;
   deliveryStartDate:string|null;lastDeliveryDate:string|null;
@@ -77,6 +77,7 @@ export function CustomerOrderView({order,shareNote,documentHref}:{order:Customer
        <span>أُنشئ: {stamp(document.createdAt)}</span>
        {document.releasedAt&&<span>سُلّم: {stamp(document.releasedAt)}</span>}
        {document.officerName&&<span>المسؤول: {document.officerName}</span>}
+       {document.receiverName&&<span>المستلم: {document.receiverName}</span>}
       </div>
      </header>
      {documentHref&&<a className="secondary-btn cp-document-open cp-no-print" href={documentHref(document.code)}>فتح الإذن وطباعته</a>}
