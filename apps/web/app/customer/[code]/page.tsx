@@ -30,7 +30,7 @@ export default function CustomerOrderPage({params}:{params:Promise<{code:string}
   <section className="content">
    {error&&<div className="alert error">{error}</div>}
    {!order&&!error&&<div className="card cp-loading">جارٍ تحميل الطلبية…</div>}
-   {order&&<CustomerOrderView order={order}/>}
+   {order&&<CustomerOrderView order={order} documentHref={code=>"/customer/delivery/"+encodeURIComponent(code)}/>}
   </section>
  </main></div>;
 }

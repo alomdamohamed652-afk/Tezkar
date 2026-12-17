@@ -231,6 +231,49 @@ test("customer portal isolates customers, signs order links and never returns mo
       assert.equal(detail.deliveryDocuments[0].officerName, "مسؤول التسليم");
       assert.equal(detail.deliveryDocuments[0].lines[0].quantity, 40);
 
+      // --- One delivery document, opened by its code. Same isolation, and the
+      // document carries the note fields only: never a money column.
+      const documentA = await app.inject({
+        method: "GET", url: "/api/customer-portal/deliveries/" + detail.deliveryDocuments[0].code, headers: { cookie: cookieA }
+      });
+      assert.equal(documentA.statusCode, 200, documentA.body);
+      const document = documentA.json().data;
+      assert.deepEqual(Object.keys(document).sort(), [
+        "code", "createdAt", "destination", "details", "lines", "notes", "officerName",
+        "orderCode", "orderName", "pieceCount", "releasedAt", "sampleQuantity", "status", "totalWeight"
+      ]);
+      assert.equal(document.code, detail.deliveryDocuments[0].code);
+      assert.equal(document.orderCode, orderA.code);
+      assert.equal(document.officerName, "مسؤول التسليم");
+      assert.equal(document.lines.length, 1);
+      assert.equal(document.lines[0].productCode, productA.code);
+      assert.equal(document.lines[0].quantity, 40);
+      assertNoMoneyFields(document, "customer delivery document");
+
+      // A draft document is not a customer document.
+      const draftCode = (await apiPool.query("SELECT code FROM delivery_permissions WHERE id=$1", [draftId])).rows[0].code as string;
+      const draftDocument = await app.inject({
+        method: "GET", url: "/api/customer-portal/deliveries/" + draftCode, headers: { cookie: cookieA }
+      });
+      assert.equal(draftDocument.statusCode, 404, draftDocument.body);
+
+      // Another customer's document answers exactly like a missing one.
+      const foreignDocument = await app.inject({
+        method: "GET", url: "/api/customer-portal/deliveries/" + document.code, headers: { cookie: cookieB }
+      });
+      assert.equal(foreignDocument.statusCode, 404, foreignDocument.body);
+      const missingDocument = await app.inject({
+        method: "GET", url: "/api/customer-portal/deliveries/DEL-99999999", headers: { cookie: cookieA }
+      });
+      assert.equal(missingDocument.statusCode, 404, missingDocument.body);
+      assert.equal(foreignDocument.json().error.code, missingDocument.json().error.code);
+
+      // An account with no customer link cannot read any document.
+      const noLinkDocument = await app.inject({
+        method: "GET", url: "/api/customer-portal/deliveries/" + document.code, headers: { cookie: cookieNoLink }
+      });
+      assert.equal(noLinkDocument.statusCode, 403, noLinkDocument.body);
+
       // --- A customer account can never reach staff endpoints.
       const customerCannotManage = await app.inject({
         method: "POST", url: "/api/customers", headers: { cookie: cookieA }, payload: { name: "عميل مزيّف" }
