@@ -51,24 +51,31 @@ test("production log reports the real creator, separate from the worker and the 
   assert.doesNotMatch(endpoint, /submitted_by_name[^\n]*'(غير معروف|unknown|—)'/);
 });
 
-test("production log table shows order, worker, recorder and approver as separate columns", () => {
+test("production log table keeps only the six visible columns and the order name", () => {
   const tableStart = page.indexOf("<table>", page.indexOf('<div className="table-wrap">'));
   assert.notEqual(tableStart, -1, "production log table must exist");
   const head = page.slice(tableStart, page.indexOf("</thead", tableStart));
-  for (const label of ["الطلبية", "باسم العامل", "سجّله", "اعتمده", "مسؤول الوردية"]) {
-    assert.ok(head.includes(`<th>${label}</th>`), `missing header ${label}`);
+  const headers = [...head.matchAll(/<th>([^<]*)<\/th>/g)].map(m => m[1]);
+  assert.deepEqual(headers.slice(0, 7), ["رقم الإنتاج", "التاريخ", "الطلبية", "الموظف", "المرحلة", "الوردية", "الكمية"]);
+  for (const moved of ["سجّله", "اعتمده", "مسؤول الوردية", "المنتج", "نوع الإنتاج"]) {
+    assert.ok(!headers.includes(moved), `${moved} must not be a table column`);
   }
-  const orderIndex = head.indexOf("<th>الطلبية</th>");
-  const workerIndex = head.indexOf("<th>باسم العامل</th>");
-  const recorderIndex = head.indexOf("<th>سجّله</th>");
-  const approverIndex = head.indexOf("<th>اعتمده</th>");
-  const leaderIndex = head.indexOf("<th>مسؤول الوردية</th>");
-  assert.ok(orderIndex < workerIndex && workerIndex < recorderIndex && recorderIndex < approverIndex && approverIndex < leaderIndex);
-  // The existing table layout is kept as-is: no card/stack treatment was added for these columns.
   assert.ok(!page.includes("stack-mobile"), "production log must keep its original table layout");
   assert.ok(!page.includes("data-label"), "production log must not add mobile card labels");
-  assert.match(page, /\{x\.order_name\?/);
-  assert.match(page, /\{x\.submitted_by_name\|\|/);
-  assert.match(page, /\{x\.approved_by_name\|\|/);
-  assert.match(page, /\{x\.employee_name\}/);
+});
+
+test("details view carries the recorder, approver, shift leader, product and production type", () => {
+  const titleAt = page.indexOf('id="production-details-title"');
+  assert.notEqual(titleAt, -1, "production details modal must exist");
+  const modal = page.slice(titleAt, page.indexOf("</section>", titleAt));
+  const required = ["سجّل السجل", "اعتمد السجل", "مسؤول الوردية", "المنتج", "نوع الإنتاج", "الموظف"];
+  for (const label of required) {
+    assert.ok(modal.includes(`<span>${label}</span>`), `details view must label ${label}`);
+  }
+  assert.match(modal, /<span>سجّل السجل<\/span><strong>\{detailsTarget\.submitted_by_name\|\|"—"\}<\/strong>/);
+  assert.match(modal, /<span>اعتمد السجل<\/span><strong>\{detailsTarget\.approved_by_name\|\|"—"\}<\/strong>/);
+  assert.match(modal, /<span>مسؤول الوردية<\/span><strong>\{detailsTarget\.shift_leader_name\|\|"—"\}<\/strong>/);
+  assert.match(modal, /<span>نوع الإنتاج<\/span><strong>\{detailsTarget\.production_type_name\|\|"—"\}<\/strong>/);
+  assert.match(modal, /<span>المنتج<\/span><strong>\{detailsTarget\.product_name\|\|"—"\}<\/strong>/);
+  assert.ok(!/<span>سجّل السجل<\/span><strong>\{detailsTarget\.employee_name/.test(modal), "recorder must not fall back to the worker");
 });
