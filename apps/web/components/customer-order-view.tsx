@@ -23,7 +23,7 @@ export const documentStatusLabel=(code:string)=>documentStatus[code]??code;
 export const dayOnly=(value:string|null|undefined)=>value?String(value).slice(0,10):"غير محدد";
 const stamp=(value:string|null|undefined)=>value?new Date(value).toLocaleString("ar-EG",{dateStyle:"medium",timeStyle:"short"}):"";
 
-export function CustomerOrderView({order,shareNote}:{order:CustomerOrder;shareNote?:string}){
+export function CustomerOrderView({order,shareNote,documentHref}:{order:CustomerOrder;shareNote?:string;documentHref?:(code:string)=>string}){
  const percent=Math.max(0,Math.min(100,Number(order.progress.percent)||0));
  return <div className="cp-printable">
   <section className="card cp-hero">
@@ -79,6 +79,7 @@ export function CustomerOrderView({order,shareNote}:{order:CustomerOrder;shareNo
        {document.officerName&&<span>المسؤول: {document.officerName}</span>}
       </div>
      </header>
+     {documentHref&&<a className="secondary-btn cp-document-open cp-no-print" href={documentHref(document.code)}>فتح الإذن وطباعته</a>}
      <ul>{document.lines.map(line=><li key={line.productCode}><span>{line.productName}</span><b>{formatQuantity(line.quantity,0)}</b></li>)}</ul>
     </article>)}
    </div>:<div className="empty">لا يوجد أذون تسليم صادرة على هذه الطلبية حتى الآن.</div>}
