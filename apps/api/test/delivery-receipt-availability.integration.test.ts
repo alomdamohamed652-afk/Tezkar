@@ -127,6 +127,17 @@ test("delivery availability counts receipt stock and never another order's produ
         [product.id, warehouse.id, location.id, "PROD-" + randomBytes(3).toString("hex"), quantity, entry.id]);
       return entry.id as string;
     };
+    const mkProductionIn = async (orderStageId: string, quantity: number, warehouseId: string, locationId: string) => {
+      const entry = (await q(
+        `INSERT INTO production_entries(product_id,stage_id,order_stage_id,employee_id,shift_id,unit_id,wage_type_id,wage_type_code_snapshot,wage_type_method_snapshot,quantity,earning_amount,status,work_date,submitted_by,rate_snapshot,approved_by,approved_at)
+         VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,'APPROVED',CURRENT_DATE,$12,0.5,$13,now()) RETURNING id`,
+        [product.id, stage.id, orderStageId, employee.id, shift.id, unitId, wageType.id, wageType.code, wageType.method, quantity, quantity * 0.5, user.id, user.id])).rows[0];
+      await q(
+        `INSERT INTO inventory_lots(product_id,warehouse_id,location_id,batch_code,unit_cost,original_quantity,remaining_quantity,source_type,source_id,cost_confirmed)
+         VALUES($1,$2,$3,$4,0.5,$5,$5,'PRODUCTION',$6,TRUE)`,
+        [product.id, warehouseId, locationId, "PROD-" + randomBytes(3).toString("hex"), quantity, entry.id]);
+      return entry.id as string;
+    };
     await mkProduction(own.stageId, 100);   // this order's own production
     await mkProduction(other.stageId, 70);  // another order's production: stock, never entitlement
 
@@ -199,6 +210,72 @@ test("delivery availability counts receipt stock and never another order's produ
 
     const withinOrder = await create(120);
     assert.equal(withinOrder.statusCode, 201, withinOrder.body);
+
+    // 5) The permission created above releases: stock leaves, and the movement is recorded.
+    const releaseCode = withinOrder.json().data.code as string;
+    const beforeRelease = Number((await q(
+      "SELECT quantity FROM stock_balances WHERE product_id=$1 AND warehouse_id=$2 AND location_id=$3",
+      [product.id, warehouse.id, location.id])).rows[0].quantity);
+    const release = await server.inject({
+      method: "POST", url: "/api/delivery-permissions/" + withinOrder.json().data.id + "/release",
+      headers: { cookie: cookieHeader }, payload: { scanCode: releaseCode }
+    });
+    assert.equal(release.statusCode, 200, release.body);
+    const afterRelease = Number((await q(
+      "SELECT quantity FROM stock_balances WHERE product_id=$1 AND warehouse_id=$2 AND location_id=$3",
+      [product.id, warehouse.id, location.id])).rows[0].quantity);
+    assert.equal(beforeRelease - afterRelease, 120, "release takes exactly the permission quantity out of stock");
+    const outMovement = await q(
+      "SELECT quantity FROM stock_movements WHERE reference_type='DELIVERY' AND reference_id=(SELECT id FROM delivery_permissions WHERE code=$1) AND movement_type='OUT'",
+      [releaseCode]);
+    assert.equal(Number(outMovement.rows[0].quantity), 120);
+
+    // 6) Two orders, same SKU and place, neither with production of its own, and a
+    //    third order's stock inflating the physical balance: the shared receipt
+    //    units may back one authorization, never two.
+    const warehouse2 = (await q("INSERT INTO warehouses(name,warehouse_type) VALUES('مخزن تاني','FINISHED_GOODS') RETURNING id")).rows[0];
+    const location2 = (await q("INSERT INTO warehouse_locations(warehouse_id,code,name) VALUES($1,'MAIN','الرئيسي') RETURNING id", [warehouse2.id])).rows[0];
+    const third = await mkOrder("طلبية ثالثة", 1000);
+    const thirdEntry = (await q("SELECT 1")).rows[0];
+    void thirdEntry;
+    await mkProductionIn(third.stageId, 70, warehouse2.id, location2.id);
+    const receipt2 = (await q("INSERT INTO warehouse_receipts(source,created_by) VALUES('مورد تاني',$1) RETURNING id", [user.id])).rows[0];
+    const receiptLine2 = (await q(
+      "INSERT INTO warehouse_receipt_lines(receipt_id,product_id,warehouse_id,location_id,quantity,unit_id,unit_cost,cost_confirmed) VALUES($1,$2,$3,$4,50,$5,0.5,TRUE) RETURNING id",
+      [receipt2.id, product.id, warehouse2.id, location2.id, unitId])).rows[0];
+    await q(
+      `INSERT INTO inventory_lots(product_id,warehouse_id,location_id,batch_code,unit_cost,original_quantity,remaining_quantity,source_type,source_id,cost_confirmed,receipt_line_id)
+       VALUES($1,$2,$3,'REC-2',0.5,50,50,'RECEIPT',$4,TRUE,$5)`,
+      [product.id, warehouse2.id, location2.id, receipt2.id, receiptLine2.id]);
+    await q(
+      "INSERT INTO stock_balances(product_id,warehouse_id,location_id,quantity,inventory_value,avg_unit_cost) VALUES($1,$2,$3,120,60,0.5)",
+      [product.id, warehouse2.id, location2.id]);
+    const orderC = await mkOrder("طلبية ج", 1000);
+    const orderD = await mkOrder("طلبية د", 1000);
+    const createFor = (order: {orderId:string;lineId:string}, quantity: number) => server.inject({
+      method: "POST", url: "/api/delivery-permissions", headers: { cookie: cookieHeader },
+      payload: {
+        orderId: order.orderId, destination: "عميل " + quantity,
+        lines: [{ orderItemId: order.lineId, productId: product.id, warehouseId: warehouse2.id, locationId: location2.id, quantity }]
+      }
+    });
+    const cFirst = await createFor(orderC, 50);
+    assert.equal(cFirst.statusCode, 201, cFirst.body);
+    const dSecond = await createFor(orderD, 50);
+    assert.equal(dSecond.statusCode, 409, dSecond.body);
+    assert.equal(dSecond.json().error.code, "DELIVERY_EXCEEDS_PRODUCTION", "the same receipt units cannot back two orders");
+    // The third order's 70 units are stock, not entitlement for C or D.
+    const dOnlyStock = await createFor(orderD, 1);
+    assert.equal(dOnlyStock.statusCode, 409, dOnlyStock.body);
+
+    // Releasing C frees the pool: the receipt units were never spent, so D can then be served.
+    const releaseC = await server.inject({
+      method: "POST", url: "/api/delivery-permissions/" + cFirst.json().data.id + "/release",
+      headers: { cookie: cookieHeader }, payload: { scanCode: cFirst.json().data.code }
+    });
+    assert.equal(releaseC.statusCode, 200, releaseC.body);
+    const dAfterRelease = await createFor(orderD, 50);
+    assert.equal(dAfterRelease.statusCode, 201, dAfterRelease.body);
   } finally {
     if (app) await app.close();
     if (apiPool) await apiPool.end();

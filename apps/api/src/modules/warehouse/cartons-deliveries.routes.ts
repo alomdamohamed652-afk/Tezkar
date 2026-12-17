@@ -240,9 +240,11 @@ export async function cartonDeliveryRoutes(app:FastifyInstance){
 async function receiptStockAvailable(client: import("pg").PoolClient, input: {
   productId: string; warehouseId: string; locationId: string;
 }) {
+  // Receipt stock is shared by product, so a reservation must spend it before it
+  // can be offered to another order: counting reservations against receipt stock
+  // first keeps the same received units from backing two authorizations.
   const lots = await client.query(
-    `SELECT COALESCE(SUM(remaining_quantity) FILTER (WHERE source_type='RECEIPT'),0) AS receipt_total,
-            COALESCE(SUM(remaining_quantity) FILTER (WHERE source_type<>'RECEIPT'),0) AS other_total
+    `SELECT COALESCE(SUM(remaining_quantity) FILTER (WHERE source_type='RECEIPT'),0) AS receipt_total
        FROM inventory_lots
       WHERE product_id=$1 AND warehouse_id=$2 AND location_id=$3
         AND remaining_quantity>0 AND cost_confirmed=TRUE`,
@@ -255,11 +257,7 @@ async function receiptStockAvailable(client: import("pg").PoolClient, input: {
       WHERE dl.product_id=$1 AND dl.warehouse_id=$2 AND dl.location_id=$3 AND dp.status='READY'`,
     [input.productId, input.warehouseId, input.locationId]
   );
-  const receiptTotal = Number(lots.rows[0]?.receipt_total ?? 0);
-  const otherTotal = Number(lots.rows[0]?.other_total ?? 0);
-  const reservedQuantity = Number(reserved.rows[0]?.quantity ?? 0);
-  const uncoveredReservation = Math.max(0, reservedQuantity - otherTotal);
-  return Math.max(0, receiptTotal - uncoveredReservation);
+  return Math.max(0, Number(lots.rows[0]?.receipt_total ?? 0) - Number(reserved.rows[0]?.quantity ?? 0));
 }
 
  app.get("/api/delivery-permissions/availability",{preHandler:[authenticateRequest,requirePermission("deliveries.create")]},async(request)=>{
