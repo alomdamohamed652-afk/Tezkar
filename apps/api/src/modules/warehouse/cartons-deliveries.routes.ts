@@ -227,6 +227,41 @@ export async function cartonDeliveryRoutes(app:FastifyInstance){
   return {data:redactDeliveryValue(row,canViewFinancials)};
  });
 
+/**
+ * Receipt stock of the product that a delivery may still draw on, in one place.
+ *
+ * Receipts enter the finished-goods warehouse without an order of their own, so
+ * they are shared by product (Mohamed, 17/12: what came into the finished-goods
+ * warehouse for the same product is deliverable for the order). Production stays
+ * order-scoped: another order's production never becomes this order's entitlement.
+ * Reservations are counted once, and only the part of them that cannot be covered
+ * by non-receipt stock is taken off the receipt pool.
+ */
+async function receiptStockAvailable(client: import("pg").PoolClient, input: {
+  productId: string; warehouseId: string; locationId: string;
+}) {
+  const lots = await client.query(
+    `SELECT COALESCE(SUM(remaining_quantity) FILTER (WHERE source_type='RECEIPT'),0) AS receipt_total,
+            COALESCE(SUM(remaining_quantity) FILTER (WHERE source_type<>'RECEIPT'),0) AS other_total
+       FROM inventory_lots
+      WHERE product_id=$1 AND warehouse_id=$2 AND location_id=$3
+        AND remaining_quantity>0 AND cost_confirmed=TRUE`,
+    [input.productId, input.warehouseId, input.locationId]
+  );
+  const reserved = await client.query(
+    `SELECT COALESCE(SUM(dl.quantity),0) AS quantity
+       FROM delivery_permission_lines dl
+       JOIN delivery_permissions dp ON dp.id=dl.delivery_permission_id
+      WHERE dl.product_id=$1 AND dl.warehouse_id=$2 AND dl.location_id=$3 AND dp.status='READY'`,
+    [input.productId, input.warehouseId, input.locationId]
+  );
+  const receiptTotal = Number(lots.rows[0]?.receipt_total ?? 0);
+  const otherTotal = Number(lots.rows[0]?.other_total ?? 0);
+  const reservedQuantity = Number(reserved.rows[0]?.quantity ?? 0);
+  const uncoveredReservation = Math.max(0, reservedQuantity - otherTotal);
+  return Math.max(0, receiptTotal - uncoveredReservation);
+}
+
  app.get("/api/delivery-permissions/availability",{preHandler:[authenticateRequest,requirePermission("deliveries.create")]},async(request)=>{
   const parsed=z.object({orderId:z.string().uuid(),orderItemId:z.string().uuid().optional(),productId:z.string().uuid(),warehouseId:z.string().uuid().optional(),locationId:z.string().uuid().optional()}).safeParse(request.query);
   if(!parsed.success)throw new AppError("VALIDATION_ERROR","بيانات الاستعلام عن المتاح غير صحيحة",422);
@@ -262,7 +297,13 @@ export async function cartonDeliveryRoutes(app:FastifyInstance){
     stockQuantity=Number(stock.rows[0]?.quantity??0);stockReserved=Number(stockRes.rows[0].quantity);stockAvailable=Math.max(0,stockQuantity-stockReserved);stockConfirmedQuantity=Number(confirmedLots.rows[0].quantity);stockConfirmedAvailable=Math.max(0,stockConfirmedQuantity-stockReserved);
    }
    const producedQuantity=Number(produced.rows[0].quantity),reservedQuantity=Number(reserved.rows[0].quantity);
-   return {orderId,orderItemId:resolvedOrderItemId,productId,orderedQuantity:Number(orderLine.rows[0].quantity),approvedProduction:producedQuantity,reservedDelivery:reservedQuantity,productionAvailable:Math.max(0,producedQuantity-reservedQuantity),stockQuantity,stockReserved,stockAvailable,stockConfirmedQuantity,stockConfirmedAvailable};
+   const productionAvailable=Math.max(0,producedQuantity-reservedQuantity);
+   const receiptAvailable=warehouseId&&locationId?await receiptStockAvailable(client,{productId,warehouseId,locationId}):null;
+   // What this line may actually ship: own approved production plus shared receipt
+   // stock of the same product, never more than the unreserved stock on hand.
+   const entitlement=productionAvailable+(receiptAvailable??0);
+   const deliverableAvailable=stockAvailable==null?entitlement:Math.min(entitlement,stockAvailable);
+   return {orderId,orderItemId:resolvedOrderItemId,productId,orderedQuantity:Number(orderLine.rows[0].quantity),approvedProduction:producedQuantity,reservedDelivery:reservedQuantity,productionAvailable,receiptAvailable,deliverableAvailable,stockQuantity,stockReserved,stockAvailable,stockConfirmedQuantity,stockConfirmedAvailable};
   });
   return {data:result};
  });
@@ -333,7 +374,9 @@ export async function cartonDeliveryRoutes(app:FastifyInstance){
         WHERE dp.order_id=$1 AND dl.product_id=$2 AND (dl.order_item_id=$3 OR dl.order_item_id IS NULL) AND dp.status IN ('READY','RELEASED')`,
       [parsed.data.orderId,line.productId,resolvedOrderItemId]);
     const productionAvailable=Number(produced.rows[0].quantity)-Number(reserved.rows[0].quantity);
-    if(Number(line.quantity)>productionAvailable+1e-9)throw new AppError("DELIVERY_EXCEEDS_PRODUCTION","كمية إذن التسليم تتجاوز الإنتاج المعتمد المتبقي للطلبية",409);
+    const receiptAvailable=await receiptStockAvailable(client,{productId:line.productId,warehouseId:line.warehouseId,locationId:line.locationId});
+    const deliverableAvailable=productionAvailable+receiptAvailable;
+    if(Number(line.quantity)>deliverableAvailable+1e-9)throw new AppError("DELIVERY_EXCEEDS_PRODUCTION","كمية إذن التسليم تتجاوز الإنتاج المعتمد المتبقي للطلبية والاستلامات المتاحة للصنف",409);
 
     const eligibleLots=await client.query(
       `SELECT id,remaining_quantity FROM inventory_lots
@@ -350,6 +393,19 @@ export async function cartonDeliveryRoutes(app:FastifyInstance){
       [line.productId,line.warehouseId,line.locationId]);
     const stockAvailable=eligibleQuantity-Number(reservedAtLocation.rows[0].quantity);
     if(Number(line.quantity)>stockAvailable+1e-9)throw new AppError("DELIVERY_EXCEEDS_STOCK","كمية إذن التسليم تتجاوز رصيد الدفعات ذات التكلفة المعتمدة بعد الأذونات الجاهزة",409);
+    // The order still owes only what it ordered; a reservation may not sit above that.
+    const deliveredForLine=await client.query(
+      `SELECT COALESCE(SUM(quantity),0) AS quantity FROM stock_movements
+        WHERE reference_type='DELIVERY' AND order_id=$1 AND product_id=$2 AND movement_type='OUT'
+          AND (order_item_id=$3 OR order_item_id IS NULL)`,
+      [parsed.data.orderId,line.productId,resolvedOrderItemId]);
+    const reservedForLine=await client.query(
+      `SELECT COALESCE(SUM(dl.quantity),0) AS quantity
+         FROM delivery_permission_lines dl JOIN delivery_permissions dp ON dp.id=dl.delivery_permission_id
+        WHERE dp.order_id=$1 AND dl.product_id=$2 AND (dl.order_item_id=$3 OR dl.order_item_id IS NULL) AND dp.status='READY'`,
+      [parsed.data.orderId,line.productId,resolvedOrderItemId]);
+    const orderRemaining=Number(orderLine.rows[0].quantity)-Number(deliveredForLine.rows[0].quantity)-Number(reservedForLine.rows[0].quantity);
+    if(Number(line.quantity)>orderRemaining+1e-9)throw new AppError("DELIVERY_EXCEEDS_ORDER","كمية التسليم تتجاوز الكمية المتبقية في الطلبية",409);
 
     await client.query("INSERT INTO delivery_permission_lines(delivery_permission_id,order_item_id,product_id,warehouse_id,location_id,quantity,unit_id,carton_code,carton_weight,piece_count,sample_quantity,details) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)",[d.rows[0].id,resolvedOrderItemId,line.productId,line.warehouseId,line.locationId,line.quantity,product.rows[0].unit_id,canonicalCartonCode,line.cartonWeight??null,line.pieceCount??null,line.sampleQuantity??null,line.details??null]);
    }
