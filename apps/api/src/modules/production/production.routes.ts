@@ -631,7 +631,7 @@ payment_totals.paid_amount,
               pt.name AS production_type_name,
               sh.code AS shift_code,sh.name AS shift_name,
               u.code AS unit_code,u.name AS unit_name,
-              p.wage_type_code_snapshot,p.wage_type_method_snapshot,p.order_stage_id,p.production_type_id,p.submitted_by
+              p.wage_type_code_snapshot,p.wage_type_method_snapshot,p.order_stage_id,p.production_type_id,p.submitted_by,po_order.order_name AS order_name,po_order.code AS order_code,COALESCE(submitter_employee.full_name,submitter.username) AS submitted_by_name,COALESCE(approver_employee.full_name,approver.username) AS approved_by_name
          FROM page page_rows
          JOIN production_entries p ON p.id=page_rows.id
          JOIN employees e ON e.id=p.employee_id
@@ -641,6 +641,12 @@ payment_totals.paid_amount,
          JOIN shifts sh ON sh.id=p.shift_id
          JOIN units u ON u.id=p.unit_id
          LEFT JOIN production_types pt ON pt.id=p.production_type_id
+         LEFT JOIN order_stages os_order ON os_order.id=p.order_stage_id
+         LEFT JOIN production_orders po_order ON po_order.id=os_order.order_id
+         LEFT JOIN users submitter ON submitter.id=p.submitted_by
+         LEFT JOIN employees submitter_employee ON submitter_employee.id=submitter.employee_id
+         LEFT JOIN users approver ON approver.id=p.approved_by
+         LEFT JOIN employees approver_employee ON approver_employee.id=approver.employee_id
          CROSS JOIN LATERAL (SELECT ${canViewFinancials ? paidSql : "NULL::numeric"} AS paid_amount) payment_totals
         ORDER BY p.work_date DESC,p.created_at DESC,p.id DESC`,
       params
