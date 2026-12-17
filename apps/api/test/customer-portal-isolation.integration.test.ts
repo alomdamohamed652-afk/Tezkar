@@ -240,7 +240,7 @@ test("customer portal isolates customers, signs order links and never returns mo
       const document = documentA.json().data;
       assert.deepEqual(Object.keys(document).sort(), [
         "code", "createdAt", "destination", "details", "lines", "notes", "officerName",
-        "orderCode", "orderName", "pieceCount", "releasedAt", "sampleQuantity", "status", "totalWeight"
+        "orderCode", "orderName", "pieceCount", "receiverName", "releasedAt", "sampleQuantity", "status", "totalWeight"
       ]);
       assert.equal(document.code, detail.deliveryDocuments[0].code);
       assert.equal(document.orderCode, orderA.code);
@@ -248,7 +248,29 @@ test("customer portal isolates customers, signs order links and never returns mo
       assert.equal(document.lines.length, 1);
       assert.equal(document.lines[0].productCode, productA.code);
       assert.equal(document.lines[0].quantity, 40);
+      assert.equal(document.receiverName, null, "a document issued before the column keeps a blank receiver line");
       assertNoMoneyFields(document, "customer delivery document");
+
+      // A named receiver comes back with the document, like the officer's name.
+      const namedCode = "DEL-CP-RCV-" + randomBytes(3).toString("hex");
+      await apiPool.query(
+        "INSERT INTO delivery_permissions(code,destination,status,order_id,created_by,released_at,officer_name,receiver_name) VALUES($1,$2,'RELEASED',$3,$4,now(),$5,$6)",
+        [namedCode, "عميل البوابة الأول", orderA.id, managerUserId, "مسؤول التسليم", "محمد المستلم"]
+      );
+      const namedDocument = await app.inject({
+        method: "GET", url: "/api/customer-portal/deliveries/" + namedCode, headers: { cookie: cookieA }
+      });
+      assert.equal(namedDocument.statusCode, 200, namedDocument.body);
+      assert.equal(namedDocument.json().data.receiverName, "محمد المستلم");
+      const namedInOrder = await app.inject({
+        method: "GET", url: "/api/customer-portal/orders/" + orderA.code, headers: { cookie: cookieA }
+      });
+      const namedSummary = namedInOrder.json().data.deliveryDocuments.find((x: { code: string }) => x.code === namedCode);
+      assert.equal(namedSummary.receiverName, "محمد المستلم");
+      assert.equal(
+        namedInOrder.json().data.deliveryDocuments.find((x: { code: string }) => x.code === document.code).receiverName,
+        null
+      );
 
       // A draft document is not a customer document.
       const draftCode = (await apiPool.query("SELECT code FROM delivery_permissions WHERE id=$1", [draftId])).rows[0].code as string;
