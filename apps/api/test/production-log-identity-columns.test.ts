@@ -93,7 +93,7 @@ test("approval method comes from the recorded approval audit row, not from a mis
   const modal = page.slice(titleAt, page.indexOf("</section>", titleAt));
   assert.ok(modal.includes("<span>طريقة الاعتماد</span>"), "details view must label the approval method");
   // The three states are driven by status + the recorded audit action.
-  assert.match(modal, /detailsTarget\.approval_source==="approve_direct"\?"اعتماد فوري عند التسجيل"/);
+  assert.match(modal, /detailsTarget\.approval_source==="approve_direct"\?"اعتماد تلقائي"/);
   assert.match(modal, /detailsTarget\.approval_source==="approve"\?"اعتماد يدوي"/);
   assert.match(modal, /:"غير محدد المصدر"/);
   assert.match(modal, /detailsTarget\.status==="PENDING"\?"لم يُعتمد بعد"/);
