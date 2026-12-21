@@ -7,6 +7,27 @@ import { authenticateRequest } from "../auth/auth.middleware.js";
 import { requireAnyPermission, requirePermission } from "../rbac/permission.guard.js";
 import { hasPermission } from "../rbac/rbac.service.js";
 
+// tasks.due_date is a DATE column, but the database driver hands it back as a Date object, so the
+// JSON response used to carry a full timestamp ("2026-12-25T00:00:00.000Z"). The tasks table could
+// not read that as a date and printed "Invalid Date". Every task response now carries the plain
+// calendar day (YYYY-MM-DD), which is what the date input and the Arabic display both need.
+function dueDateOnly(value: unknown): string | null {
+  if (value === null || value === undefined) return null;
+  if (value instanceof Date) {
+    const year = value.getFullYear();
+    const month = String(value.getMonth() + 1).padStart(2, "0");
+    const day = String(value.getDate()).padStart(2, "0");
+    return `${year}-${month}-${day}`;
+  }
+  const match = /^(\d{4}-\d{2}-\d{2})/.exec(String(value));
+  return match?.[1] ?? null;
+}
+
+type TaskRow = Record<string, unknown> & { due_date?: unknown };
+function withDueDate(row: TaskRow): TaskRow {
+  return { ...row, due_date: dueDateOnly(row.due_date) };
+}
+
 const createSchema = z.object({
   title: z.string().trim().min(3).max(240),
   description: z.string().trim().max(4000).nullable().optional(),
@@ -91,7 +112,7 @@ export async function taskRoutes(app: FastifyInstance) {
          ORDER BY CASE t.status WHEN 'OPEN' THEN 0 WHEN 'IN_PROGRESS' THEN 1 WHEN 'BLOCKED' THEN 2 ELSE 3 END,
                   CASE t.priority WHEN 'URGENT' THEN 0 WHEN 'HIGH' THEN 1 WHEN 'NORMAL' THEN 2 ELSE 3 END,
                   t.due_date NULLS LAST,t.created_at DESC LIMIT 500`, params);
-      return { data: result.rows };
+      return { data: result.rows.map(withDueDate) };
     } finally { client.release(); }
   });
 
@@ -119,7 +140,7 @@ export async function taskRoutes(app: FastifyInstance) {
       await writeAudit(client, { actorUserId: request.user!.userId, actorEmployeeId: request.user!.employeeId, action: "create", module: "tasks", entityType: "task", entityId: task.id, afterData: task, ipAddress: request.ip, userAgent: request.headers["user-agent"] ?? null });
       return task;
     });
-    return reply.code(201).send({ data: result });
+    return reply.code(201).send({ data: withDueDate(result) });
   });
 
   app.post("/api/tasks/:id/transfer", { preHandler: [authenticateRequest, requirePermission("tasks.transfer")] }, async (request, reply) => {
@@ -239,7 +260,7 @@ export async function taskRoutes(app: FastifyInstance) {
         for (const employeeId of ids) await client.query("INSERT INTO task_assignees(task_id,employee_id,assigned_by) VALUES($1,$2,$3)", [id,employeeId,request.user!.userId]);
       }
       await writeAudit(client, { actorUserId: request.user!.userId, actorEmployeeId: request.user!.employeeId, action: "update", module: "tasks", entityType: "task", entityId: id, beforeData: before.rows[0], afterData: updated.rows[0], ipAddress: request.ip, userAgent: request.headers["user-agent"] ?? null });
-      return { data: updated.rows[0] };
+      return { data: withDueDate(updated.rows[0]) };
     });
   });
 
