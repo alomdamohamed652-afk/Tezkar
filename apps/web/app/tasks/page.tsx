@@ -2,6 +2,8 @@
 import { FormEvent, useEffect, useMemo, useState } from "react";
 import { api } from "../../lib/api";
 import { Sidebar, usePermissions } from "../../components/sidebar";
+import { SearchableSelect } from "../../components/searchable-select";
+import { dueDateKey, formatDueDate, isOverdue, localDateKey } from "../../lib/task-due-date.mjs";
 
 type Employee={id:string;code:string;full_name:string;is_active:boolean};
 type Assignee={employee_id:string;employee_code:string;employee_name:string};
@@ -10,7 +12,7 @@ type Comment={id:string;body:string;author_username:string;created_at:string};
 type TransferHistory={id:string;from_assignees:{employee_id:string;employee_name:string;employee_code:string}[];to_employee_name:string;to_employee_code:string;reason:string;created_at:string;transferred_by_username:string};
 const statuses:Record<string,string>={OPEN:"جديدة",IN_PROGRESS:"جاري التنفيذ",BLOCKED:"متوقفة",COMPLETED:"مكتملة",CANCELLED:"ملغاة"};
 const priorities:Record<string,string>={LOW:"منخفضة",NORMAL:"عادية",HIGH:"مهمة",URGENT:"عاجلة"};
-const today=()=>new Date().toISOString().slice(0,10);
+const statusUpdateOptions=Object.entries(statuses).filter(([v])=>v!=="CANCELLED").map(([value,label])=>({value,label}));
 export default function TasksPage(){
  const {has}=usePermissions();
  const [tasks,setTasks]=useState<Task[]>([]),[employees,setEmployees]=useState<Employee[]>([]);
@@ -30,6 +32,8 @@ export default function TasksPage(){
  async function addComment(e:FormEvent){e.preventDefault();if(!commentTask||!commentBody.trim())return;setCommentBusy(true);try{await api("/api/tasks/"+commentTask.id+"/comments",{method:"POST",body:JSON.stringify({body:commentBody})});setCommentBody("");await openComments(commentTask);await load()}catch(e){setError(e instanceof Error?e.message:"تعذر إضافة التعليق")}finally{setCommentBusy(false)}}
  async function openTransferHistory(t:Task){setTransferHistoryTask(t);setTransferHistory([]);setTransferHistoryBusy(true);setError("");try{const r=await api<{data:TransferHistory[]}>("/api/tasks/"+t.id+"/transfers");setTransferHistory(r.data)}catch(e){setError(e instanceof Error?e.message:"تعذر تحميل سجل النقل")}finally{setTransferHistoryBusy(false)}}
  async function transferTaskSubmit(e:FormEvent){e.preventDefault();if(!transferTask||!transferEmployee||transferReason.trim().length<3)return;setTransferBusy(true);setError("");try{await api("/api/tasks/"+transferTask.id+"/transfer",{method:"POST",body:JSON.stringify({toEmployeeId:transferEmployee,reason:transferReason.trim()})});setTransferTask(null);setTransferEmployee("");setTransferReason("");await load()}catch(e){setError(e instanceof Error?e.message:"تعذر نقل المهمة")}finally{setTransferBusy(false)}}
+ const [editingDue,setEditingDue]=useState("");
+ async function saveDueDate(t:Task,value:string){const next=value||null;if(dueDateKey(t.due_date)===(next??"")){setEditingDue("");return}setError("");try{await api("/api/tasks/"+t.id,{method:"PATCH",body:JSON.stringify({dueDate:next})});setEditingDue("");await load()}catch(e){setError(e instanceof Error?e.message:"تعذر تحديث تاريخ الاستحقاق")}}
  const canUpdate=has("tasks.edit")||has("tasks.update_own");
  return <div className="app-shell"><Sidebar active="/tasks"/><main className="main">
   <header className="topbar"><div><h1 className="page-title">إدارة المهام</h1><p className="page-subtitle">إنشاء المهام، توزيع المسؤوليات، متابعة المواعيد والتعليقات وحالة التنفيذ.</p></div>{has("tasks.create")&&<button className="primary-button" onClick={()=>{const next=!showForm;setShowForm(next);if(next)void loadEmployees()}}>{showForm?"إلغاء":"＋ مهمة جديدة"}</button>}</header>
@@ -39,13 +43,32 @@ export default function TasksPage(){
    {showForm&&has("tasks.create")&&<form className="card form-card" onSubmit={submit}><div className="card-header"><h2 className="card-title">إنشاء مهمة جديدة</h2></div><div className="form-grid">
     <label>عنوان المهمة<input value={title} onChange={e=>setTitle(e.target.value)} required minLength={3} maxLength={240} placeholder="مثال: مراجعة مخزون الخامات"/></label>
     <label>الأولوية<select value={priority} onChange={e=>setPriority(e.target.value)}>{Object.entries(priorities).map(([v,l])=><option key={v} value={v}>{l}</option>)}</select></label>
-    <label>تاريخ الاستحقاق<input type="date" min={today()} value={dueDate} onChange={e=>setDueDate(e.target.value)}/></label>
+    <label>تاريخ الاستحقاق<input type="date" min={localDateKey()} value={dueDate} onChange={e=>setDueDate(e.target.value)}/></label>
     <label>الموظفون المكلفون<select multiple value={assignees} onChange={e=>setAssignees(Array.from(e.target.selectedOptions).map(o=>o.value))} style={{minHeight:112}}>{employees.map(x=><option key={x.id} value={x.id}>{x.full_name} · {x.code}</option>)}</select><small>يمكن اختيار أكثر من موظف بالضغط المطوّل أو Ctrl.</small></label>
     <label style={{gridColumn:"1 / -1"}}>التفاصيل<textarea value={description} onChange={e=>setDescription(e.target.value)} rows={3} maxLength={4000} placeholder="المطلوب، خطوات التنفيذ، وأي ملاحظات..."/></label>
    </div><div className="form-actions"><button className="primary-button" disabled={saving||title.trim().length<3}>{saving?"جارٍ الحفظ...":"حفظ المهمة"}</button></div></form>}
    <section className="card"><div className="card-header"><h2 className="card-title">قائمة المهام</h2><span className="count-badge">{visible.length}</span></div>
     <div className="toolbar"><input placeholder="بحث بالكود أو العنوان أو الموظف..." value={search} onChange={e=>setSearch(e.target.value)}/><select value={statusFilter} onChange={e=>setStatusFilter(e.target.value)}><option value="">كل الحالات</option>{Object.entries(statuses).map(([v,l])=><option key={v} value={v}>{l}</option>)}</select></div>
-    {loading?<div className="empty">جارٍ تحميل المهام...</div>:!visible.length?<div className="empty">لا توجد مهام مطابقة. أنشئ أول مهمة من الزر بالأعلى.</div>:<div className="table-wrap"><table><thead><tr><th>المهمة</th><th>المكلفون</th><th>الأولوية</th><th>الاستحقاق</th><th>الحالة</th><th>التعليقات</th><th>سجل النقل</th><th>نقل المهمة</th><th>تحديث</th></tr></thead><tbody>{visible.map(t=><tr key={t.id}><td><div className="strong">{t.title}</div><div className="form-hint">{t.code} · أنشأها {t.creator_username}</div><div className={t.due_date&&t.status!=="COMPLETED"&&t.status!=="CANCELLED"&&t.due_date<today()?"task-overdue":"form-hint"}>تاريخ الاستحقاق: {t.due_date?new Date(t.due_date+"T00:00:00").toLocaleDateString("ar-EG"):"غير محدد"}{t.due_date&&t.status!=="COMPLETED"&&t.status!=="CANCELLED"&&t.due_date<today()?" · متأخرة":""}</div>{t.description&&<div className="task-description">{t.description}</div>}</td><td>{t.assignees.length?t.assignees.map(a=>a.employee_name).join("، "):"غير مسندة"}</td><td><span className={"status task-priority-"+String(t.priority||"NORMAL").toLowerCase()}>{priorities[t.priority]||t.priority}</span></td><td>{t.due_date?new Date(t.due_date+"T00:00:00").toLocaleDateString("ar-EG"):"بدون موعد"}{t.due_date&&t.status!=="COMPLETED"&&t.status!=="CANCELLED"&&t.due_date<today()&&<div className="task-overdue">متأخرة</div>}</td><td><span className={"status "+(t.status==="COMPLETED"?"success":t.status==="BLOCKED"?"danger":t.status==="IN_PROGRESS"?"warning":"muted")}>{statuses[t.status]||t.status}</span></td><td><button className="secondary-btn" onClick={()=>openComments(t)}>عرض ({t.comment_count})</button></td><td><button className="secondary-btn" onClick={()=>openTransferHistory(t)}>عرض السجل</button></td><td>{has("tasks.transfer")&&t.status!=="CANCELLED"&&t.status!=="COMPLETED"?<button className="secondary-btn" onClick={()=>{setTransferTask(t);setTransferEmployee(t.assignees.length===1?t.assignees[0].employee_id:"");setTransferReason("");void loadEmployees()}}>نقل</button>:"—"}</td><td>{canUpdate&&t.status!=="CANCELLED"&&t.status!=="COMPLETED"?<select value={t.status} onChange={e=>updateStatus(t,e.target.value)}>{Object.entries(statuses).filter(([v])=>v!=="CANCELLED").map(([v,l])=><option key={v} value={v}>{l}</option>)}</select>:t.status==="COMPLETED"?"—":"للقراءة فقط"}</td></tr>)}</tbody></table></div>}
+    {loading?<div className="empty">جارٍ تحميل المهام...</div>:!visible.length?<div className="empty">لا توجد مهام مطابقة. أنشئ أول مهمة من الزر بالأعلى.</div>:<div className="table-wrap"><table><thead><tr><th>المهمة</th><th>المكلفون</th><th>الأولوية</th><th>الاستحقاق</th><th>الحالة</th><th>التعليقات</th><th>سجل النقل</th><th>نقل المهمة</th><th>تحديث</th></tr></thead><tbody>{visible.map(t=>{
+     const due=formatDueDate(t.due_date);
+     const canEditDue=has("tasks.edit")&&t.status!=="CANCELLED";
+     return <tr key={t.id}>
+      <td><div className="strong">{t.title}</div><div className="form-hint">{t.code} · أنشأها {t.creator_username}</div>{t.description&&<div className="task-description">{t.description}</div>}</td>
+      <td>{t.assignees.length?t.assignees.map(a=>a.employee_name).join("، "):"غير مسندة"}</td>
+      <td><span className={"status task-priority-"+String(t.priority||"NORMAL").toLowerCase()}>{priorities[t.priority]||t.priority}</span></td>
+      <td><div className="task-due-cell">
+       {canEditDue&&editingDue===t.id
+        ?<input className="task-due-input" type="date" autoFocus aria-label={"تاريخ استحقاق "+t.title} value={dueDateKey(t.due_date)} onChange={e=>void saveDueDate(t,e.target.value)} onBlur={e=>{if(dueDateKey(t.due_date)!==e.target.value)void saveDueDate(t,e.target.value);else setEditingDue("")}} onKeyDown={e=>{if(e.key==="Escape")setEditingDue("")}}/>
+        :<span className={due?"task-due-value":"task-due-empty"}>{due||"بدون موعد"}</span>}
+       {isOverdue(t.due_date,t.status)&&<span className="task-overdue">متأخرة</span>}
+       {canEditDue&&editingDue!==t.id&&<button type="button" className="task-due-edit" onClick={()=>setEditingDue(t.id)}>تعديل الموعد</button>}
+      </div></td>
+      <td><span className={"status "+(t.status==="COMPLETED"?"success":t.status==="BLOCKED"?"danger":t.status==="IN_PROGRESS"?"warning":"muted")}>{statuses[t.status]||t.status}</span></td>
+      <td><button className="secondary-btn" onClick={()=>openComments(t)}>عرض ({t.comment_count})</button></td>
+      <td><button className="secondary-btn" onClick={()=>openTransferHistory(t)}>عرض السجل</button></td>
+      <td>{has("tasks.transfer")&&t.status!=="CANCELLED"&&t.status!=="COMPLETED"?<button className="secondary-btn" onClick={()=>{setTransferTask(t);setTransferEmployee(t.assignees.length===1?t.assignees[0].employee_id:"");setTransferReason("");void loadEmployees()}}>نقل</button>:"—"}</td>
+      <td>{canUpdate&&t.status!=="CANCELLED"&&t.status!=="COMPLETED"?<div className="task-status-picker"><SearchableSelect ariaLabel={"تحديث حالة "+t.title} value={t.status} onChange={v=>{if(v&&v!==t.status)void updateStatus(t,v)}} options={statusUpdateOptions} placeholder="اختر الحالة" searchPlaceholder="ابحث عن الحالة" matchValue={false}/></div>:t.status==="COMPLETED"?"—":"للقراءة فقط"}</td>
+     </tr>})}</tbody></table></div>}
    </section>
   </section>
   {transferTask&&<div className="modal-backdrop" onClick={()=>setTransferTask(null)}><div className="modal-card" onClick={e=>e.stopPropagation()}><div className="card-header"><div><h2 className="card-title">نقل المهمة لموظف آخر</h2><div className="form-hint">{transferTask.code} · {transferTask.title}</div></div><button type="button" className="secondary-btn" onClick={()=>setTransferTask(null)}>إغلاق</button></div><form onSubmit={transferTaskSubmit} className="task-comment-form"><label>الموظف الجديد<select required value={transferEmployee} onChange={e=>setTransferEmployee(e.target.value)}><option value="">اختر الموظف</option>{employees.filter(x=>x.is_active&&!transferTask.assignees.some(a=>a.employee_id===x.id)).map(x=><option key={x.id} value={x.id}>{x.full_name} · {x.code}</option>)}</select></label><label>سبب النقل<textarea required minLength={3} maxLength={1000} rows={3} value={transferReason} onChange={e=>setTransferReason(e.target.value)} placeholder="اكتب سبب نقل المسؤولية..." /></label><p className="form-hint">سيتم تسجيل الموظفين السابقين والجديد وسبب النقل في سجل تدقيق، وتصبح المهمة مسندة للموظف الجديد فقط.</p><button className="primary-button" disabled={transferBusy||!transferEmployee||transferReason.trim().length<3}>{transferBusy?"جارٍ النقل...":"تأكيد نقل المهمة"}</button></form></div></div>}
