@@ -19,6 +19,7 @@ const groups:NavGroup[]=[
   {icon:"☰",label:"العملاء",href:"/customers",permissions:["customer_portal.manage"]},
   {icon:"◍",label:"بوابة العميل",href:"/customer",permissions:["customer_portal.view_own"]},
   {icon:"✓",label:"المهام",href:"/tasks",permissions:["tasks.view","tasks.view_own"]},
+  {icon:"◔",label:"تقدم المهام",href:"/tasks/progress",permissions:["tasks.view","tasks.view_own","tasks.progress.view","tasks.progress.view_team"]},
   {icon:"⌕",label:"البحث المركزي",href:"/search",permissions:["orders.view","products.view","warehouse.view","payment_requests.view","cash_custody.view","cash_custody.view_own","employees.view","deliveries.view","payroll.view","advances.view","advances.view_own","tasks.view","tasks.view_own","cartons.view","finance.expenses.view","finance.revenues.view","finance.period_close.view"]}
  ]},
  {label:"الإنتاج",items:[
