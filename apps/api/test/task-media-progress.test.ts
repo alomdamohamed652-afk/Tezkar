@@ -201,8 +201,10 @@ test("task media and progress: photos, voice notes, chat, team visibility, late 
     assert.equal(stats.overdue_open, 1);
     assert.equal(stats.in_progress, 1);
     assert.equal(stats.late, 2);
-    // 5 × (1 ÷ 2) − 0.25 × 1 = 2.25, rounded to one decimal = 2.3
-    assert.equal(Number(stats.rating), 2.3);
+    // The rating is not derived from the counts: it stays empty until a person gives it.
+    assert.equal(stats.rating, null);
+    assert.equal(stats.rated_by_name, null);
+    assert.equal(stats.rating_history.length, 0);
     assert.equal(stats.late_tasks.length, 1);
     assert.equal(stats.late_tasks[0].id, overdueOpen.id);
     assert.ok(stats.late_tasks[0].late_by_days > 1000);
@@ -212,7 +214,56 @@ test("task media and progress: photos, voice notes, chat, team visibility, late 
 
     const own = await call("GET", "/api/tasks/progress/me", progressWorker.cookie);
     assert.equal(own.statusCode, 200, own.body);
-    assert.equal(Number(JSON.parse(own.body).data.rating), 2.3);
+    assert.equal(JSON.parse(own.body).data.rating, null);
+
+    // ---- the rating is given by a manager, never computed and never by the person himself ----
+    const rated = await call("POST", "/api/tasks/ratings", manager.cookie, {
+      employeeId: progressWorker.employeeId, score: 4, note: "منتظم لكن متأخر في مهمتين"
+    });
+    assert.equal(rated.statusCode, 201, rated.body);
+    assert.equal(Number(JSON.parse(rated.body).data.score), 4);
+
+    const afterRating = await call("GET", `/api/tasks/progress/employee/${progressWorker.employeeId}`, manager.cookie);
+    assert.equal(afterRating.statusCode, 200, afterRating.body);
+    const ratedStats = JSON.parse(afterRating.body).data;
+    assert.equal(Number(ratedStats.rating), 4);
+    assert.equal(ratedStats.rating_note, "منتظم لكن متأخر في مهمتين");
+    assert.equal(ratedStats.rated_by_username, "taskmgr");
+    assert.equal(ratedStats.rating_history.length, 1);
+    // The counts are untouched by the rating.
+    assert.equal(ratedStats.assigned, 4);
+    assert.equal(ratedStats.late, 2);
+
+    const ownAfterRating = await call("GET", "/api/tasks/progress/me", progressWorker.cookie);
+    assert.equal(Number(JSON.parse(ownAfterRating.body).data.rating), 4);
+
+    const selfRating = await call("POST", "/api/tasks/ratings", manager.cookie, { employeeId: manager.employeeId, score: 5 });
+    assert.equal(selfRating.statusCode, 403, selfRating.body);
+    assert.equal(JSON.parse(selfRating.body).error.code, "SELF_RATING_FORBIDDEN");
+
+    const outOfRange = await call("POST", "/api/tasks/ratings", manager.cookie, { employeeId: progressWorker.employeeId, score: 7 });
+    assert.equal(outOfRange.statusCode, 422, outOfRange.body);
+
+    // A shift leader rates the people on his shift, and nobody outside it.
+    const leaderRatesTeam = await call("POST", "/api/tasks/ratings", leader.cookie, { employeeId: worker.employeeId, score: 5, note: "شغل نظيف" });
+    assert.equal(leaderRatesTeam.statusCode, 201, leaderRatesTeam.body);
+    const leaderRatesOutsider = await call("POST", "/api/tasks/ratings", leader.cookie, { employeeId: progressWorker.employeeId, score: 2 });
+    assert.equal(leaderRatesOutsider.statusCode, 403, leaderRatesOutsider.body);
+    assert.equal(JSON.parse(leaderRatesOutsider.body).error.code, "RATING_FORBIDDEN");
+
+    // A worker cannot rate at all, and cannot rate himself.
+    const workerRates = await call("POST", "/api/tasks/ratings", progressWorker.cookie, { employeeId: other.employeeId, score: 1 });
+    assert.equal(workerRates.statusCode, 403, workerRates.body);
+    const workerRatesSelf = await call("POST", "/api/tasks/ratings", progressWorker.cookie, { employeeId: progressWorker.employeeId, score: 5 });
+    assert.equal(workerRatesSelf.statusCode, 403, workerRatesSelf.body);
+
+    // The history keeps both ratings with who gave each one.
+    const workerHistory = await call("GET", `/api/tasks/ratings/employee/${worker.employeeId}`, leader.cookie);
+    assert.equal(workerHistory.statusCode, 200, workerHistory.body);
+    const history = JSON.parse(workerHistory.body).data;
+    assert.equal(history.length, 1);
+    assert.equal(history[0].rated_by_username, "taskleader");
+    assert.equal(Number(history[0].score), 5);
 
     // A worker sees himself and nobody else; a shift leader sees his own team only.
     const forbidden = await call("GET", `/api/tasks/progress/employee/${worker.employeeId}`, progressWorker.cookie);

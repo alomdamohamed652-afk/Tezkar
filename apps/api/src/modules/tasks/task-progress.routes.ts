@@ -1,34 +1,40 @@
 import type { FastifyInstance } from "fastify";
-import { pool } from "../../db/pool.js";
+import { z } from "zod";
+import { pool, withTransaction } from "../../db/pool.js";
 import { AppError } from "../../http/errors.js";
+import { writeAudit } from "../audit/audit.service.js";
 import { authenticateRequest } from "../auth/auth.middleware.js";
-import { requireAnyPermission } from "../rbac/permission.guard.js";
+import { requireAnyPermission, requirePermission } from "../rbac/permission.guard.js";
+import { hasPermission } from "../rbac/rbac.service.js";
 import { loadTaskAccess, progressScopeIds } from "./task-access.js";
 
 /**
- * Per-person task progress: how many tasks were assigned, finished, are still running, and are late,
- * with a rating derived from those same numbers.
+ * Per-person task progress.
  *
- * The rating is a tasks-only score, on a 0 to 5 scale:
+ * The counts are facts read from the tasks: assigned, finished, still running, waiting, late and
+ * finished on time. A task counts as finished on time when its completion day is on or before its
+ * own due date; a task that is still open counts as late once its own due date has passed. Cairo is
+ * the business day the factory works in, so the comparison is made there and not on the server clock.
  *
- *     rating = 5 × (tasks finished on time ÷ tasks finished) − 0.25 × (tasks still overdue)
- *
- * clamped to 0…5 and rounded to one decimal, and empty (null) until the person has finished a task.
- * A task counts as finished on time when its completion day is on or before its own due date; a task
- * that is still open counts as overdue once its own due date has passed. Nothing here reads payroll,
- * earnings or accounting data, and the rating is never written back to pay.
+ * The rating is NOT derived from those counts. A person gives it, and every rating is stored with
+ * who gave it and when, so the history can be traced. Nothing here reads or writes pay data.
  */
-const ratingSql = `
-  CASE WHEN COALESCE(agg.completed,0) = 0 THEN NULL
-       ELSE GREATEST(0, LEAST(5, ROUND(
-              5.0 * agg.on_time / agg.completed - LEAST(1.5, 0.25 * COALESCE(agg.overdue_open,0)), 1)))
-  END`;
-
-// Cairo is the business day the factory works in: a task due on the 20th is late from the 21st in
-// Cairo, whatever the server clock or the database time zone says.
 const cairoToday = `(now() AT TIME ZONE 'Africa/Cairo')::date`;
 const cairoDay = (column: string) => `(${column} AT TIME ZONE 'Africa/Cairo')::date`;
 const completedDay = cairoDay("t.completed_at");
+
+const latestRatingJoin = `
+  LEFT JOIN LATERAL (
+    SELECT r.score, r.note, r.created_at, r.rated_by,
+           ru.username AS rated_by_username,
+           COALESCE(re.full_name, ru.username) AS rated_by_name
+      FROM employee_task_ratings r
+      JOIN users ru ON ru.id = r.rated_by
+      LEFT JOIN employees re ON re.id = ru.employee_id
+     WHERE r.employee_id = s.id
+     ORDER BY r.created_at DESC, r.id DESC
+     LIMIT 1
+  ) rating ON TRUE`;
 
 const statsCte = `
   WITH scope AS (
@@ -69,9 +75,11 @@ const statsSelect = `
     COALESCE(agg.completed_late,0)::int AS completed_late,
     COALESCE(agg.overdue_open,0)::int AS overdue_open,
     (COALESCE(agg.completed_late,0) + COALESCE(agg.overdue_open,0))::int AS late,
-    ${ratingSql} AS rating
+    rating.score AS rating, rating.note AS rating_note, rating.created_at AS rating_at,
+    rating.rated_by_name, rating.rated_by_username
   FROM scope s
-  LEFT JOIN agg ON agg.employee_id = s.id`;
+  LEFT JOIN agg ON agg.employee_id = s.id
+  ${latestRatingJoin}`;
 
 function mapStats(row: Record<string, unknown>) {
   return {
@@ -88,7 +96,11 @@ function mapStats(row: Record<string, unknown>) {
     completed_late: Number(row.completed_late ?? 0),
     overdue_open: Number(row.overdue_open ?? 0),
     late: Number(row.late ?? 0),
-    rating: row.rating === null || row.rating === undefined ? null : Number(row.rating)
+    rating: row.rating === null || row.rating === undefined ? null : Number(row.rating),
+    rating_note: (row.rating_note as string | null) ?? null,
+    rating_at: (row.rating_at as string | null) ?? null,
+    rated_by_name: (row.rated_by_name as string | null) ?? null,
+    rated_by_username: (row.rated_by_username as string | null) ?? null
   };
 }
 
@@ -106,6 +118,21 @@ export async function taskProgressRoutes(app: FastifyInstance) {
     if (!employeeIds.length) return [];
     const result = await pool.query(`${statsCte} ${statsSelect} ORDER BY s.full_name`, [employeeIds]);
     return result.rows.map(mapStats);
+  }
+
+  async function ratingHistory(employeeId: string) {
+    const result = await pool.query(
+      `SELECT r.id,r.score,r.note,r.created_at,ru.username AS rated_by_username,
+              COALESCE(e.full_name,ru.username) AS rated_by_name
+         FROM employee_task_ratings r
+         JOIN users ru ON ru.id=r.rated_by
+         LEFT JOIN employees e ON e.id=ru.employee_id
+        WHERE r.employee_id=$1
+        ORDER BY r.created_at DESC, r.id DESC
+        LIMIT 50`,
+      [employeeId]
+    );
+    return result.rows.map(row => ({ ...row, score: Number(row.score) }));
   }
 
   async function detail(employeeId: string) {
@@ -138,6 +165,7 @@ export async function taskProgressRoutes(app: FastifyInstance) {
     }));
     return {
       ...stats,
+      rating_history: await ratingHistory(employeeId),
       late_tasks: rows.filter(row => row.late_by_days !== null && row.status !== "COMPLETED"),
       completed_late_tasks: rows.filter(row => row.status === "COMPLETED" && row.on_time === false),
       in_progress_tasks: rows.filter(row => row.status === "IN_PROGRESS"),
@@ -145,7 +173,7 @@ export async function taskProgressRoutes(app: FastifyInstance) {
     };
   }
 
-  // The signed-in person's own progress: the same numbers he sees on his own page.
+  // The signed-in person's own progress: the same numbers, and the rating someone gave him.
   app.get("/api/tasks/progress/me", canReadProgress, async request => {
     const employeeId = request.user!.employeeId;
     if (!employeeId) throw new AppError("EMPLOYEE_LINK_REQUIRED", "الحساب غير مرتبط بموظف", 403);
@@ -179,6 +207,62 @@ export async function taskProgressRoutes(app: FastifyInstance) {
       const ids = progressScopeIds(access, employeeId);
       if (!ids.length) throw new AppError("TASK_FORBIDDEN", "لا يمكنك عرض تقدم هذا الموظف", 403);
       return { data: await detail(employeeId) };
+    } finally { client.release(); }
+  });
+
+  // A rating is given, not computed. Whoever may rate (a direct supervisor and above) records it
+  // with an optional short note; every rating is kept so the history shows who said what and when.
+  app.post("/api/tasks/ratings", { preHandler: [authenticateRequest, requirePermission("tasks.rating.give", "all")] }, async (request, reply) => {
+    const parsed = z.object({
+      employeeId: z.string().uuid(),
+      score: z.number().int().min(1).max(5),
+      note: z.string().trim().max(500).nullable().optional()
+    }).safeParse(request.body);
+    if (!parsed.success) throw new AppError("VALIDATION_ERROR", "اختر تقييمًا من 1 إلى 5", 422);
+
+    const result = await withTransaction(async client => {
+      const employee = await client.query<{ id: string; full_name: string }>(
+        "SELECT id,full_name FROM employees WHERE id=$1 AND is_active=TRUE",
+        [parsed.data.employeeId]
+      );
+      if (!employee.rowCount) throw new AppError("EMPLOYEE_NOT_FOUND", "الموظف غير موجود أو غير نشط", 422);
+
+      if (parsed.data.employeeId === request.user!.employeeId) {
+        throw new AppError("SELF_RATING_FORBIDDEN", "لا يمكنك تقييم نفسك", 403);
+      }
+      // A supervisor or shift leader rates the people he leads; a manager, HR and the production
+      // manager may rate anyone. Nobody gets to rate outside the people they already see.
+      const access = await loadTaskAccess(client, request.user!.userId, request.user!.employeeId);
+      const canRateAll = await hasPermission(client, request.user!.userId, "tasks.progress.view", "all");
+      if (!canRateAll && !access.teamEmployeeIds.includes(parsed.data.employeeId)) {
+        throw new AppError("RATING_FORBIDDEN", "يمكنك تقييم من تشرف عليهم فقط", 403);
+      }
+
+      const inserted = await client.query(
+        `INSERT INTO employee_task_ratings(employee_id,score,note,rated_by)
+         VALUES($1,$2,$3,$4)
+         RETURNING id,employee_id,score,note,rated_by,created_at`,
+        [parsed.data.employeeId, parsed.data.score, parsed.data.note ?? null, request.user!.userId]
+      );
+      await writeAudit(client, {
+        actorUserId: request.user!.userId, actorEmployeeId: request.user!.employeeId,
+        action: "rate_employee", module: "tasks", entityType: "employee_rating",
+        entityId: inserted.rows[0].id,
+        afterData: { employee_id: parsed.data.employeeId, score: parsed.data.score, note: parsed.data.note ?? null },
+        ipAddress: request.ip, userAgent: request.headers["user-agent"] ?? null
+      });
+      return { ...inserted.rows[0], score: Number(inserted.rows[0].score), employee_name: employee.rows[0]!.full_name };
+    });
+    return reply.code(201).send({ data: result });
+  });
+
+  app.get("/api/tasks/ratings/employee/:employeeId", canReadProgress, async request => {
+    const employeeId = (request.params as { employeeId: string }).employeeId;
+    const client = await pool.connect();
+    try {
+      const access = await loadTaskAccess(client, request.user!.userId, request.user!.employeeId);
+      progressScopeIds(access, employeeId);
+      return { data: await ratingHistory(employeeId) };
     } finally { client.release(); }
   });
 }

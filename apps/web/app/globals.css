@@ -3552,3 +3552,10 @@ html[data-theme="dark"] .emp-picker-row.is-selected{background:var(--surface-3)}
   .tk-stats-head{flex-direction:column}
   .tk-rating{align-items:flex-start}
 }
+.tk-rating-empty{font-size:clamp(11px,.85vw,12.5px);color:var(--muted)}
+.tk-rating-note{margin:0;font-size:clamp(11.5px,.9vw,13px);color:var(--ink);background:#f8fafc;border:1px solid var(--border);border-radius:10px;padding:8px 10px}
+.tk-rate-card{display:flex;flex-direction:column;gap:8px}
+.tk-rate-form{display:flex;flex-direction:column;gap:8px;padding:0 14px 14px}
+.tk-rate-form label{display:flex;flex-direction:column;gap:4px;font-size:clamp(11.5px,.9vw,13px)}
+.tk-rate-form select,.tk-rate-form textarea{border:1px solid var(--border);border-radius:10px;padding:8px 10px;font-family:inherit;font-size:clamp(12px,.9vw,13.5px);background:var(--surface);color:var(--ink)}
+.tk-rate-form .primary-button{align-self:flex-start}

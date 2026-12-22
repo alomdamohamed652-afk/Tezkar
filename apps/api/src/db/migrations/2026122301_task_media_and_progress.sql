@@ -1,6 +1,7 @@
--- Task media (photos and voice notes) and the per-person task progress view.
+-- Task media (photos and voice notes), the per-person task progress view, and the rating a manager
+-- gives a person.
 --
--- Additive only: two new tables, new indexes, new permission codes and new role grants.
+-- Additive only: three new tables, new indexes, new permission codes and new role grants.
 -- No existing table, column, row, constraint or policy is dropped, truncated or rewritten, so the
 -- running application keeps working exactly as before if this migration is applied on its own.
 --
@@ -43,10 +44,28 @@ CREATE INDEX IF NOT EXISTS idx_task_attachments_surface ON task_attachments(task
 ALTER TABLE task_attachments ENABLE ROW LEVEL SECURITY;
 ALTER TABLE task_attachment_data ENABLE ROW LEVEL SECURITY;
 
+-- The rating is given by a person, never computed from the task counts: the counts are facts, the
+-- rating is a judgement. Every rating is kept with who gave it and when, so it can be traced.
+CREATE TABLE IF NOT EXISTS employee_task_ratings (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  employee_id UUID NOT NULL REFERENCES employees(id) ON DELETE CASCADE,
+  score SMALLINT NOT NULL CHECK (score BETWEEN 1 AND 5),
+  note TEXT,
+  rated_by UUID NOT NULL REFERENCES users(id),
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  CONSTRAINT employee_task_ratings_note_chk CHECK (note IS NULL OR length(btrim(note)) BETWEEN 1 AND 500)
+);
+
+CREATE INDEX IF NOT EXISTS idx_employee_task_ratings_employee
+  ON employee_task_ratings(employee_id, created_at DESC);
+
+ALTER TABLE employee_task_ratings ENABLE ROW LEVEL SECURITY;
+
 INSERT INTO permissions(code,module,entity,action,scope) VALUES
   ('tasks.media.upload','tasks','task_attachment','upload','own'),
   ('tasks.progress.view','tasks','task_progress','view','all'),
-  ('tasks.progress.view_team','tasks','task_progress','view','own')
+  ('tasks.progress.view_team','tasks','task_progress','view','own'),
+  ('tasks.rating.give','tasks','employee_rating','create','all')
 ON CONFLICT(code) DO NOTHING;
 
 -- Everyone who can already read or comment on a task may also add a photo or a voice note to it.
@@ -68,6 +87,15 @@ INSERT INTO role_permissions(role_id,permission_id)
 SELECT r.id,p.id FROM roles r CROSS JOIN permissions p
  WHERE r.code IN ('supervisor','shift_leader')
    AND p.code = 'tasks.progress.view_team'
+ON CONFLICT DO NOTHING;
+
+-- Who may rate: the person's direct supervisor and above. A shift leader rates the people on the
+-- shifts he leads; a manager, HR and the production manager rate anyone. Nobody rates himself, which
+-- the API enforces because it needs the rater's own employee record.
+INSERT INTO role_permissions(role_id,permission_id)
+SELECT r.id,p.id FROM roles r CROSS JOIN permissions p
+ WHERE r.code IN ('manager','hr','production_manager','supervisor','shift_leader')
+   AND p.code = 'tasks.rating.give'
 ON CONFLICT DO NOTHING;
 
 INSERT INTO schema_migrations(version) VALUES ('2026122301_task_media_and_progress') ON CONFLICT DO NOTHING;

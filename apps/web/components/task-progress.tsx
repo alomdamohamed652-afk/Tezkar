@@ -1,8 +1,9 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { api } from "../lib/api";
 import { formatRating, ratingStars } from "../lib/task-media.mjs";
+import { usePermissions } from "./session-provider";
 
 export type ProgressTask = {
   id: string;
@@ -14,6 +15,15 @@ export type ProgressTask = {
   completed_at: string | null;
   late_by_days: number | null;
   on_time: boolean | null;
+};
+
+export type RatingRow = {
+  id: string;
+  score: number;
+  note: string | null;
+  created_at: string;
+  rated_by_name: string;
+  rated_by_username: string;
 };
 
 export type ProgressStats = {
@@ -31,9 +41,14 @@ export type ProgressStats = {
   overdue_open: number;
   late: number;
   rating: number | null;
+  rating_note: string | null;
+  rating_at: string | null;
+  rated_by_name: string | null;
+  rated_by_username: string | null;
 };
 
 export type ProgressDetail = ProgressStats & {
+  rating_history: RatingRow[];
   late_tasks: ProgressTask[];
   completed_late_tasks: ProgressTask[];
   in_progress_tasks: ProgressTask[];
@@ -55,6 +70,10 @@ function Stars({ rating }: { rating: number | null }) {
   </span>;
 }
 
+function when(value: string | null) {
+  return value ? new Date(value).toLocaleString("ar-EG") : "";
+}
+
 export function TaskStatsCard({ stats, subtitle }: { stats: ProgressDetail | ProgressStats; subtitle?: string }) {
   return <article className="card tk-stats-card">
     <div className="tk-stats-head">
@@ -67,11 +86,19 @@ export function TaskStatsCard({ stats, subtitle }: { stats: ProgressDetail | Pro
         </div>
       </div>
       <div className="tk-rating">
-        <span className="tk-rating-value">{formatRating(stats.rating)}</span>
-        <Stars rating={stats.rating} />
-        <span className="form-hint">من 5</span>
+        {stats.rating === null
+          ? <span className="tk-rating-empty">لا يوجد تقييم بعد</span>
+          : <>
+            <span className="tk-rating-value">{formatRating(stats.rating)}</span>
+            <Stars rating={stats.rating} />
+            <span className="form-hint">
+              {stats.rated_by_name ? "قيّمها " + stats.rated_by_name : ""}
+              {stats.rating_at ? " · " + when(stats.rating_at) : ""}
+            </span>
+          </>}
       </div>
     </div>
+    {stats.rating_note && <p className="tk-rating-note">ملاحظة التقييم: {stats.rating_note}</p>}
     <div className="tk-stats-grid">
       <div><span className="stat-label">مهام مسندة</span><strong>{stats.assigned}</strong></div>
       <div><span className="stat-label">مكتملة</span><strong className="tk-ok">{stats.completed}</strong></div>
@@ -81,16 +108,67 @@ export function TaskStatsCard({ stats, subtitle }: { stats: ProgressDetail | Pro
       <div><span className="stat-label">مكتملة في موعدها</span><strong className="tk-ok">{stats.on_time}</strong></div>
     </div>
     <p className="form-hint tk-rating-hint">
-      التقييم محسوب من المهام فقط: 5 × (المكتملة في موعدها ÷ المكتملة) − 0.25 × (المتأخرة غير المكتملة)، بحد أدنى 0 وأقصى 5.
-      التأخير يُحسب على تاريخ استحقاق المهمة نفسه، لا على تاريخ تسجيلها. لا علاقة لهذا التقييم بالمرتبات.
+      هذه الأرقام محسوبة من المهام: التأخير يُحسب على تاريخ استحقاق المهمة نفسه، لا على تاريخ تسجيلها.
+      التقييم يضعه المسؤول ولا يُحسب من هذه الأرقام، ولا علاقة له بالمرتبات.
     </p>
   </article>;
 }
 
+function RatingForm({ employeeId, employeeName, onRated }: {
+  employeeId: string;
+  employeeName: string;
+  onRated: () => void;
+}) {
+  const [score, setScore] = useState("5");
+  const [note, setNote] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+
+  async function submit() {
+    setBusy(true);
+    setError("");
+    try {
+      await api("/api/tasks/ratings", {
+        method: "POST",
+        body: JSON.stringify({ employeeId, score: Number(score), note: note.trim() || null })
+      });
+      setNote("");
+      onRated();
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "تعذر حفظ التقييم");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return <section className="card tk-rate-card">
+    <div className="card-header"><h3 className="card-title">تقييم {employeeName}</h3></div>
+    <div className="tk-rate-form">
+      <label>التقييم
+        <select value={score} onChange={event => setScore(event.target.value)}>
+          {[5, 4, 3, 2, 1].map(value => <option key={value} value={value}>{value} من 5</option>)}
+        </select>
+      </label>
+      <label>ملاحظة (اختياري)
+        <textarea rows={2} maxLength={500} value={note} onChange={event => setNote(event.target.value)} placeholder="سبب التقييم، نقاط القوة، ما يحتاج تحسينًا..." />
+      </label>
+      <button type="button" className="primary-button" disabled={busy} onClick={() => void submit()}>
+        {busy ? "جارٍ الحفظ..." : "حفظ التقييم"}
+      </button>
+      {error && <div className="alert error">{error}</div>}
+      <p className="form-hint">كل تقييم يُحفظ باسم من كتبه ووقته، ويظهر آخر تقييم للشخص في صفحة تقدمه.</p>
+    </div>
+  </section>;
+}
+
 export function TaskProgressDetailView({ employeeId, heading }: { employeeId: string | null; heading?: string }) {
+  const { has, session } = usePermissions();
   const [data, setData] = useState<ProgressDetail | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
+  const [reloadKey, setReloadKey] = useState(0);
+
+  const reload = useCallback(() => setReloadKey(key => key + 1), []);
 
   useEffect(() => {
     let cancelled = false;
@@ -110,11 +188,14 @@ export function TaskProgressDetailView({ employeeId, heading }: { employeeId: st
     return () => {
       cancelled = true;
     };
-  }, [employeeId]);
+  }, [employeeId, reloadKey]);
 
   if (loading) return <div className="empty">جارٍ تحميل تقدم المهام...</div>;
   if (error) return <div className="alert error">{error}</div>;
   if (!data) return null;
+
+  const isSelf = !employeeId || (session?.employeeId ? session.employeeId === data.employee_id : false);
+  const canRate = has("tasks.rating.give") && !isSelf;
 
   const list = (rows: ProgressTask[], empty: string, showLate: boolean) => rows.length
     ? <ul className="tk-task-list">
@@ -130,6 +211,21 @@ export function TaskProgressDetailView({ employeeId, heading }: { employeeId: st
 
   return <div className="tk-detail">
     <TaskStatsCard stats={data} subtitle={heading} />
+    {canRate && <RatingForm employeeId={data.employee_id} employeeName={data.full_name} onRated={reload} />}
+    <section className="card">
+      <div className="card-header"><h3 className="card-title">سجل التقييمات</h3><span className="count-badge">{data.rating_history.length}</span></div>
+      {data.rating_history.length
+        ? <ul className="tk-task-list">
+          {data.rating_history.map(row => <li key={row.id}>
+            <div>
+              <strong>{formatRating(row.score)} من 5 <Stars rating={row.score} /></strong>
+              <span className="form-hint">{row.rated_by_name} · {when(row.created_at)}</span>
+              {row.note && <span className="form-hint">“{row.note}”</span>}
+            </div>
+          </li>)}
+        </ul>
+        : <div className="empty">لا يوجد تقييم مسجل بعد.</div>}
+    </section>
     <section className="card">
       <div className="card-header"><h3 className="card-title">مهام متأخرة لم تُكتمل</h3><span className="count-badge">{data.late_tasks.length}</span></div>
       {list(data.late_tasks, "لا توجد مهام متأخرة.", true)}
@@ -177,7 +273,11 @@ export function TaskProgressTable({ rows, onSelect, selectedId }: {
           <td data-label="جاري التنفيذ">{row.in_progress}</td>
           <td data-label="متأخرة"><span className={row.late ? "tk-late" : ""}>{row.late}</span></td>
           <td data-label="في موعدها">{row.on_time}</td>
-          <td data-label="التقييم"><span className="tk-rating-inline">{formatRating(row.rating)}</span> <Stars rating={row.rating} /></td>
+          <td data-label="التقييم">
+            {row.rating === null
+              ? <span className="form-hint">بدون تقييم</span>
+              : <><span className="tk-rating-inline">{formatRating(row.rating)}</span> <Stars rating={row.rating} /><div className="form-hint">{row.rated_by_name ?? ""}</div></>}
+          </td>
           <td data-label="التفاصيل"><button type="button" className="secondary-btn" onClick={() => onSelect(row.employee_id)}>عرض</button></td>
         </tr>)}
       </tbody>
