@@ -377,7 +377,7 @@ export default function ReturnsPage() {
                 </div>{row.decided_by_username && <div className="returns-person">
                   <span className="strong">{personName(row.decided_by_name, row.decided_by_username)}</span>
                   <span className="form-hint returns-stamp">{(row.decided_by_code ? row.decided_by_code + " · " : "") + "اعتمد" + (row.decided_at ? " · " + stamp(row.decided_at) : "")}</span>
-                </div>}{row.decision_note && <div className="form-hint returns-note">{row.decision_note}</div>}</td>
+                </div>}{row.decision_note && <div className="form-hint returns-note">ملاحظة الاعتماد: {row.decision_note}</div>}</td>
                 <td data-label="إجراء">{row.status === "PENDING" && (canApprove
                   ? <span style={{ display: "flex", gap: 6 }}>
                     <button type="button" className="primary-button" onClick={() => void decide(row, "approve")}>اعتماد</button>
