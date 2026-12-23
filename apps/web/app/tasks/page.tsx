@@ -6,6 +6,7 @@ import { SearchableSelect } from "../../components/searchable-select";
 import { EmployeeMultiSelect } from "../../components/employee-multi-select";
 import { dueDateKey, formatDueDate, isOverdue, localDateKey } from "../../lib/task-due-date.mjs";
 import { TaskWorkspace } from "../../components/task-chat";
+import { TaskStatusFilter } from "../../components/task-status-filter";
 import Link from "next/link";
 
 type Employee={id:string;code:string;full_name:string;is_active:boolean};
@@ -28,6 +29,8 @@ export default function TasksPage(){
  useEffect(()=>{void load()},[canManageTasks]);
  async function loadEmployees(){if(employees.length)return;try{const e=await api<{data:Employee[]}>("/api/employees");setEmployees(e.data.filter(x=>x.is_active));}catch(e){setError(e instanceof Error?e.message:"تعذر تحميل قائمة الموظفين")}}
  const visible=useMemo(()=>tasks.filter(t=>(!statusFilter||t.status===statusFilter)&&(!search||[t.code,t.title,t.description||"",...t.assignees.map(a=>a.employee_name)].join(" ").toLowerCase().includes(search.toLowerCase()))),[tasks,statusFilter,search]);
+ const statusOptions=useMemo(()=>Object.entries(statuses).map(([value,label])=>({value,label,tone:(value==="COMPLETED"?"success":value==="BLOCKED"?"danger":value==="IN_PROGRESS"?"warning":"muted") as "success"|"danger"|"warning"|"muted"})),[]);
+ const statusCounts=useMemo(()=>tasks.reduce<Record<string,number>>((acc,t)=>{acc[t.status]=(acc[t.status]??0)+1;return acc;},{}),[tasks]);
  async function submit(e:FormEvent){e.preventDefault();setSaving(true);setError("");try{await api("/api/tasks",{method:"POST",body:JSON.stringify({title,description:description||null,priority,dueDate:dueDate||null,assigneeEmployeeIds:assignees})});setTitle("");setDescription("");setPriority("NORMAL");setDueDate("");setAssignees([]);setShowForm(false);await load()}catch(e){setError(e instanceof Error?e.message:"تعذر إنشاء المهمة")}finally{setSaving(false)}}
  async function updateStatus(t:Task,status:string){setError("");try{await api("/api/tasks/"+t.id,{method:"PATCH",body:JSON.stringify({status})});await load()}catch(e){setError(e instanceof Error?e.message:"تعذر تحديث حالة المهمة")}}
  async function openTransferHistory(t:Task){setTransferHistoryTask(t);setTransferHistory([]);setTransferHistoryBusy(true);setError("");try{const r=await api<{data:TransferHistory[]}>("/api/tasks/"+t.id+"/transfers");setTransferHistory(r.data)}catch(e){setError(e instanceof Error?e.message:"تعذر تحميل سجل النقل")}finally{setTransferHistoryBusy(false)}}
@@ -48,7 +51,7 @@ export default function TasksPage(){
     <label style={{gridColumn:"1 / -1"}}>التفاصيل<textarea value={description} onChange={e=>setDescription(e.target.value)} rows={3} maxLength={4000} placeholder="المطلوب، خطوات التنفيذ، وأي ملاحظات..."/></label>
    </div><div className="form-actions"><button className="primary-button" disabled={saving||title.trim().length<3}>{saving?"جارٍ الحفظ...":"حفظ المهمة"}</button></div></form>}
    <section className="card"><div className="card-header"><h2 className="card-title">قائمة المهام</h2><span className="count-badge">{visible.length}</span></div>
-    <div className="toolbar"><input placeholder="بحث بالكود أو العنوان أو الموظف..." value={search} onChange={e=>setSearch(e.target.value)}/><select value={statusFilter} onChange={e=>setStatusFilter(e.target.value)}><option value="">كل الحالات</option>{Object.entries(statuses).map(([v,l])=><option key={v} value={v}>{l}</option>)}</select></div>
+    <div className="toolbar"><input placeholder="بحث بالكود أو العنوان أو الموظف..." value={search} onChange={e=>setSearch(e.target.value)}/><TaskStatusFilter value={statusFilter} onChange={setStatusFilter} options={statusOptions} counts={statusCounts} total={tasks.length}/></div>
     {loading?<div className="empty">جارٍ تحميل المهام...</div>:!visible.length?<div className="empty">لا توجد مهام مطابقة. أنشئ أول مهمة من الزر بالأعلى.</div>:<div className="table-wrap"><table><thead><tr><th>المهمة</th><th>المكلفون</th><th>الأولوية</th><th>الاستحقاق</th><th>الحالة</th><th>التعليقات</th><th>سجل النقل</th><th>نقل المهمة</th><th>تحديث</th></tr></thead><tbody>{visible.map(t=>{
      const due=formatDueDate(t.due_date);
      const canEditDue=has("tasks.edit")&&t.status!=="CANCELLED";
