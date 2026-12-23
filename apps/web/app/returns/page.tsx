@@ -364,7 +364,6 @@ export default function ReturnsPage() {
         {loading ? <div className="empty">جارٍ تحميل المرتجعات...</div>
           : !visible.length ? <div className="empty">لا توجد مرتجعات مسجلة.</div>
             : <div className="table-wrap"><table className="stack-mobile returns-table">
-              <colgroup><col style={{width:"16%"}}/><col style={{width:"14%"}}/><col style={{width:"15%"}}/><col style={{width:"7%"}}/><col style={{width:"10%"}}/><col style={{width:"27%"}}/><col style={{width:"11%"}}/></colgroup>
               <thead><tr><th>المرتجع</th><th>الإذن</th><th>السبب</th><th>الكمية</th><th>الحالة</th><th>من / اعتماد</th><th>إجراء</th></tr></thead>
               <tbody>{visible.map(row => <tr key={row.id}>
                 <td data-label="المرتجع"><div className="strong">{row.code}</div><div className="form-hint returns-stamp">{stamp(row.created_at)}</div></td>
