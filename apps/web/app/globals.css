@@ -3503,10 +3503,10 @@ html[data-theme="dark"] .emp-picker-row.is-selected{background:var(--surface-3)}
 /* ---- Tasks: chat, photos, voice notes and the per-person progress view ---- */
 .tk-header-actions{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
 .tk-header-actions a{text-decoration:none;display:inline-flex;align-items:center}
-.tk-modal{max-width:min(760px,96vw);max-height:90vh;overflow:auto}
+.tk-modal{display:flex;flex-direction:column;max-width:min(760px,96vw);max-height:90vh;overflow:hidden}
 .tk-tabs{display:flex;gap:8px;padding:0 14px 10px;flex-wrap:wrap}
 .tk-modal-error{margin:0 14px 10px}
-.tk-thread{display:flex;flex-direction:column;gap:8px;padding:0 14px 12px;max-height:46vh;overflow:auto}
+.tk-thread{display:flex;flex-direction:column;gap:8px;padding:0 14px 12px;flex:1 1 auto;min-height:0;overflow:auto}
 .tk-bubble{border:1px solid var(--border);border-radius:12px;padding:9px 12px;background:var(--surface);max-width:min(560px,94%);align-self:flex-start}
 .tk-bubble-mine{align-self:flex-end;background:#eff6ff;border-color:#bfdbfe}
 .tk-bubble-head{display:flex;justify-content:space-between;gap:10px;font-size:clamp(10px,.7vw,11.5px);color:var(--muted);margin-bottom:4px}
