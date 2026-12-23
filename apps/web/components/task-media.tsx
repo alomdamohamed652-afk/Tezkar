@@ -144,9 +144,11 @@ export function PhotoPickerButton({ disabled, onPicked, label = "📷 صورة" 
   </>;
 }
 
-export function VoiceRecorderButton({ disabled, onRecorded, label = "🎙️ تسجيل" }: {
+export function VoiceRecorderButton({ disabled, onRecorded, onSend, onPendingChange, label = "🎙️ تسجيل" }: {
   disabled?: boolean;
   onRecorded: (item: DraftAttachment) => void;
+  onSend?: (item: DraftAttachment) => void;
+  onPendingChange?: (pending: boolean) => void;
   label?: string;
 }) {
   const recorderRef = useRef<MediaRecorder | null>(null);
@@ -154,10 +156,16 @@ export function VoiceRecorderButton({ disabled, onRecorded, label = "🎙️ ت�
   const streamRef = useRef<MediaStream | null>(null);
   const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const startedAtRef = useRef(0);
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+  const pendingRef = useRef<string | null>(null);
   const [recording, setRecording] = useState(false);
   const [seconds, setSeconds] = useState(0);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  // A finished recording waits here until the author listens to it and decides.
+  const [pending, setPending] = useState<{ item: DraftAttachment; url: string } | null>(null);
+  const [playing, setPlaying] = useState(false);
+  const [elapsed, setElapsed] = useState(0);
 
   function cleanup() {
     if (timerRef.current) clearInterval(timerRef.current);
@@ -167,7 +175,39 @@ export function VoiceRecorderButton({ disabled, onRecorded, label = "🎙️ ت�
     recorderRef.current = null;
   }
 
-  useEffect(() => () => cleanup(), []);
+  useEffect(() => () => {
+    cleanup();
+    if (pendingRef.current) URL.revokeObjectURL(pendingRef.current);
+  }, []);
+
+  function clearPending() {
+    if (pendingRef.current) URL.revokeObjectURL(pendingRef.current);
+    pendingRef.current = null;
+    setPending(null);
+    setPlaying(false);
+    setElapsed(0);
+    onPendingChange?.(false);
+  }
+
+  function togglePlayback() {
+    const audio = audioRef.current;
+    if (!audio) return;
+    if (audio.paused) {
+      audio.play().then(() => setPlaying(true)).catch(() => setError("تعذر تشغيل التسجيل"));
+    } else {
+      audio.pause();
+      setPlaying(false);
+    }
+  }
+
+  function commitPending() {
+    if (!pending) return;
+    const item = pending.item;
+    audioRef.current?.pause();
+    clearPending();
+    if (onSend) onSend(item);
+    else onRecorded(item);
+  }
 
   function stop() {
     const recorder = recorderRef.current;
@@ -203,13 +243,22 @@ export function VoiceRecorderButton({ disabled, onRecorded, label = "🎙️ ت�
           if (sizeError) throw new Error(sizeError);
           const dataUrl = await readAsDataUrl(blob);
           const parsed = base64FromDataUrl(dataUrl);
-          onRecorded({
-            key: nextKey(),
-            kind: "VOICE",
-            mimeType: (parsed.mimeType || type).toLowerCase(),
-            dataBase64: parsed.base64,
-            durationSeconds: Math.round(recorded * 10) / 10
+          if (pendingRef.current) URL.revokeObjectURL(pendingRef.current);
+          const url = URL.createObjectURL(blob);
+          pendingRef.current = url;
+          setPending({
+            item: {
+              key: nextKey(),
+              kind: "VOICE",
+              mimeType: (parsed.mimeType || type).toLowerCase(),
+              dataBase64: parsed.base64,
+              durationSeconds: Math.round(recorded * 10) / 10
+            },
+            url
           });
+          setPlaying(false);
+          setElapsed(0);
+          onPendingChange?.(true);
         } catch (cause) {
           setError(cause instanceof Error ? cause.message : "تعذر تجهيز التسجيل");
         } finally {
@@ -233,6 +282,28 @@ export function VoiceRecorderButton({ disabled, onRecorded, label = "🎙️ ت�
       setError("تعذر الوصول إلى الميكروفون. اسمح للمتصفح باستخدامه ثم أعد المحاولة.");
     }
   }
+
+  if (pending) return <span className="tk-voice-preview">
+    <button type="button" className="secondary-btn tk-tool" onClick={togglePlayback}>
+      {playing ? "⏸ إيقاف" : "▶ تشغيل"}
+    </button>
+    <span className="tk-voice-time">{formatDuration(elapsed)} / {formatDuration(pending.item.durationSeconds ?? 0)}</span>
+    <button type="button" className="secondary-btn tk-tool" onClick={() => { audioRef.current?.pause(); clearPending(); void start(); }}>
+      ↺ إعادة تسجيل
+    </button>
+    <button type="button" className="primary-button tk-tool" disabled={disabled} onClick={commitPending}>
+      إرسال
+    </button>
+    <audio
+      ref={audioRef}
+      src={pending.url}
+      preload="metadata"
+      hidden
+      onTimeUpdate={event => setElapsed(event.currentTarget.currentTime)}
+      onEnded={() => { setPlaying(false); setElapsed(0); }}
+      onPause={() => setPlaying(false)}
+    />
+  </span>;
 
   return <span className="tk-recorder">
     <button
