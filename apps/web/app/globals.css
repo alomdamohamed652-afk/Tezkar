@@ -3635,10 +3635,10 @@ html[data-theme="dark"] .emp-picker-row.is-selected{background:var(--surface-3)}
 .tasks-table .task-due-value,.tasks-table .task-due-empty{white-space:nowrap}
 .tasks-table .task-due-edit{padding:0;border:0;background:none;color:var(--accent,#2563eb);font-size:11.5px;white-space:nowrap;text-decoration:underline;cursor:pointer}
 .tasks-table .task-actions{display:flex;flex-wrap:nowrap;align-items:center;gap:6px}
-.tasks-table .secondary-btn{height:32px;padding:0 8px;font-size:11.5px;white-space:nowrap;min-width:0;flex:0 0 auto;border-radius:9px}
+.tasks-table .secondary-btn{height:36px;min-height:36px;padding:0 8px;font-size:11.5px;white-space:nowrap;min-width:0;flex:0 0 auto;border-radius:9px}
 .tasks-table .task-actions-dash{color:var(--muted);font-size:12px}
 .tasks-table .task-actions .task-status-picker{flex:0 0 112px;width:112px;min-width:112px;margin:0}
-.tasks-table .task-actions .task-status-picker .search-select-trigger{min-height:32px;height:32px;padding:0 8px;border-radius:9px;font-size:11.5px;gap:4px}
+.tasks-table .task-actions .task-status-picker .search-select-trigger{min-height:36px;height:36px;padding:0 8px;border-radius:9px;font-size:11.5px;gap:4px}
 .tasks-table .task-actions .task-status-picker .search-select-current-label{font-weight:650;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .tasks-table .task-media-hint{font-size:11px;color:var(--ink-2,#64748b);white-space:nowrap}
 @media (max-width:640px){.tasks-table th{font-size:13.5px}.tasks-table td{font-size:14px}.tasks-table tbody tr{height:88px}}
