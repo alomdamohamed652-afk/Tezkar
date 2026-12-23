@@ -95,13 +95,13 @@ async function orderLines(orderId: string) {
 /** Delivery permissions issued for the order: the document, never its money. */
 async function deliveryDocuments(orderId: string) {
   const rows = await pool.query(
-    `SELECT dp.code, dp.status, dp.created_at, dp.released_at, dp.officer_name
+    `SELECT dp.code, dp.status, dp.created_at, dp.released_at, dp.officer_name, dp.receiver_name
        FROM delivery_permissions dp
       WHERE dp.order_id = $1 AND dp.status IN ('READY','RELEASED')
       ORDER BY dp.created_at DESC`,
     [orderId]
   );
-  const result: Array<{ code: string; status: string; createdAt: string; releasedAt: string | null; officerName: string | null; lines: Array<{ productCode: string; productName: string; quantity: number }> }> = [];
+  const result: Array<{ code: string; status: string; createdAt: string; releasedAt: string | null; officerName: string | null; receiverName: string | null; lines: Array<{ productCode: string; productName: string; quantity: number }> }> = [];
   for (const row of rows.rows) {
     const lines = await pool.query(
       `SELECT p.code AS product_code, p.name AS product_name, dl.quantity
@@ -117,6 +117,7 @@ async function deliveryDocuments(orderId: string) {
       createdAt: row.created_at,
       releasedAt: row.released_at,
       officerName: row.officer_name ?? null,
+      receiverName: row.receiver_name ?? null,
       lines: lines.rows.map((line: any) => ({
         productCode: line.product_code,
         productName: line.product_name,
@@ -130,7 +131,7 @@ async function deliveryDocuments(orderId: string) {
 /** One delivery document by its code, scoped to the customer who owns the order. No money columns. */
 async function deliveryDocumentForCustomer(customerId: string, code: string) {
   const header = await pool.query(
-    `SELECT dp.code, dp.status, dp.created_at, dp.released_at, dp.officer_name, dp.destination,
+    `SELECT dp.code, dp.status, dp.created_at, dp.released_at, dp.officer_name, dp.receiver_name, dp.destination,
             dp.details, dp.notes, dp.total_weight, dp.piece_count, dp.sample_quantity,
             o.code AS order_code, o.order_name
        FROM delivery_permissions dp
@@ -159,6 +160,7 @@ async function deliveryDocumentForCustomer(customerId: string, code: string) {
     createdAt: doc.created_at as string,
     releasedAt: (doc.released_at as string | null) ?? null,
     officerName: (doc.officer_name as string | null) ?? null,
+    receiverName: (doc.receiver_name as string | null) ?? null,
     destination: (doc.destination as string | null) ?? null,
     details: (doc.details as string | null) ?? null,
     notes: (doc.notes as string | null) ?? null,
