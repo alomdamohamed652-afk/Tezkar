@@ -249,7 +249,9 @@ export async function taskRoutes(app: FastifyInstance) {
       const access = await loadTaskAccess(client, request.user!.userId, request.user!.employeeId);
       await assertTaskVisible(client, access, id);
       const comments = await client.query(
-        `SELECT c.*,u.username AS author_username,COALESCE(e.full_name,u.username) AS author_name
+        `SELECT c.*,u.username AS author_username,COALESCE((SELECT em.full_name FROM employees em WHERE em.id=u.employee_id),
+                     (SELECT em.full_name FROM employees em WHERE upper(em.code)=upper(u.username)),
+                     u.username) AS author_name
            FROM task_comments c
            JOIN users u ON u.id=c.author_user_id
            LEFT JOIN employees e ON e.id=u.employee_id
