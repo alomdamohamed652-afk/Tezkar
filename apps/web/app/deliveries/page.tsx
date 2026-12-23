@@ -3,7 +3,6 @@ import {FormEvent,useEffect,useMemo,useState} from "react";
 import {api} from "../../lib/api";
 import {Sidebar,usePermissions} from "../../components/sidebar";
 import {formatQuantity} from "../../lib/format";
-import {Code39Barcode} from "../../components/code39-barcode";
 import {SearchableSelect} from "../../components/searchable-select";
 import {DeliveryNoteDocument} from "../../components/delivery-note";
 import {useToast} from "../../components/toast-provider";
