@@ -10,9 +10,9 @@ import { assertTaskVisible, loadTaskAccess } from "./task-access.js";
 
 // Photos arrive already resized and compressed by the browser; a voice note is a short Opus clip.
 // 1.5 MB of decoded bytes covers both and keeps a task's media inside a free database plan.
-const MAX_ATTACHMENT_BYTES = 1_500_000;
+const MAX_ATTACHMENT_BYTES = 5_000_000;
 // Base64 grows the payload by a third, so the route needs a body limit above the decoded cap.
-const UPLOAD_BODY_LIMIT = 2_600_000;
+const UPLOAD_BODY_LIMIT = 12_000_000;
 const MAX_ATTACHMENTS_PER_REQUEST = 6;
 
 const PHOTO_TYPES = ["image/jpeg", "image/png", "image/webp"] as const;
@@ -76,7 +76,7 @@ function decodeAttachment(input: AttachmentInput): {
   }
   if (!content.length) throw new AppError("ATTACHMENT_INVALID", "الملف المرسل فارغ", 422);
   if (content.length > MAX_ATTACHMENT_BYTES) {
-    throw new AppError("ATTACHMENT_TOO_LARGE", "حجم الملف أكبر من الحد المسموح (1.5 ميجابايت)", 413);
+    throw new AppError("ATTACHMENT_TOO_LARGE", "حجم الملف أكبر من الحد المسموح (5 ميجابايت)", 413);
   }
   const detected = sniffMime(content);
   if (detected !== mimeType) {
