@@ -163,7 +163,9 @@ export async function taskMediaRoutes(app: FastifyInstance) {
       await assertTaskVisible(client, access, taskId);
       const result = await client.query(
         `SELECT ${attachmentColumns},u.username AS author_username,
-                COALESCE(e.full_name,u.username) AS author_name
+                COALESCE((SELECT em.full_name FROM employees em WHERE em.id=u.employee_id),
+                     (SELECT em.full_name FROM employees em WHERE upper(em.code)=upper(u.username)),
+                     u.username) AS author_name
            FROM task_attachments a
            JOIN users u ON u.id=a.created_by
            LEFT JOIN employees e ON e.id=u.employee_id
@@ -184,7 +186,9 @@ export async function taskMediaRoutes(app: FastifyInstance) {
       await assertTaskVisible(client, access, taskId);
       const comments = await client.query(
         `SELECT 'COMMENT'::text AS item_type,c.id,c.body AS text,c.created_at,c.author_user_id,
-                u.username AS author_username,COALESCE(e.full_name,u.username) AS author_name,
+                u.username AS author_username,COALESCE((SELECT em.full_name FROM employees em WHERE em.id=u.employee_id),
+                     (SELECT em.full_name FROM employees em WHERE upper(em.code)=upper(u.username)),
+                     u.username) AS author_name,
                 COALESCE((SELECT jsonb_agg(jsonb_build_object(
                             'id',a.id,'kind',a.kind,'mime_type',a.mime_type,'byte_size',a.byte_size,
                             'duration_seconds',a.duration_seconds,'width',a.width,'height',a.height,
@@ -199,7 +203,9 @@ export async function taskMediaRoutes(app: FastifyInstance) {
       );
       const mediaOnly = await client.query(
         `SELECT 'MEDIA'::text AS item_type,a.id,NULL::text AS text,a.created_at,a.created_by AS author_user_id,
-                u.username AS author_username,COALESCE(e.full_name,u.username) AS author_name,
+                u.username AS author_username,COALESCE((SELECT em.full_name FROM employees em WHERE em.id=u.employee_id),
+                     (SELECT em.full_name FROM employees em WHERE upper(em.code)=upper(u.username)),
+                     u.username) AS author_name,
                 jsonb_build_array(jsonb_build_object(
                   'id',a.id,'kind',a.kind,'mime_type',a.mime_type,'byte_size',a.byte_size,
                   'duration_seconds',a.duration_seconds,'width',a.width,'height',a.height,
