@@ -66,6 +66,8 @@ const returnSelect = `
          COALESCE(c.name,dc.name) AS customer_name,
          dcu.username AS decided_by_username,
          cu.username AS created_by_username,
+         ce.full_name AS created_by_name,ce.code AS created_by_code,
+         de.full_name AS decided_by_name,de.code AS decided_by_code,
          (SELECT COUNT(*)::int FROM stock_return_lines l WHERE l.return_id=r.id) AS line_count,
          (SELECT COALESCE(SUM(l.quantity),0) FROM stock_return_lines l WHERE l.return_id=r.id) AS total_quantity
     FROM stock_returns r
@@ -74,7 +76,9 @@ const returnSelect = `
     LEFT JOIN customers c ON c.id=r.customer_id
     LEFT JOIN customers dc ON dc.id=r.destination_customer_id
     LEFT JOIN users cu ON cu.id=r.created_by
-    LEFT JOIN users dcu ON dcu.id=r.decided_by`;
+    LEFT JOIN users dcu ON dcu.id=r.decided_by
+    LEFT JOIN employees ce ON ce.id=cu.employee_id
+    LEFT JOIN employees de ON de.id=dcu.employee_id`;
 
 async function assertScrapTarget(client: import("pg").PoolClient, warehouseId: string, locationId: string) {
   const target = await client.query(

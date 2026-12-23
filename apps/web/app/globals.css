@@ -3623,6 +3623,17 @@ html[data-theme="dark"] .emp-picker-row.is-selected{background:var(--surface-3)}
 .dashboard-status-list{min-height:150px}
 @media (prefers-reduced-motion:reduce){.skel{animation:none}}
 
+/* ---- Returns log: readable quantity, employee names, one-line timestamps ---- */
+.table-wrap .returns-table{table-layout:fixed;width:100%;min-width:920px}
+.returns-table td{vertical-align:middle}
+.returns-table .returns-qty{text-align:center;font-weight:700;font-variant-numeric:tabular-nums;white-space:nowrap}
+.returns-table .returns-person{display:flex;flex-direction:column;gap:1px;min-width:0}
+.returns-table .returns-person .strong{font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.returns-table .returns-person .form-hint{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.returns-table .returns-stamp{white-space:nowrap;font-variant-numeric:tabular-nums}
+.returns-table .returns-note{white-space:normal;overflow-wrap:anywhere}
+@media (max-width:900px){.table-wrap .returns-table{min-width:0;table-layout:auto}.returns-table .returns-person .strong,.returns-table .returns-person .form-hint{white-space:normal}}
+
 /* ---- Tasks table: fixed column widths, equal row heights, one-line actions ---- */
 .table-wrap .tasks-table{table-layout:fixed;width:100%;min-width:1040px}
 .tasks-table th{font-size:13px;white-space:nowrap;vertical-align:middle;padding:10px 12px}
