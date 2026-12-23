@@ -3642,6 +3642,10 @@ html[data-theme="dark"] .emp-picker-row.is-selected{background:var(--surface-3)}
 .returns-table .returns-stamp{white-space:nowrap;font-variant-numeric:tabular-nums}
 .returns-table .returns-note{white-space:normal;overflow-wrap:anywhere}
 @media (max-width:900px){.table-wrap .returns-table{min-width:0;table-layout:auto}.returns-table .returns-person .strong,.returns-table .returns-person .form-hint{white-space:normal}}
+@media (max-width:720px){
+.table-wrap .returns-table td{flex-wrap:wrap}
+.table-wrap .returns-table td .returns-person,.table-wrap .returns-table td .returns-note{flex:1 1 100%;min-width:0}
+}
 
 /* ---- Tasks table: fixed column widths, equal row heights, one-line actions ---- */
 .table-wrap .tasks-table{table-layout:fixed;width:100%;min-width:1040px}
