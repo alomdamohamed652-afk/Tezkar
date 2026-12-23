@@ -3624,7 +3624,16 @@ html[data-theme="dark"] .emp-picker-row.is-selected{background:var(--surface-3)}
 @media (prefers-reduced-motion:reduce){.skel{animation:none}}
 
 /* ---- Returns log: readable quantity, employee names, one-line timestamps ---- */
+@media (min-width:901px){
 .table-wrap .returns-table{table-layout:fixed;width:100%;min-width:920px}
+.returns-table th:nth-child(1){width:16%}
+.returns-table th:nth-child(2){width:14%}
+.returns-table th:nth-child(3){width:15%}
+.returns-table th:nth-child(4){width:7%}
+.returns-table th:nth-child(5){width:10%}
+.returns-table th:nth-child(6){width:27%}
+.returns-table th:nth-child(7){width:11%}
+}
 .returns-table td{vertical-align:middle}
 .returns-table .returns-qty{text-align:center;font-weight:700;font-variant-numeric:tabular-nums;white-space:nowrap}
 .returns-table .returns-person{display:flex;flex-direction:column;gap:1px;min-width:0}
