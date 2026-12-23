@@ -1,6 +1,7 @@
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 import { pool, withTransaction } from "../../db/pool.js";
+import { compressImage } from "../media/image-compress.service.js";
 import { AppError } from "../../http/errors.js";
 import { writeAudit } from "../audit/audit.service.js";
 import { authenticateRequest } from "../auth/auth.middleware.js";
@@ -111,18 +112,22 @@ async function insertAttachment(
   userId: string
 ) {
   const decoded = decodeAttachment(input);
+  // Every photo is re-encoded before storage; voice notes pass through untouched.
+  const stored = input.kind === "PHOTO"
+    ? await compressImage({ content: decoded.content, mimeType: decoded.mimeType })
+    : { content: decoded.content, mimeType: decoded.mimeType, width: null, height: null, originalBytes: decoded.content.length, compressed: false };
   const inserted = await client.query(
     `INSERT INTO task_attachments(task_id,comment_id,surface,kind,mime_type,byte_size,duration_seconds,width,height,created_by)
      VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
      RETURNING ${attachmentColumns.replaceAll("a.", "")}`,
     [
-      taskId, commentId, surface, input.kind, decoded.mimeType, decoded.content.length,
-      decoded.durationSeconds, input.kind === "PHOTO" ? input.width ?? null : null,
-      input.kind === "PHOTO" ? input.height ?? null : null, userId
+      taskId, commentId, surface, input.kind, stored.mimeType, stored.content.length,
+      decoded.durationSeconds, input.kind === "PHOTO" ? stored.width ?? input.width ?? null : null,
+      input.kind === "PHOTO" ? stored.height ?? input.height ?? null : null, userId
     ]
   );
   const row = inserted.rows[0];
-  await client.query("INSERT INTO task_attachment_data(attachment_id,content) VALUES($1,$2)", [row.id, decoded.content]);
+  await client.query("INSERT INTO task_attachment_data(attachment_id,content) VALUES($1,$2)", [row.id, stored.content]);
   return attachmentPayload(row);
 }
 
