@@ -1,5 +1,5 @@
 "use client";
-import { FormEvent, useEffect, useMemo, useState } from "react";
+import { FormEvent, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../../lib/api";
 import { Sidebar, usePermissions } from "../../components/sidebar";
 import { SearchableSelect } from "../../components/searchable-select";
@@ -51,6 +51,10 @@ export default function TasksPage(){
  const [editingDue,setEditingDue]=useState("");
  async function saveDueDate(t:Task,value:string){const next=value||null;if(dueDateKey(t.due_date)===(next??"")){setEditingDue("");return}setError("");try{await api("/api/tasks/"+t.id,{method:"PATCH",body:JSON.stringify({dueDate:next})});setEditingDue("");await load()}catch(e){setError(e instanceof Error?e.message:"تعذر تحديث تاريخ الاستحقاق")}}
  const canUpdate=has("tasks.edit")||has("tasks.update_own");
+ // The table scrolls sideways on a phone; always open it on the first column (the task title)
+ // instead of leaving the reader parked on the action buttons.
+ const tableWrapRef=useRef<HTMLDivElement|null>(null);
+ useEffect(()=>{const el=tableWrapRef.current;if(el)el.scrollLeft=0},[visible,loading]);
  return <div className="app-shell"><Sidebar active="/tasks"/><main className="main">
   <header className="topbar"><div><h1 className="page-title">إدارة المهام</h1><p className="page-subtitle">إنشاء المهام، توزيع المسؤوليات، متابعة المواعيد والتعليقات وحالة التنفيذ.</p></div><div className="tk-header-actions"><Link className="secondary-btn" href="/tasks/progress">تقدم المهام</Link>{has("tasks.create")&&<button className="primary-button" onClick={()=>{const next=!showForm;setShowForm(next);if(next)void loadEmployees()}}>{showForm?"إلغاء":"＋ مهمة جديدة"}</button>}</div></header>
   <section className="content">
@@ -70,7 +74,7 @@ export default function TasksPage(){
    </div><div className="form-actions"><button className="primary-button" disabled={saving||title.trim().length<3}>{saving?"جارٍ الحفظ...":"حفظ المهمة"}</button></div></form>}
    <section className="card"><div className="card-header"><h2 className="card-title">قائمة المهام</h2><span className="count-badge">{visible.length}</span></div>
     <div className="toolbar"><input placeholder="بحث بالكود أو العنوان أو الموظف..." value={search} onChange={e=>setSearch(e.target.value)}/><TaskStatusFilter value={statusFilter} onChange={setStatusFilter} options={statusOptions} counts={statusCounts} total={tasks.length}/></div>
-    {loading?<div className="empty">جارٍ تحميل المهام...</div>:!visible.length?<div className="empty">لا توجد مهام مطابقة. أنشئ أول مهمة من الزر بالأعلى.</div>:<div className="table-wrap"><table className="tasks-table"><colgroup><col style={{width:"22%"}}/><col style={{width:"14%"}}/><col style={{width:"7%"}}/><col style={{width:"13%"}}/><col style={{width:"8%"}}/><col style={{width:"36%"}}/></colgroup><thead><tr><th>المهمة</th><th>المكلفون</th><th>الأولوية</th><th>الاستحقاق</th><th>الحالة</th><th>الإجراءات</th></tr></thead><tbody>{visible.map(t=>{
+    {loading?<div className="empty">جارٍ تحميل المهام...</div>:!visible.length?<div className="empty">لا توجد مهام مطابقة. أنشئ أول مهمة من الزر بالأعلى.</div>:<div className="table-wrap" ref={tableWrapRef}><table className="tasks-table"><colgroup><col style={{width:"22%"}}/><col style={{width:"14%"}}/><col style={{width:"7%"}}/><col style={{width:"13%"}}/><col style={{width:"8%"}}/><col style={{width:"36%"}}/></colgroup><thead><tr><th>المهمة</th><th>المكلفون</th><th>الأولوية</th><th>الاستحقاق</th><th>الحالة</th><th>الإجراءات</th></tr></thead><tbody>{visible.map(t=>{
      const due=formatDueDate(t.due_date);
      const canEditDue=has("tasks.edit")&&t.status!=="CANCELLED";
      return <tr key={t.id}>
