@@ -9,7 +9,7 @@ type CustomerDeliveryLine={
 };
 type CustomerDelivery={
   code:string;orderCode:string|null;orderName:string|null;status:string;
-  createdAt:string;releasedAt:string|null;officerName:string|null;destination:string|null;
+  createdAt:string;releasedAt:string|null;officerName:string|null;receiverName:string|null;destination:string|null;
   details:string|null;notes:string|null;totalWeight:number|null;pieceCount:number|null;
   sampleQuantity:number|null;lines:CustomerDeliveryLine[];
 };
@@ -28,6 +28,7 @@ function toNote(document:CustomerDelivery):DeliveryNote{
     notes:document.notes,
     details:document.details,
     officer_name:document.officerName,
+    receiver_name:document.receiverName,
     lines:document.lines.map(line=>({
       product_name:line.productName,
       quantity:line.quantity,

@@ -6,6 +6,7 @@ import { writeAudit } from "../audit/audit.service.js";
 import { authenticateRequest } from "../auth/auth.middleware.js";
 import { requireAnyPermission, requirePermission } from "../rbac/permission.guard.js";
 import { hasPermission } from "../rbac/rbac.service.js";
+import { assertTaskVisible, loadTaskAccess, taskVisibilityClause } from "./task-access.js";
 
 // tasks.due_date is a DATE column, but the database driver hands it back as a Date object, so the
 // JSON response used to carry a full timestamp ("2026-12-25T00:00:00.000Z"). The tasks table could
@@ -46,47 +47,27 @@ const updateSchema = z.object({
 
 export async function taskRoutes(app: FastifyInstance) {
   app.get("/api/tasks/pending-count", { preHandler: [authenticateRequest, requireAnyPermission(["tasks.view","all"],["tasks.view_own","own"])] }, async request => {
-    if (!request.user!.employeeId) {
-      const scope = await pool.query(
-        `SELECT EXISTS (
-           SELECT 1 FROM user_roles ur
-           JOIN role_permissions rp ON rp.role_id=ur.role_id
-           JOIN permissions p ON p.id=rp.permission_id
-           JOIN roles r ON r.id=ur.role_id
-           WHERE ur.user_id=$1 AND p.code='tasks.view'
-             AND (p.scope IS NULL OR p.scope='all') AND r.is_active=TRUE
-         ) AS can_view_all`,
-        [request.user!.userId]
+    const client = await pool.connect();
+    try {
+      const access = await loadTaskAccess(client, request.user!.userId, request.user!.employeeId);
+      if (!access.all && !access.employeeId && !access.teamEmployeeIds.length) {
+        throw new AppError("EMPLOYEE_LINK_REQUIRED", "الحساب غير مرتبط بموظف", 403);
+      }
+      const params: unknown[] = [];
+      const visibility = taskVisibilityClause(access, params);
+      const result = await client.query(
+        `SELECT COUNT(*)::int AS count FROM tasks t
+          WHERE t.status NOT IN ('COMPLETED','CANCELLED')${visibility}`,
+        params
       );
-      if (!scope.rows[0]?.can_view_all) throw new AppError("EMPLOYEE_LINK_REQUIRED", "الحساب غير مرتبط بموظف", 403);
-    }
-    const result = await pool.query(
-      `SELECT COUNT(*)::int AS count FROM tasks t
-       WHERE t.status NOT IN ('COMPLETED','CANCELLED')
-         AND (
-           EXISTS (
-             SELECT 1 FROM user_roles ur
-             JOIN role_permissions rp ON rp.role_id=ur.role_id
-             JOIN permissions p ON p.id=rp.permission_id
-             JOIN roles r ON r.id=ur.role_id
-             WHERE ur.user_id=$1 AND p.code='tasks.view'
-               AND (p.scope IS NULL OR p.scope='all') AND r.is_active=TRUE
-           )
-           OR EXISTS (
-             SELECT 1 FROM task_assignees ta
-             WHERE ta.task_id=t.id AND ta.employee_id=$2
-           )
-         )`,
-      [request.user!.userId, request.user!.employeeId]
-    );
-    return { data: { count: Number(result.rows[0]?.count ?? 0) } };
+      return { data: { count: Number(result.rows[0]?.count ?? 0) } };
+    } finally { client.release(); }
   });
 
   app.get("/api/tasks", { preHandler: [authenticateRequest, requireAnyPermission(["tasks.view","all"],["tasks.view_own","own"])] }, async (request) => {
     const client = await pool.connect();
     try {
-      const all = await hasPermission(client, request.user!.userId, "tasks.view", "all");
-      const employeeId = request.user!.employeeId;
+      const access = await loadTaskAccess(client, request.user!.userId, request.user!.employeeId);
       const params: unknown[] = [];
       const where: string[] = [];
       const q = request.query as { status?: string; search?: string };
@@ -97,16 +78,17 @@ export async function taskRoutes(app: FastifyInstance) {
         params.push("%" + q.search.trim() + "%");
         where.push("(t.code ILIKE $" + params.length + " OR t.title ILIKE $" + params.length + " OR COALESCE(t.description,'') ILIKE $" + params.length + ")");
       }
-      if (!all) {
-        if (!employeeId) throw new AppError("EMPLOYEE_LINK_REQUIRED", "الحساب غير مرتبط بموظف", 403);
-        params.push(employeeId);
-        where.push("EXISTS(SELECT 1 FROM task_assignees own WHERE own.task_id=t.id AND own.employee_id=$" + params.length + ")");
+      if (!access.all && !access.employeeId && !access.teamEmployeeIds.length) {
+        throw new AppError("EMPLOYEE_LINK_REQUIRED", "الحساب غير مرتبط بموظف", 403);
       }
+      const visibility = taskVisibilityClause(access, params);
+      if (visibility) where.push(visibility.replace(/^ AND /, ""));
       const result = await client.query(
         `SELECT t.*, creator.username AS creator_username,
           COALESCE((SELECT jsonb_agg(jsonb_build_object('employee_id',e.id,'employee_code',e.code,'employee_name',e.full_name) ORDER BY e.full_name)
             FROM task_assignees ta JOIN employees e ON e.id=ta.employee_id WHERE ta.task_id=t.id),'[]'::jsonb) AS assignees,
-          (SELECT COUNT(*) FROM task_comments tc WHERE tc.task_id=t.id)::int AS comment_count
+          (SELECT COUNT(*) FROM task_comments tc WHERE tc.task_id=t.id)::int AS comment_count,
+          (SELECT COUNT(*) FROM task_attachments tatt WHERE tatt.task_id=t.id)::int AS media_count
          FROM tasks t JOIN users creator ON creator.id=t.created_by
          ${where.length ? "WHERE " + where.join(" AND ") : ""}
          ORDER BY CASE t.status WHEN 'OPEN' THEN 0 WHEN 'IN_PROGRESS' THEN 1 WHEN 'BLOCKED' THEN 2 ELSE 3 END,
@@ -209,12 +191,8 @@ export async function taskRoutes(app: FastifyInstance) {
     const id = (request.params as { id: string }).id;
     const client = await pool.connect();
     try {
-      const all = await hasPermission(client, request.user!.userId, "tasks.view", "all");
-      if (!all) {
-        if (!request.user!.employeeId) throw new AppError("EMPLOYEE_LINK_REQUIRED", "الحساب غير مرتبط بموظف", 403);
-        const assigned = await client.query("SELECT 1 FROM task_assignees WHERE task_id=$1 AND employee_id=$2", [id, request.user!.employeeId]);
-        if (!assigned.rowCount) throw new AppError("TASK_FORBIDDEN", "سجل النقل متاح للمكلفين بالمهمة فقط", 403);
-      }
+      const access = await loadTaskAccess(client, request.user!.userId, request.user!.employeeId);
+      await assertTaskVisible(client, access, id, "سجل النقل غير متاح لك");
       const history = await client.query(
         "SELECT h.id,h.task_id,h.from_assignees,h.to_employee_id,e.full_name AS to_employee_name,e.code AS to_employee_code,h.reason,h.created_at,u.username AS transferred_by_username FROM task_transfer_history h JOIN employees e ON e.id=h.to_employee_id JOIN users u ON u.id=h.transferred_by WHERE h.task_id=$1 ORDER BY h.created_at DESC",
         [id]
@@ -268,16 +246,16 @@ export async function taskRoutes(app: FastifyInstance) {
     const id = (request.params as { id: string }).id;
     const client = await pool.connect();
     try {
-      const all = await hasPermission(client, request.user!.userId, "tasks.view", "all");
-      const params: unknown[] = [id]; let ownClause = "";
-      if (!all) {
-        if (!request.user!.employeeId) throw new AppError("EMPLOYEE_LINK_REQUIRED", "الحساب غير مرتبط بموظف", 403);
-        params.push(request.user!.employeeId);
-        ownClause = " AND EXISTS(SELECT 1 FROM task_assignees ta WHERE ta.task_id=t.id AND ta.employee_id=$2)";
-      }
-      const task = await client.query("SELECT t.id FROM tasks t WHERE t.id=$1" + ownClause, params);
-      if (!task.rowCount) throw new AppError("TASK_NOT_FOUND", "المهمة غير موجودة أو غير متاحة لك", 404);
-      const comments = await client.query("SELECT c.*,u.username AS author_username FROM task_comments c JOIN users u ON u.id=c.author_user_id WHERE c.task_id=$1 ORDER BY c.created_at", [id]);
+      const access = await loadTaskAccess(client, request.user!.userId, request.user!.employeeId);
+      await assertTaskVisible(client, access, id);
+      const comments = await client.query(
+        `SELECT c.*,u.username AS author_username,COALESCE(e.full_name,u.username) AS author_name
+           FROM task_comments c
+           JOIN users u ON u.id=c.author_user_id
+           LEFT JOIN employees e ON e.id=u.employee_id
+          WHERE c.task_id=$1 ORDER BY c.created_at`,
+        [id]
+      );
       return { data: comments.rows };
     } finally { client.release(); }
   });
@@ -287,13 +265,9 @@ export async function taskRoutes(app: FastifyInstance) {
     const parsed = z.object({ body: z.string().trim().min(1).max(4000) }).safeParse(request.body);
     if (!parsed.success) throw new AppError("VALIDATION_ERROR", "اكتب تعليقًا صحيحًا", 422);
     const result = await withTransaction(async client => {
-      const task = await client.query("SELECT id FROM tasks WHERE id=$1 AND status<>'CANCELLED'", [id]);
-      if (!task.rowCount) throw new AppError("TASK_NOT_FOUND", "المهمة غير موجودة", 404);
-      const canSeeAll = await hasPermission(client, request.user!.userId, "tasks.view", "all");
-      if (!canSeeAll) {
-        const assigned = await client.query("SELECT 1 FROM task_assignees WHERE task_id=$1 AND employee_id=$2", [id,request.user!.employeeId]);
-        if (!assigned.rowCount) throw new AppError("TASK_FORBIDDEN", "التعليق متاح للمكلفين بالمهمة فقط", 403);
-      }
+      const access = await loadTaskAccess(client, request.user!.userId, request.user!.employeeId);
+      const task = await assertTaskVisible(client, access, id, "المهمة غير موجودة أو التعليق غير متاح لك");
+      if (task.status === "CANCELLED") throw new AppError("TASK_NOT_FOUND", "المهمة ملغاة", 409);
       const comment = await client.query("INSERT INTO task_comments(task_id,author_user_id,body) VALUES($1,$2,$3) RETURNING *", [id,request.user!.userId,parsed.data.body]);
       return comment.rows[0];
     });

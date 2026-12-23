@@ -3,6 +3,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { api } from "../../lib/api";
 import { Sidebar, usePermissions } from "../../components/sidebar";
 import { formatMoney } from "../../lib/format";
+import { TaskProgressDetailView } from "../../components/task-progress";
 
 type Line = { id: string; line_type: "BONUS" | "DEDUCTION"; description: string; amount: string | number; notes: string | null };
 type Slip = {
@@ -50,17 +51,19 @@ const hm = (minutes: number) => minutes <= 0 ? "—" : Math.floor(minutes / 60) 
 const dayOf = (date: string) => dayNames[new Date(date + "T00:00:00Z").getUTCDay()];
 const t5 = (v: string | null) => (v ? v.slice(0, 5) : "—");
 
-type Tab = "salary" | "attendance" | "permissions" | "schedule";
+type Tab = "salary" | "attendance" | "permissions" | "schedule" | "tasks";
 
 export default function MePage() {
   const { has, session } = usePermissions();
   const canSalary = has("payroll.view_own"), canAttendance = has("attendance.view_own"), canPermissions = has("attendance.permission.view_own");
+  const canTasks = has("tasks.view_own") || has("tasks.view");
   const tabs = useMemo(() => [
     canSalary && { id: "salary" as Tab, label: "مرتبي" },
     canAttendance && { id: "attendance" as Tab, label: "حضوري وبصماتي" },
     canPermissions && { id: "permissions" as Tab, label: "أذوناتي" },
-    canAttendance && { id: "schedule" as Tab, label: "مواعيدي وإجازاتي" }
-  ].filter(Boolean) as { id: Tab; label: string }[], [canSalary, canAttendance, canPermissions]);
+    canAttendance && { id: "schedule" as Tab, label: "مواعيدي وإجازاتي" },
+    canTasks && { id: "tasks" as Tab, label: "مهامي وتقييمي" }
+  ].filter(Boolean) as { id: Tab; label: string }[], [canSalary, canAttendance, canPermissions, canTasks]);
   const [tab, setTab] = useState<Tab | null>(null);
   const active = tab ?? tabs[0]?.id ?? null;
   useEffect(() => {
@@ -77,6 +80,7 @@ export default function MePage() {
       {tabs.length > 0 && <div className="me-tabs" role="tablist">
         {tabs.map(t => <button key={t.id} role="tab" aria-selected={active === t.id} className={active === t.id ? "primary-button" : "secondary-btn"} onClick={() => setTab(t.id)}>{t.label}</button>)}
       </div>}
+      {active === "tasks" && <TaskProgressDetailView employeeId={null} />}
       {active === "salary" && <SalaryTab onError={setError} />}
       {active === "attendance" && <AttendanceTab onError={setError} />}
       {active === "permissions" && <PermissionsTab onError={setError} />}

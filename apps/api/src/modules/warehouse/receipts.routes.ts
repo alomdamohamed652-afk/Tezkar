@@ -51,7 +51,7 @@ export async function receiptRoutes(app:FastifyInstance){
  app.get("/api/warehouse/receipts",{preHandler:[authenticateRequest,requireAnyPermission(["warehouse.view","all"],["warehouse.receipt.view","all"])]},async(request)=>{
   const canViewCosts=await canViewWarehouseCosts(request.user!.userId,request.user!.roleCodes);
   const r=await pool.query(
-   `SELECT wr.id,wr.code,wr.receipt_date,wr.source,wr.notes,wr.created_at,
+   `SELECT wr.id,wr.code,wr.receipt_date,wr.source,wr.notes,wr.created_at,wr.status,
            COUNT(wrl.id)::int AS line_count,
            CASE WHEN $1::boolean THEN COALESCE(SUM(wrl.quantity*wrl.unit_cost) FILTER (WHERE wrl.cost_confirmed=TRUE),0) ELSE NULL END AS total_cost,
            COUNT(wrl.id) FILTER (WHERE wrl.cost_confirmed=FALSE)::int AS pending_cost_count

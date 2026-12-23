@@ -146,7 +146,7 @@ export async function rebalanceCarriedWorkerPaymentAllocations(
     `SELECT wp.id, wp.employee_id, ${UNALLOCATED_REMAINDER_SQL} AS unallocated
        FROM worker_payments wp
       WHERE wp.employee_id=$1
-        AND wp.notes LIKE '%تسوية مرحّلة%'
+        AND wp.carried_overpayment_amount > 0
         AND NOT EXISTS(SELECT 1 FROM financial_reversal_lines fr
                         WHERE fr.source_type='WORKER_PAYMENT' AND fr.source_id=wp.id)
         AND ${UNALLOCATED_REMAINDER_SQL} > 0.009

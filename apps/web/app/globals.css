@@ -3499,3 +3499,75 @@ html[data-theme="dark"] .emp-picker-row.is-selected{background:var(--surface-3)}
 @media(prefers-reduced-motion:reduce){
   .emp-picker-row,.emp-picker-box,.emp-picker-box::after,.emp-picker-clear{transition:none}
 }
+
+/* ---- Tasks: chat, photos, voice notes and the per-person progress view ---- */
+.tk-header-actions{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.tk-header-actions a{text-decoration:none;display:inline-flex;align-items:center}
+.tk-modal{max-width:min(760px,96vw);max-height:90vh;overflow:auto}
+.tk-tabs{display:flex;gap:8px;padding:0 14px 10px;flex-wrap:wrap}
+.tk-modal-error{margin:0 14px 10px}
+.tk-thread{display:flex;flex-direction:column;gap:8px;padding:0 14px 12px;max-height:46vh;overflow:auto}
+.tk-bubble{border:1px solid var(--border);border-radius:12px;padding:9px 12px;background:var(--surface);max-width:min(560px,94%);align-self:flex-start}
+.tk-bubble-mine{align-self:flex-end;background:#eff6ff;border-color:#bfdbfe}
+.tk-bubble-head{display:flex;justify-content:space-between;gap:10px;font-size:clamp(10px,.7vw,11.5px);color:var(--muted);margin-bottom:4px}
+.tk-bubble p{margin:0;font-size:clamp(12px,.9vw,13.5px);line-height:1.7;white-space:pre-wrap;color:var(--ink)}
+.tk-composer{display:flex;flex-direction:column;gap:8px;padding:0 14px 14px;border-top:1px solid var(--border);padding-top:10px}
+.tk-composer textarea{width:100%;border:1px solid var(--border);border-radius:10px;padding:10px 12px;font-family:inherit;font-size:clamp(12px,.9vw,13.5px);resize:vertical;background:var(--surface);color:var(--ink)}
+.tk-composer-actions{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap}
+.tk-tools{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.tk-tool{font-size:clamp(11px,.8vw,12.5px)}
+.tk-recording{background:#fee2e2;border-color:#fca5a5;color:#b91c1c}
+.tk-error{color:#b91c1c}
+.tk-drafts{display:flex;gap:8px;flex-wrap:wrap}
+.tk-draft{position:relative;border:1px solid var(--border);border-radius:10px;padding:4px;background:var(--surface);display:flex;align-items:center}
+.tk-draft img{width:56px;height:56px;object-fit:cover;border-radius:8px;display:block}
+.tk-draft-voice{font-size:11.5px;padding:8px 10px;color:var(--ink)}
+.tk-draft-remove{position:absolute;top:-6px;left:-6px;width:20px;height:20px;border-radius:50%;border:1px solid var(--border);background:var(--surface);cursor:pointer;line-height:1}
+.tk-photo-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(96px,1fr));gap:8px;margin-top:8px}
+.tk-photo{margin:0;position:relative}
+.tk-photo button{padding:0;border:0;background:none;cursor:pointer;display:block;width:100%}
+.tk-photo img{width:100%;aspect-ratio:1/1;object-fit:cover;border-radius:10px;border:1px solid var(--border);display:block}
+.tk-photo-delete{position:absolute;top:4px;left:4px;width:22px;height:22px;border-radius:50%;border:1px solid var(--border);background:rgba(255,255,255,.92);cursor:pointer;line-height:1;color:#b91c1c}
+.tk-voice-list{list-style:none;margin:8px 0 0;padding:0;display:flex;flex-direction:column;gap:8px}
+.tk-voice-list li{border:1px solid var(--border);border-radius:10px;padding:8px 10px;background:var(--surface)}
+.tk-voice-list audio{width:100%;max-width:320px}
+.tk-voice-meta{display:flex;gap:10px;align-items:center;flex-wrap:wrap;font-size:clamp(10px,.7vw,11.5px);color:var(--muted);margin-top:4px}
+.tk-voice-duration{font-weight:700;color:var(--ink)}
+.tk-lightbox{position:fixed;inset:0;background:rgba(9,15,26,.82);display:flex;flex-direction:column;gap:12px;align-items:center;justify-content:center;z-index:60;padding:18px}
+.tk-lightbox img{max-width:94vw;max-height:80vh;border-radius:12px;background:#fff}
+.tk-files{padding:0 14px 14px;display:flex;flex-direction:column;gap:10px}
+.tk-files-add{display:flex;gap:8px;flex-wrap:wrap}
+.tk-mine{display:flex;flex-direction:column;gap:10px;margin-bottom:12px}
+.tk-detail{display:flex;flex-direction:column;gap:10px}
+.tk-stats-card{display:flex;flex-direction:column;gap:10px}
+.tk-stats-head{display:flex;justify-content:space-between;gap:12px;align-items:flex-start;flex-wrap:wrap}
+.tk-rating{display:flex;flex-direction:column;align-items:flex-end;gap:2px}
+.tk-rating-value{font-size:clamp(22px,2.4vw,30px);font-weight:800;color:var(--ink);line-height:1}
+.tk-stars{letter-spacing:1px;color:#f59e0b;font-size:clamp(12px,.9vw,14px)}
+.tk-stars-empty{color:#d7dee9}
+.tk-stats-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(112px,1fr));gap:8px}
+.tk-stats-grid>div{border:1px solid var(--border);border-radius:10px;padding:8px 10px;background:var(--surface)}
+.tk-stats-grid .stat-label{display:block;font-size:clamp(10px,.7vw,11.5px);color:var(--muted);margin-bottom:2px}
+.tk-stats-grid strong{font-size:clamp(16px,1.6vw,20px)}
+.tk-ok{color:#047857}
+.tk-late{color:#b91c1c}
+.tk-rating-hint{font-size:clamp(10px,.7vw,11.5px);line-height:1.7}
+.tk-task-list{list-style:none;margin:0;padding:0 14px 14px;display:flex;flex-direction:column;gap:8px}
+.tk-task-list li{display:flex;justify-content:space-between;gap:10px;align-items:flex-start;border:1px solid var(--border);border-radius:10px;padding:8px 10px}
+.tk-task-list strong{display:block;font-size:clamp(12px,.9vw,13.5px);color:var(--ink)}
+.tk-task-list .form-hint{display:block;margin-top:2px}
+.tk-late-badge{background:#fee2e2;color:#b91c1c;border-radius:999px;padding:2px 9px;font-size:clamp(10px,.7vw,11px);white-space:nowrap}
+.tk-rating-inline{font-weight:800;margin-left:6px}
+.tk-row-selected{background:#eff6ff}
+@media(max-width:720px){
+  .tk-thread{max-height:52vh}
+  .tk-stats-head{flex-direction:column}
+  .tk-rating{align-items:flex-start}
+}
+.tk-rating-empty{font-size:clamp(11px,.85vw,12.5px);color:var(--muted)}
+.tk-rating-note{margin:0;font-size:clamp(11.5px,.9vw,13px);color:var(--ink);background:#f8fafc;border:1px solid var(--border);border-radius:10px;padding:8px 10px}
+.tk-rate-card{display:flex;flex-direction:column;gap:8px}
+.tk-rate-form{display:flex;flex-direction:column;gap:8px;padding:0 14px 14px}
+.tk-rate-form label{display:flex;flex-direction:column;gap:4px;font-size:clamp(11.5px,.9vw,13px)}
+.tk-rate-form select,.tk-rate-form textarea{border:1px solid var(--border);border-radius:10px;padding:8px 10px;font-family:inherit;font-size:clamp(12px,.9vw,13.5px);background:var(--surface);color:var(--ink)}
+.tk-rate-form .primary-button{align-self:flex-start}

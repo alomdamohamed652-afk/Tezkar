@@ -95,13 +95,13 @@ async function orderLines(orderId: string) {
 /** Delivery permissions issued for the order: the document, never its money. */
 async function deliveryDocuments(orderId: string) {
   const rows = await pool.query(
-    `SELECT dp.code, dp.status, dp.created_at, dp.released_at, dp.officer_name
+    `SELECT dp.code, dp.status, dp.created_at, dp.released_at, dp.officer_name, dp.receiver_name
        FROM delivery_permissions dp
       WHERE dp.order_id = $1 AND dp.status IN ('READY','RELEASED')
       ORDER BY dp.created_at DESC`,
     [orderId]
   );
-  const result: Array<{ code: string; status: string; createdAt: string; releasedAt: string | null; officerName: string | null; lines: Array<{ productCode: string; productName: string; quantity: number }> }> = [];
+  const result: Array<{ code: string; status: string; createdAt: string; releasedAt: string | null; officerName: string | null; receiverName: string | null; lines: Array<{ productCode: string; productName: string; quantity: number }> }> = [];
   for (const row of rows.rows) {
     const lines = await pool.query(
       `SELECT p.code AS product_code, p.name AS product_name, dl.quantity
@@ -117,6 +117,7 @@ async function deliveryDocuments(orderId: string) {
       createdAt: row.created_at,
       releasedAt: row.released_at,
       officerName: row.officer_name ?? null,
+      receiverName: row.receiver_name ?? null,
       lines: lines.rows.map((line: any) => ({
         productCode: line.product_code,
         productName: line.product_name,
@@ -125,6 +126,58 @@ async function deliveryDocuments(orderId: string) {
     });
   }
   return result;
+}
+
+/** One delivery document by its code, scoped to the customer who owns the order. No money columns. */
+async function deliveryDocumentForCustomer(customerId: string, code: string) {
+  const header = await pool.query(
+    `SELECT dp.code, dp.status, dp.created_at, dp.released_at, dp.officer_name, dp.receiver_name, dp.destination,
+            dp.details, dp.notes, dp.total_weight, dp.piece_count, dp.sample_quantity,
+            o.code AS order_code, o.order_name
+       FROM delivery_permissions dp
+       JOIN production_orders o ON o.id = dp.order_id
+      WHERE dp.code = $1 AND o.customer_id = $2 AND dp.status IN ('READY','RELEASED')`,
+    [code, customerId]
+  );
+  if (!header.rowCount) return null;
+  const doc = header.rows[0];
+  const lines = await pool.query(
+    `SELECT p.code AS product_code, p.name AS product_name, u.name AS unit_name, dl.quantity,
+            dl.carton_weight, dl.piece_count, dl.sample_quantity, dl.details
+       FROM delivery_permission_lines dl
+       JOIN products p ON p.id = dl.product_id
+       LEFT JOIN units u ON u.id = dl.unit_id
+      WHERE dl.delivery_permission_id = (SELECT id FROM delivery_permissions WHERE code = $1)
+      ORDER BY p.name`,
+    [code]
+  );
+  const numeric = (value: unknown) => (value == null ? null : Number(value));
+  return {
+    code: doc.code as string,
+    orderCode: (doc.order_code as string | null) ?? null,
+    orderName: (doc.order_name as string | null) ?? null,
+    status: doc.status as string,
+    createdAt: doc.created_at as string,
+    releasedAt: (doc.released_at as string | null) ?? null,
+    officerName: (doc.officer_name as string | null) ?? null,
+    receiverName: (doc.receiver_name as string | null) ?? null,
+    destination: (doc.destination as string | null) ?? null,
+    details: (doc.details as string | null) ?? null,
+    notes: (doc.notes as string | null) ?? null,
+    totalWeight: numeric(doc.total_weight),
+    pieceCount: numeric(doc.piece_count),
+    sampleQuantity: numeric(doc.sample_quantity),
+    lines: lines.rows.map((line: any) => ({
+      productCode: line.product_code as string,
+      productName: line.product_name as string,
+      unitName: (line.unit_name as string | null) ?? null,
+      quantity: Number(line.quantity ?? 0),
+      cartonWeight: numeric(line.carton_weight),
+      pieceCount: numeric(line.piece_count),
+      sampleQuantity: numeric(line.sample_quantity),
+      details: (line.details as string | null) ?? null
+    }))
+  };
 }
 
 async function customerIdForUser(userId: string): Promise<string | null> {
@@ -385,6 +438,16 @@ export async function customerPortalRoutes(app: FastifyInstance) {
   // One dashboard for the customer: their own counts, per-product bars, weekly deliveries and the
   // newest activity on their orders. Every value comes from rows scoped to their customer_id, and
   // no money column is selected anywhere in this block.
+  app.get("/api/customer-portal/deliveries/:code", { preHandler: [authenticateRequest, requirePermission("customer_portal.view_own", "own")] }, async request => {
+    const customerId = await customerIdForUser(request.user!.userId);
+    if (!customerId) throw new AppError("CUSTOMER_LINK_REQUIRED", "الحساب غير مرتبط بعميل", 403);
+    const code = (request.params as { code: string }).code;
+    const document = await deliveryDocumentForCustomer(customerId, code);
+    // Someone else's code answers exactly like a missing one, so codes cannot be probed.
+    if (!document) throw new AppError("DELIVERY_NOT_FOUND", "إذن التسليم غير موجود", 404);
+    return { data: document };
+  });
+
   app.get("/api/customer-portal/dashboard", { preHandler: [authenticateRequest, requirePermission("customer_portal.view_own", "own")] }, async request => {
     const customerId = await customerIdForUser(request.user!.userId);
     if (!customerId) throw new AppError("CUSTOMER_LINK_REQUIRED", "الحساب غير مرتبط بعميل", 403);
