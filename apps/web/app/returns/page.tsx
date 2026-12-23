@@ -58,7 +58,9 @@ const statusClass: Record<string, string> = {
   CANCELLED: "muted"
 };
 const stamp = (value: string | null | undefined) =>
-  value ? new Date(value).toLocaleString("ar-EG", { dateStyle: "medium", timeStyle: "short" }) : "";
+  value
+    ? new Date(value).toLocaleString("ar-EG", { day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit" })
+    : "";
 const personName = (name: string | null, username: string | null) => name || username || "";
 const reasonLabels: Record<string, string> = {
   WRONG_CUSTOMER: "عميل خطأ",
@@ -362,7 +364,7 @@ export default function ReturnsPage() {
         {loading ? <div className="empty">جارٍ تحميل المرتجعات...</div>
           : !visible.length ? <div className="empty">لا توجد مرتجعات مسجلة.</div>
             : <div className="table-wrap"><table className="stack-mobile returns-table">
-              <colgroup><col style={{width:"13%"}}/><col style={{width:"15%"}}/><col style={{width:"19%"}}/><col style={{width:"8%"}}/><col style={{width:"11%"}}/><col style={{width:"24%"}}/><col style={{width:"10%"}}/></colgroup>
+              <colgroup><col style={{width:"16%"}}/><col style={{width:"14%"}}/><col style={{width:"15%"}}/><col style={{width:"7%"}}/><col style={{width:"10%"}}/><col style={{width:"27%"}}/><col style={{width:"11%"}}/></colgroup>
               <thead><tr><th>المرتجع</th><th>الإذن</th><th>السبب</th><th>الكمية</th><th>الحالة</th><th>من / اعتماد</th><th>إجراء</th></tr></thead>
               <tbody>{visible.map(row => <tr key={row.id}>
                 <td data-label="المرتجع"><div className="strong">{row.code}</div><div className="form-hint returns-stamp">{stamp(row.created_at)}</div></td>
@@ -372,11 +374,10 @@ export default function ReturnsPage() {
                 <td data-label="الحالة"><span className={"status " + (statusClass[row.status] ?? "muted")}>{statusLabels[row.status] ?? row.status}</span></td>
                 <td data-label="من / اعتماد"><div className="returns-person">
                   <span className="strong">{personName(row.created_by_name, row.created_by_username)}</span>
-                  <span className="form-hint">أنشأ المرتجع{row.created_by_code ? " · " + row.created_by_code : ""}</span>
+                  <span className="form-hint returns-stamp">{row.created_by_code ? row.created_by_code + " · أنشأ" : "أنشأ المرتجع"}</span>
                 </div>{row.decided_by_username && <div className="returns-person">
                   <span className="strong">{personName(row.decided_by_name, row.decided_by_username)}</span>
-                  <span className="form-hint">اعتمد{row.decided_by_code ? " · " + row.decided_by_code : ""}</span>
-                  {row.decided_at && <span className="form-hint returns-stamp">{stamp(row.decided_at)}</span>}
+                  <span className="form-hint returns-stamp">{(row.decided_by_code ? row.decided_by_code + " · " : "") + "اعتمد" + (row.decided_at ? " · " + stamp(row.decided_at) : "")}</span>
                 </div>}{row.decision_note && <div className="form-hint returns-note">{row.decision_note}</div>}</td>
                 <td data-label="إجراء">{row.status === "PENDING" && (canApprove
                   ? <span style={{ display: "flex", gap: 6 }}>
