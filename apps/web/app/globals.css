@@ -3617,3 +3617,11 @@ html[data-theme="dark"] .emp-picker-row.is-selected{background:var(--surface-3)}
 .dashboard-bars{min-height:186px}
 .dashboard-status-list{min-height:150px}
 @media (prefers-reduced-motion:reduce){.skel{animation:none}}
+
+/* ---- Tasks table: fixed column widths, wrapped task title, slightly larger text ---- */
+.tasks-table{table-layout:fixed;width:100%;min-width:960px}
+.tasks-table th{font-size:13px;white-space:nowrap;vertical-align:bottom}
+.tasks-table td{font-size:13.5px;line-height:1.7;vertical-align:top}
+.tasks-table .task-title-cell{white-space:normal;overflow-wrap:anywhere}
+.tasks-table .task-title-cell .strong{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;white-space:normal}
+@media (max-width:640px){.tasks-table th{font-size:13.5px}.tasks-table td{font-size:14px}}
