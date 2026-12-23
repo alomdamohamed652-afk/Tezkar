@@ -100,6 +100,32 @@ export function TaskWorkspace({ taskId, taskTitle, canPost, currentUsername, onC
     }
   }
 
+  async function sendVoice(item: DraftAttachment) {
+    setSending(true);
+    setError("");
+    try {
+      await api("/api/tasks/" + taskId + "/chat", {
+        method: "POST",
+        body: JSON.stringify({
+          attachments: [{
+            kind: item.kind,
+            mimeType: item.mimeType,
+            dataBase64: item.dataBase64,
+            durationSeconds: item.durationSeconds,
+            width: item.width,
+            height: item.height
+          }]
+        })
+      });
+      await Promise.all([loadChat(), loadFiles()]);
+      onChanged?.();
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "تعذر إرسال التسجيل");
+    } finally {
+      setSending(false);
+    }
+  }
+
   async function addTaskMedia(list: DraftAttachment[]) {
     setError("");
     try {
@@ -184,7 +210,7 @@ export function TaskWorkspace({ taskId, taskTitle, canPost, currentUsername, onC
           <div className="tk-composer-actions">
             <div className="tk-tools">
               <PhotoPickerButton disabled={sending} onPicked={list => setDrafts(current => [...current, ...list].slice(0, 6))} />
-              <VoiceRecorderButton disabled={sending} onRecorded={item => setDrafts(current => [...current, item].slice(0, 6))} />
+              <VoiceRecorderButton disabled={sending} onRecorded={item => setDrafts(current => [...current, item].slice(0, 6))} onSend={item => void sendVoice(item)} />
             </div>
             <button className="primary-button" type="submit" disabled={sending || (!text.trim() && !drafts.length)}>
               {sending ? "جارٍ الإرسال..." : "إرسال"}
@@ -200,7 +226,7 @@ export function TaskWorkspace({ taskId, taskTitle, canPost, currentUsername, onC
         {files.length > 0 && <AttachmentGrid attachments={files} onOpen={setLightbox} onDelete={canPost ? removeAttachment : undefined} />}
         {canPost && <div className="tk-files-add">
           <PhotoPickerButton disabled={false} label="＋ صورة للمهمة" onPicked={list => void addTaskMedia(list)} />
-          <VoiceRecorderButton disabled={false} label="＋ تسجيل للمهمة" onRecorded={item => void addTaskMedia([item])} />
+          <VoiceRecorderButton disabled={false} label="＋ تسجيل للمهمة" onRecorded={item => void addTaskMedia([item])} onSend={item => void addTaskMedia([item])} />
         </div>}
         <p className="form-hint">تظهر هذه الصور والتسجيلات لكل من يرى المهمة، ومعها اسم من أضافها ووقت الإضافة.</p>
       </div>}

@@ -70,12 +70,12 @@ export default function TasksPage(){
    </div><div className="form-actions"><button className="primary-button" disabled={saving||title.trim().length<3}>{saving?"جارٍ الحفظ...":"حفظ المهمة"}</button></div></form>}
    <section className="card"><div className="card-header"><h2 className="card-title">قائمة المهام</h2><span className="count-badge">{visible.length}</span></div>
     <div className="toolbar"><input placeholder="بحث بالكود أو العنوان أو الموظف..." value={search} onChange={e=>setSearch(e.target.value)}/><TaskStatusFilter value={statusFilter} onChange={setStatusFilter} options={statusOptions} counts={statusCounts} total={tasks.length}/></div>
-    {loading?<div className="empty">جارٍ تحميل المهام...</div>:!visible.length?<div className="empty">لا توجد مهام مطابقة. أنشئ أول مهمة من الزر بالأعلى.</div>:<div className="table-wrap"><table className="tasks-table"><colgroup><col style={{width:"30%"}}/><col style={{width:"12%"}}/><col style={{width:"8%"}}/><col style={{width:"12%"}}/><col style={{width:"9%"}}/><col style={{width:"8%"}}/><col style={{width:"8%"}}/><col style={{width:"7%"}}/><col style={{width:"6%"}}/></colgroup><thead><tr><th>المهمة</th><th>المكلفون</th><th>الأولوية</th><th>الاستحقاق</th><th>الحالة</th><th>التعليقات</th><th>سجل النقل</th><th>نقل المهمة</th><th>تحديث</th></tr></thead><tbody>{visible.map(t=>{
+    {loading?<div className="empty">جارٍ تحميل المهام...</div>:!visible.length?<div className="empty">لا توجد مهام مطابقة. أنشئ أول مهمة من الزر بالأعلى.</div>:<div className="table-wrap"><table className="tasks-table"><colgroup><col style={{width:"26%"}}/><col style={{width:"16%"}}/><col style={{width:"8%"}}/><col style={{width:"13%"}}/><col style={{width:"10%"}}/><col style={{width:"27%"}}/></colgroup><thead><tr><th>المهمة</th><th>المكلفون</th><th>الأولوية</th><th>الاستحقاق</th><th>الحالة</th><th>الإجراءات</th></tr></thead><tbody>{visible.map(t=>{
      const due=formatDueDate(t.due_date);
      const canEditDue=has("tasks.edit")&&t.status!=="CANCELLED";
      return <tr key={t.id}>
       <td className="task-title-cell"><div className="strong" title={t.title}>{t.title}</div><div className="form-hint">{t.code} · أنشأها {t.creator_username}</div>{t.description&&<div className="task-description">{t.description}</div>}</td>
-      <td>{t.assignees.length?t.assignees.map(a=>a.employee_name).join("، "):"غير مسندة"}</td>
+      <td><div className="task-assignees-cell" title={t.assignees.length?t.assignees.map(a=>a.employee_name).join("، "):"غير مسندة"}>{t.assignees.length?t.assignees.map(a=>a.employee_name).join("، "):"غير مسندة"}</div></td>
       <td><span className={"status task-priority-"+String(t.priority||"NORMAL").toLowerCase()}>{priorities[t.priority]||t.priority}</span></td>
       <td><div className="task-due-cell">
        {canEditDue&&editingDue===t.id
@@ -85,10 +85,13 @@ export default function TasksPage(){
        {canEditDue&&editingDue!==t.id&&<button type="button" className="task-due-edit" onClick={()=>setEditingDue(t.id)}>تعديل الموعد</button>}
       </div></td>
       <td><span className={"status "+(t.status==="COMPLETED"?"success":t.status==="BLOCKED"?"danger":t.status==="IN_PROGRESS"?"warning":"muted")}>{statuses[t.status]||t.status}</span></td>
-      <td><button className="secondary-btn" onClick={()=>setWorkspaceTask(t)}>فتح ({t.comment_count})</button>{(t.media_count||0)>0&&<div className="form-hint">{t.media_count} مرفق</div>}</td>
-      <td><button className="secondary-btn" onClick={()=>openTransferHistory(t)}>عرض السجل</button></td>
-      <td>{has("tasks.transfer")&&t.status!=="CANCELLED"&&t.status!=="COMPLETED"?<button className="secondary-btn" onClick={()=>{setTransferTask(t);setTransferEmployee(t.assignees.length===1?t.assignees[0].employee_id:"");setTransferReason("");void loadEmployees()}}>نقل</button>:"—"}</td>
-      <td>{canUpdate&&t.status!=="CANCELLED"&&t.status!=="COMPLETED"?<div className="task-status-picker"><SearchableSelect ariaLabel={"تحديث حالة "+t.title} value={t.status} onChange={v=>{if(v&&v!==t.status)void updateStatus(t,v)}} options={statusUpdateOptions} placeholder="اختر الحالة" searchPlaceholder="ابحث عن الحالة" matchValue={false}/></div>:t.status==="COMPLETED"?"—":"للقراءة فقط"}</td>
+      <td><div className="task-actions">
+       <button className="secondary-btn" onClick={()=>setWorkspaceTask(t)}>فتح ({t.comment_count})</button>
+       <button className="secondary-btn" onClick={()=>openTransferHistory(t)}>عرض السجل</button>
+       {has("tasks.transfer")&&t.status!=="CANCELLED"&&t.status!=="COMPLETED"&&<button className="secondary-btn" onClick={()=>{setTransferTask(t);setTransferEmployee(t.assignees.length===1?t.assignees[0].employee_id:"");setTransferReason("");void loadEmployees()}}>نقل</button>}
+       {(t.media_count||0)>0&&<span className="task-media-hint">{t.media_count} مرفق</span>}
+       {canUpdate&&t.status!=="CANCELLED"&&t.status!=="COMPLETED"?<div className="task-status-picker"><SearchableSelect ariaLabel={"تحديث حالة "+t.title} value={t.status} onChange={v=>{if(v&&v!==t.status)void updateStatus(t,v)}} options={statusUpdateOptions} placeholder="اختر الحالة" searchPlaceholder="ابحث عن الحالة" matchValue={false}/></div>:<span className="form-hint">{t.status==="COMPLETED"?"—":"للقراءة فقط"}</span>}
+      </div></td>
      </tr>})}</tbody></table></div>}
    </section>
   </section>

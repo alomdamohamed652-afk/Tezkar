@@ -3523,6 +3523,11 @@ html[data-theme="dark"] .emp-picker-row.is-selected{background:var(--surface-3)}
 .tk-draft img{width:56px;height:56px;object-fit:cover;border-radius:8px;display:block}
 .tk-draft-voice{font-size:11.5px;padding:8px 10px;color:var(--ink)}
 .tk-draft-remove{position:absolute;top:-6px;left:-6px;width:20px;height:20px;border-radius:50%;border:1px solid var(--border);background:var(--surface);cursor:pointer;line-height:1}
+
+/* Voice note review: listen to the clip before it is sent. */
+.tk-voice-preview{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:6px 10px;border:1px solid var(--border);border-radius:12px;background:var(--surface-2)}
+.tk-voice-preview .tk-tool{white-space:nowrap}
+.tk-voice-time{font-size:12.5px;font-weight:650;color:var(--ink-2);font-variant-numeric:tabular-nums;min-width:78px;text-align:center}
 .tk-photo-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(96px,1fr));gap:8px;margin-top:8px}
 .tk-photo{margin:0;position:relative}
 .tk-photo button{padding:0;border:0;background:none;cursor:pointer;display:block;width:100%}
@@ -3618,10 +3623,17 @@ html[data-theme="dark"] .emp-picker-row.is-selected{background:var(--surface-3)}
 .dashboard-status-list{min-height:150px}
 @media (prefers-reduced-motion:reduce){.skel{animation:none}}
 
-/* ---- Tasks table: fixed column widths, wrapped task title, slightly larger text ---- */
-.tasks-table{table-layout:fixed;width:100%;min-width:960px}
-.tasks-table th{font-size:13px;white-space:nowrap;vertical-align:bottom}
-.tasks-table td{font-size:13.5px;line-height:1.7;vertical-align:top}
-.tasks-table .task-title-cell{white-space:normal;overflow-wrap:anywhere}
+/* ---- Tasks table: fixed column widths, two-line clamps, one tidy actions column ---- */
+.tasks-table{table-layout:fixed;width:100%;min-width:1120px}
+.tasks-table th{font-size:13px;white-space:nowrap;vertical-align:bottom;padding:12px 12px}
+.tasks-table td{font-size:13.5px;line-height:1.65;vertical-align:top;padding:12px 12px;overflow-wrap:anywhere}
 .tasks-table .task-title-cell .strong{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;white-space:normal}
+.tasks-table .task-description{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;white-space:normal;margin-top:4px}
+.tasks-table .task-assignees-cell{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;white-space:normal;line-height:1.6}
+.tasks-table .secondary-btn,.tasks-table .task-due-edit{white-space:nowrap;min-width:0;padding:6px 10px;font-size:12.5px}
+.tasks-table .task-due-cell{min-width:0}
+.tasks-table .task-actions{display:flex;flex-wrap:wrap;align-items:center;gap:6px}
+.tasks-table .task-actions .task-status-picker{flex:0 0 100%;width:100%;min-width:0;margin-top:2px}
+.tasks-table .task-actions .task-status-picker .search-select-trigger{min-height:34px;font-size:12.5px}
+.tasks-table .task-media-hint{font-size:11.5px;color:var(--ink-2,#64748b);white-space:nowrap}
 @media (max-width:640px){.tasks-table th{font-size:13.5px}.tasks-table td{font-size:14px}}
