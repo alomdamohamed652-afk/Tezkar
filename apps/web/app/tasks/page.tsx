@@ -7,6 +7,7 @@ import { EmployeeMultiSelect } from "../../components/employee-multi-select";
 import { dueDateKey, formatDueDate, isOverdue, localDateKey } from "../../lib/task-due-date.mjs";
 import { TaskWorkspace } from "../../components/task-chat";
 import { TaskStatusFilter } from "../../components/task-status-filter";
+import { DraftStrip, PhotoPickerButton, VoiceRecorderButton, type DraftAttachment } from "../../components/task-media";
 import Link from "next/link";
 
 type Employee={id:string;code:string;full_name:string;is_active:boolean};
@@ -21,6 +22,7 @@ export default function TasksPage(){
  const [tasks,setTasks]=useState<Task[]>([]),[employees,setEmployees]=useState<Employee[]>([]);
  const [loading,setLoading]=useState(true),[saving,setSaving]=useState(false),[error,setError]=useState("");
  const canManageTasks=has("tasks.create")||has("tasks.edit");
+ const [drafts,setDrafts]=useState<DraftAttachment[]>([]);
  const [showForm,setShowForm]=useState(false),[title,setTitle]=useState(""),[description,setDescription]=useState(""),[priority,setPriority]=useState("NORMAL"),[dueDate,setDueDate]=useState(""),[assignees,setAssignees]=useState<string[]>([]);
  const [search,setSearch]=useState(""),[statusFilter,setStatusFilter]=useState(""),[workspaceTask,setWorkspaceTask]=useState<Task|null>(null);
  const [transferTask,setTransferTask]=useState<Task|null>(null),[transferEmployee,setTransferEmployee]=useState(""),[transferReason,setTransferReason]=useState(""),[transferBusy,setTransferBusy]=useState(false);
@@ -31,7 +33,18 @@ export default function TasksPage(){
  const visible=useMemo(()=>tasks.filter(t=>(!statusFilter||t.status===statusFilter)&&(!search||[t.code,t.title,t.description||"",...t.assignees.map(a=>a.employee_name)].join(" ").toLowerCase().includes(search.toLowerCase()))),[tasks,statusFilter,search]);
  const statusOptions=useMemo(()=>Object.entries(statuses).map(([value,label])=>({value,label,tone:(value==="COMPLETED"?"success":value==="BLOCKED"?"danger":value==="IN_PROGRESS"?"warning":"muted") as "success"|"danger"|"warning"|"muted"})),[]);
  const statusCounts=useMemo(()=>tasks.reduce<Record<string,number>>((acc,t)=>{acc[t.status]=(acc[t.status]??0)+1;return acc;},{}),[tasks]);
- async function submit(e:FormEvent){e.preventDefault();setSaving(true);setError("");try{await api("/api/tasks",{method:"POST",body:JSON.stringify({title,description:description||null,priority,dueDate:dueDate||null,assigneeEmployeeIds:assignees})});setTitle("");setDescription("");setPriority("NORMAL");setDueDate("");setAssignees([]);setShowForm(false);await load()}catch(e){setError(e instanceof Error?e.message:"تعذر إنشاء المهمة")}finally{setSaving(false)}}
+ async function submit(e:FormEvent){e.preventDefault();setSaving(true);setError("");try{
+  const created=await api<{data:{id:string}}>("/api/tasks",{method:"POST",body:JSON.stringify({title,description:description||null,priority,dueDate:dueDate||null,assigneeEmployeeIds:assignees})});
+  const newId=created.data.id;
+  let mediaNote="";
+  if(drafts.length){
+   try{
+    await api("/api/tasks/"+newId+"/media",{method:"POST",body:JSON.stringify({attachments:drafts.map(d=>({kind:d.kind,mimeType:d.mimeType,dataBase64:d.dataBase64,durationSeconds:d.durationSeconds,width:d.width,height:d.height}))})});
+   }catch(cause){mediaNote="اتعملت المهمة، لكن المرفقات مـترفعتش: "+(cause instanceof Error?cause.message:"خطأ غير متوقع")}
+  }
+  setTitle("");setDescription("");setPriority("NORMAL");setDueDate("");setAssignees([]);setDrafts([]);setShowForm(false);await load();
+  if(mediaNote)setError(mediaNote);
+ }catch(e){setError(e instanceof Error?e.message:"تعذر إنشاء المهمة")}finally{setSaving(false)}}
  async function updateStatus(t:Task,status:string){setError("");try{await api("/api/tasks/"+t.id,{method:"PATCH",body:JSON.stringify({status})});await load()}catch(e){setError(e instanceof Error?e.message:"تعذر تحديث حالة المهمة")}}
  async function openTransferHistory(t:Task){setTransferHistoryTask(t);setTransferHistory([]);setTransferHistoryBusy(true);setError("");try{const r=await api<{data:TransferHistory[]}>("/api/tasks/"+t.id+"/transfers");setTransferHistory(r.data)}catch(e){setError(e instanceof Error?e.message:"تعذر تحميل سجل النقل")}finally{setTransferHistoryBusy(false)}}
  async function transferTaskSubmit(e:FormEvent){e.preventDefault();if(!transferTask||!transferEmployee||transferReason.trim().length<3)return;setTransferBusy(true);setError("");try{await api("/api/tasks/"+transferTask.id+"/transfer",{method:"POST",body:JSON.stringify({toEmployeeId:transferEmployee,reason:transferReason.trim()})});setTransferTask(null);setTransferEmployee("");setTransferReason("");await load()}catch(e){setError(e instanceof Error?e.message:"تعذر نقل المهمة")}finally{setTransferBusy(false)}}
@@ -49,6 +62,11 @@ export default function TasksPage(){
     <label>تاريخ الاستحقاق<input type="date" min={localDateKey()} value={dueDate} onChange={e=>setDueDate(e.target.value)}/></label>
     <div className="form-field emp-picker-field"><span className="form-field-label">الموظفون المكلفون</span><EmployeeMultiSelect employees={employees} value={assignees} onChange={setAssignees}/></div>
     <label style={{gridColumn:"1 / -1"}}>التفاصيل<textarea value={description} onChange={e=>setDescription(e.target.value)} rows={3} maxLength={4000} placeholder="المطلوب، خطوات التنفيذ، وأي ملاحظات..."/></label>
+    <div className="form-field" style={{gridColumn:"1 / -1"}}><span className="form-field-label">مرفقات المهمة <span className="optional">اختياري</span></span>
+     <div className="tk-tools"><PhotoPickerButton disabled={saving} onPicked={list=>setDrafts(current=>[...current,...list].slice(0,6))}/><VoiceRecorderButton disabled={saving} onRecorded={item=>setDrafts(current=>[...current,item].slice(0,6))}/></div>
+     <DraftStrip items={drafts} onRemove={key=>setDrafts(list=>list.filter(item=>item.key!==key))}/>
+     <div className="form-hint">الصور والتسجيلات بتتحفظ مع المهمة وتظهر في تاب «صور وتسجيلات المهمة» جنب أي حاجة تتبعت بعد كده في المحادثة.</div>
+    </div>
    </div><div className="form-actions"><button className="primary-button" disabled={saving||title.trim().length<3}>{saving?"جارٍ الحفظ...":"حفظ المهمة"}</button></div></form>}
    <section className="card"><div className="card-header"><h2 className="card-title">قائمة المهام</h2><span className="count-badge">{visible.length}</span></div>
     <div className="toolbar"><input placeholder="بحث بالكود أو العنوان أو الموظف..." value={search} onChange={e=>setSearch(e.target.value)}/><TaskStatusFilter value={statusFilter} onChange={setStatusFilter} options={statusOptions} counts={statusCounts} total={tasks.length}/></div>
