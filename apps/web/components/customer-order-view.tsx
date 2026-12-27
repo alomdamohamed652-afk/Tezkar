@@ -4,7 +4,7 @@ import {formatQuantity} from "../lib/format";
 
 export type CustomerOrderLine={productCode:string;productName:string;ordered:number;delivered:number;remaining:number};
 export type CustomerDeliveryLine={productCode:string;productName:string;quantity:number};
-export type CustomerDeliveryDocument={code:string;status:string;createdAt:string|null;releasedAt:string|null;officerName:string|null;lines:CustomerDeliveryLine[]};
+export type CustomerDeliveryDocument={code:string;status:string;createdAt:string|null;releasedAt:string|null;officerName:string|null;receiverName?:string|null;lines:CustomerDeliveryLine[]};
 export type CustomerOrder={
   code:string;orderName:string;status:string;orderDate:string|null;dueDate:string|null;
   deliveryStartDate:string|null;lastDeliveryDate:string|null;
@@ -23,7 +23,7 @@ export const documentStatusLabel=(code:string)=>documentStatus[code]??code;
 export const dayOnly=(value:string|null|undefined)=>value?String(value).slice(0,10):"غير محدد";
 const stamp=(value:string|null|undefined)=>value?new Date(value).toLocaleString("ar-EG",{dateStyle:"medium",timeStyle:"short"}):"";
 
-export function CustomerOrderView({order,shareNote}:{order:CustomerOrder;shareNote?:string}){
+export function CustomerOrderView({order,shareNote,documentHref}:{order:CustomerOrder;shareNote?:string;documentHref?:(code:string)=>string}){
  const percent=Math.max(0,Math.min(100,Number(order.progress.percent)||0));
  return <div className="cp-printable">
   <section className="card cp-hero">
@@ -77,8 +77,10 @@ export function CustomerOrderView({order,shareNote}:{order:CustomerOrder;shareNo
        <span>أُنشئ: {stamp(document.createdAt)}</span>
        {document.releasedAt&&<span>سُلّم: {stamp(document.releasedAt)}</span>}
        {document.officerName&&<span>المسؤول: {document.officerName}</span>}
+       {document.receiverName&&<span>المستلم: {document.receiverName}</span>}
       </div>
      </header>
+     {documentHref&&<a className="secondary-btn cp-document-open cp-no-print" href={documentHref(document.code)}>فتح الإذن وطباعته</a>}
      <ul>{document.lines.map(line=><li key={line.productCode}><span>{line.productName}</span><b>{formatQuantity(line.quantity,0)}</b></li>)}</ul>
     </article>)}
    </div>:<div className="empty">لا يوجد أذون تسليم صادرة على هذه الطلبية حتى الآن.</div>}
