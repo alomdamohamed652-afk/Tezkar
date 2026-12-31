@@ -42,6 +42,9 @@ export default function DeliveriesPage(){
  },[orderId,warehouseId,locationId,availabilityProducts]);
  const orderOptions=useMemo(()=>orders.map(x=>({value:x.id,label:x.order_name,meta:x.code})),[orders]),productOptions=useMemo(()=>products.map(x=>({value:x.id,label:x.name,meta:x.code})),[products]),orderProductOptions=useMemo(()=>orderProducts.map((x,index)=>({value:x.id,label:x.product_name,meta:x.product_code+" · سطر "+(index+1)+" · مطلوب "+formatQuantity(x.quantity)})),[orderProducts]),deliveryProductOptions=orderProductOptions.length?orderProductOptions:productOptions,warehouseOptions=useMemo(()=>warehouses.filter(x=>x.warehouse_type==="FINISHED_GOODS").map(x=>({value:x.id,label:x.name,meta:"منتجات جاهزة"})),[warehouses]),locationOptions=useMemo(()=>locations.filter(x=>x.warehouse_id===warehouseId).map(x=>({value:x.id,label:x.name})),[locations,warehouseId]);
  async function create(e:FormEvent){
+  // A note hangs on an order or on a customer: without either one the customer portal
+  // has nowhere to show it, so the form stops here with a plain message.
+  if(!orderId&&!customerId){toast.error("حدد الطلبية أو العميل: الإذن من غير طلبية لازم يكون مربوطًا بعميل");return}
   e.preventDefault();
   if(!orderId||!warehouseId||!locationId||!destination.trim()){toast.warning("اختار الطلبية والمخزن والمكان واكتب جهة التسليم");return}
   setSaving(true);
