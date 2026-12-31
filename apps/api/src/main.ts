@@ -55,6 +55,7 @@ import { sampleRoutes } from "./modules/samples/samples.routes.js";
 import { payrollRoutes } from "./modules/payroll/payroll.routes.js";
 import { globalSearchRoutes } from "./modules/search/global-search.routes.js";
 import { notificationRoutes } from "./modules/notifications/notifications.routes.js";
+import { pushRoutes } from "./modules/notifications/push.routes.js";
 import { systemResetRoutes } from "./modules/system-reset/system-reset.routes.js";
 import { attendanceRoutes } from "./modules/attendance/attendance.routes.js";
 import { selfServiceRoutes } from "./modules/self-service/self-service.routes.js";
@@ -210,6 +211,7 @@ await app.register(sampleRoutes);
 await app.register(payrollRoutes);
 await app.register(globalSearchRoutes);
 await app.register(notificationRoutes);
+await app.register(pushRoutes);
 await app.register(systemResetRoutes);
 
 await app.listen({ host: "0.0.0.0", port: env.API_PORT });

@@ -1,86 +1,185 @@
 "use client";
+import {FormEvent,useCallback,useEffect,useMemo,useState} from "react";
+import Link from "next/link";
+import {api,ApiError} from "../../lib/api";
+import {Sidebar,usePermissions} from "../../components/sidebar";
 
-import { useCallback, useEffect, useState } from "react";
-import { Sidebar } from "../../components/sidebar";
-import { api } from "../../lib/api";
+type Notification={id:string;type:string;title:string;message:string;entity_type:string|null;entity_id:string|null;link?:string|null;created_at:string;read_at:string|null};
+type TypeRow={code:string;label:string;description:string|null;enabled:boolean};
+type RoleRow={code:string;name:string};
+type UserRow={id:string;username:string;name:string};
 
-type Notification = {
-  id: string;
-  type: string;
-  title: string;
-  message: string;
-  entity_type: string | null;
-  entity_id: string | null;
-  created_at: string;
-  read_at: string | null;
+const stamp=(value:string)=>new Date(value).toLocaleString("ar-EG",{dateStyle:"medium",timeStyle:"short"});
+const targetOf=(item:Notification)=>{
+  if(item.link)return item.link;
+  const map:Record<string,string>={order:"/orders/",sample:"/samples",delivery:"/deliveries",advance:"/advances",payment_request:"/payments",custody:"/custody",receipt:"/receipts",settlement:"/settlements-ledger"};
+  const base=item.entity_type?map[item.entity_type]:null;
+  if(!base)return "/notifications";
+  return item.entity_id&&base.endsWith("/")?base+item.entity_id:base;
 };
 
-export default function NotificationsPage() {
-  const [items, setItems] = useState<Notification[]>([]);
-  const [unreadCount, setUnreadCount] = useState(0);
-  const [loading, setLoading] = useState(true);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
+export default function NotificationsPage(){
+ const {has}=usePermissions();
+ const [tab,setTab]=useState<"list"|"prefs"|"send">(()=>{
+  if(typeof window==="undefined")return "list";
+  const value=new URLSearchParams(window.location.search).get("tab");
+  return value==="prefs"||value==="send"?value:"list";
+ });
+ const [items,setItems]=useState<Notification[]>([]);
+ const [types,setTypes]=useState<TypeRow[]>([]);
+ const [unread,setUnread]=useState(0);
+ const [type,setType]=useState("");
+ const [read,setRead]=useState<"all"|"unread"|"read">("all");
+ const [error,setError]=useState(""),[notice,setNotice]=useState("");
+ const [busy,setBusy]=useState(false);
+ const [roles,setRoles]=useState<RoleRow[]>([]);
+ const [userQuery,setUserQuery]=useState(""),[userResults,setUserResults]=useState<UserRow[]>([]);
+ const [audience,setAudience]=useState<"ALL"|"ROLE"|"USER">("ALL");
+ const [roleCode,setRoleCode]=useState(""),[userId,setUserId]=useState("");
+ const [count,setCount]=useState<number|null>(null);
+ const [title,setTitle]=useState(""),[message,setMessage]=useState(""),[link,setLink]=useState("");
+ const canBroadcast=has("notifications.broadcast");
 
-  const load = useCallback(async () => {
-    setLoading(true);
-    setError("");
-    try {
-      const result = await api<{data: Notification[]; unreadCount: number}>("/api/notifications");
-      setItems(result.data);
-      setUnreadCount(result.unreadCount);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : "تعذر تحميل الإشعارات");
-    } finally {
-      setLoading(false);
-    }
-  }, []);
+ const loadTypes=useCallback(async()=>{
+  try{const result=await api<{data:TypeRow[]}>("/api/notifications/types");setTypes(result.data)}catch{setTypes([])}
+ },[]);
 
-  useEffect(() => { void load(); }, [load]);
-
-  async function markRead(item: Notification) {
-    if (item.read_at) return;
-    setBusy(true);
-    try {
-      const result = await api<{data:{id:string;read_at:string}}>("/api/notifications/" + item.id + "/read", {method:"PATCH"});
-      setItems(current => current.map(x => x.id === item.id ? {...x, read_at: result.data.read_at} : x));
-      setUnreadCount(count => Math.max(0, count - 1));
-    } catch (e) {
-      setError(e instanceof Error ? e.message : "تعذر تحديث الإشعار");
-    } finally {
-      setBusy(false);
-    }
+ const load=useCallback(async()=>{
+  try{
+   const params=new URLSearchParams();
+   if(type)params.set("type",type);
+   if(read!=="all")params.set("read",read);
+   const result=await api<{data:Notification[];unreadCount:number}>("/api/notifications"+(params.toString()?"?"+params:""));
+   setItems(result.data);setUnread(Number(result.unreadCount??0));setError("");
+  }catch(err){
+   if(err instanceof ApiError&&err.status===401){window.location.replace("/login?next=/notifications");return}
+   setError(err instanceof Error?err.message:"تعذر تحميل الإشعارات");
   }
+ },[type,read]);
 
-  async function markAllRead() {
-    setBusy(true);
-    try {
-      await api("/api/notifications/read-all", {method:"POST"});
-      setItems(current => current.map(x => ({...x, read_at: x.read_at || new Date().toISOString()})));
-      setUnreadCount(0);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : "تعذر تحديث الإشعارات");
-    } finally {
-      setBusy(false);
-    }
+ // Opening the centre marks everything read, so the bell is quiet when the user leaves.
+ const markAllRead=useCallback(async()=>{
+  try{await api("/api/notifications/read-all",{method:"POST",body:JSON.stringify({})});setUnread(0);setItems(list=>list.map(item=>({...item,read_at:item.read_at??new Date().toISOString()})))}catch{}
+ },[]);
+
+ useEffect(()=>{void loadTypes()},[loadTypes]);
+ useEffect(()=>{
+  void (async()=>{await load();await markAllRead()})();
+ },[load,markAllRead]);
+ useEffect(()=>{
+  if(!canBroadcast)return;
+  void api<{data:{roles:RoleRow[]}}>("/api/notifications/audiences").then(result=>setRoles(result.data.roles)).catch(()=>setRoles([]));
+ },[canBroadcast]);
+ useEffect(()=>{
+  if(audience!=="USER"){setUserResults([]);return}
+  const timer=setTimeout(()=>{void api<{data:UserRow[]}>("/api/notifications/users?q="+encodeURIComponent(userQuery)).then(result=>setUserResults(result.data)).catch(()=>setUserResults([]))},250);
+  return ()=>clearTimeout(timer);
+ },[audience,userQuery]);
+ useEffect(()=>{
+  if(!canBroadcast)return;
+  const params=new URLSearchParams({kind:audience});
+  if(audience==="ROLE"&&roleCode)params.set("roleCode",roleCode);
+  if(audience==="USER"&&userId)params.set("userId",userId);
+  void api<{data:{count:number}}>("/api/notifications/recipients?"+params.toString()).then(result=>setCount(Number(result.data.count))).catch(()=>setCount(null));
+ },[audience,roleCode,userId,canBroadcast]);
+
+ async function toggleType(row:TypeRow){
+  const next=!row.enabled;
+  setTypes(list=>list.map(item=>item.code===row.code?{...item,enabled:next}:item));
+  try{
+   await api("/api/notifications/preferences",{method:"PUT",body:JSON.stringify({preferences:[{type:row.code,enabled:next}]})});
+   setNotice("تم حفظ التفضيلات");
+  }catch(err){
+   setTypes(list=>list.map(item=>item.code===row.code?{...item,enabled:!next}:item));
+   setError(err instanceof Error?err.message:"تعذر حفظ التفضيلات");
   }
+ }
 
-  return <div className="app-shell"><Sidebar active="/notifications"/><main className="main">
-    <header className="topbar"><div><h1 className="page-title">الإشعارات</h1><p className="page-subtitle">تنبيهات تخص المهام والتغييرات التي تؤثر على مسؤولياتك.</p></div>
-      {unreadCount > 0 && <button className="primary-button" disabled={busy} onClick={markAllRead}>تحديد الكل كمقروء</button>}
-    </header>
-    {error && <div className="alert alert-error">{error}</div>}
-    <section className="card"><div className="card-header"><h2 className="card-title">صندوق الإشعارات</h2><span className="count-badge">{unreadCount} غير مقروء</span></div>
-      {loading ? <div className="empty">جارٍ تحميل الإشعارات...</div> : !items.length ? <div className="empty">لا توجد إشعارات حتى الآن.</div> :
-        <div className="task-comments">{items.map(item => <article className="task-comment" key={item.id} style={!item.read_at ? {borderInlineStart:"4px solid var(--primary, #2563eb)", paddingInlineStart:12} : undefined}>
-          <div><strong>{item.title}</strong><span>{new Date(item.created_at).toLocaleString("ar-EG")}</span></div>
-          <p>{item.message}</p>
-          <div className="form-actions">
-            {!item.read_at && <button className="secondary-btn" disabled={busy} onClick={() => void markRead(item)}>تحديد كمقروء</button>}
-            {item.entity_type === "task" && <a className="secondary-btn" href="/tasks">فتح المهام</a>}
-            {item.entity_type === "password_reset_request" && <a className="secondary-btn" href="/password-reset-requests">فتح طلبات إعادة تعيين كلمة المرور</a>}
-          </div>
-        </article>)}</div>}
-    </section>
-  </main></div>;
+ async function sendBroadcast(event:FormEvent){
+  event.preventDefault();
+  if(busy)return;
+  setBusy(true);setError("");setNotice("");
+  try{
+   const result=await api<{data:{recipients:number;created:number;pushed:number}}>("/api/notifications/broadcast",{method:"POST",body:JSON.stringify({
+    title:title.trim(),message:message.trim(),link:link.trim()||undefined,
+    audience:{kind:audience,roleCode:audience==="ROLE"?roleCode:undefined,userId:audience==="USER"?userId:undefined}
+   })});
+   setNotice("اتبعث لـ"+result.data.recipients+" مستخدم (اتسجل "+result.data.created+" إشعار، push "+result.data.pushed+")");
+   setTitle("");setMessage("");setLink("");
+   await load();
+  }catch(err){
+   setError(err instanceof Error?err.message:"تعذر إرسال الإشعار");
+  }finally{setBusy(false)}
+ }
+
+ const typeOptions=useMemo(()=>types.map(row=>({code:row.code,label:row.label})),[types]);
+
+ return <div className="app-shell"><Sidebar active="/notifications"/><main className="main"><div className="content">
+  <div className="topbar"><div><h1 className="page-title">الإشعارات</h1><p className="page-subtitle">كل إشعاراتك في مكان واحد، وكل نوع تقدر توقفه أو تشغله</p></div>
+   <div className="pill muted">{unread>0?unread+" غير مقروء":"كله مقروء"}</div></div>
+
+  {error&&<div className="alert error">{error}</div>}
+  {notice&&<div className="alert success">{notice}</div>}
+
+  <div className="tabs" style={{display:"flex",gap:8,marginBottom:16}}>
+   <button type="button" className={tab==="list"?"primary-button":"secondary-btn"} onClick={()=>setTab("list")}>الإشعارات</button>
+   <button type="button" className={tab==="prefs"?"primary-button":"secondary-btn"} onClick={()=>setTab("prefs")}>التفضيلات</button>
+   {canBroadcast&&<button type="button" className={tab==="send"?"primary-button":"secondary-btn"} onClick={()=>setTab("send")}>إرسال إشعار</button>}
+  </div>
+
+  {tab==="list"&&<>
+   <section className="card" style={{marginBottom:16}}>
+    <div className="card-body form-grid">
+     <label>النوع<select value={type} onChange={e=>setType(e.target.value)}><option value="">كل الأنواع</option>{typeOptions.map(option=><option key={option.code} value={option.code}>{option.label}</option>)}</select></label>
+     <label>الحالة<select value={read} onChange={e=>setRead(e.target.value as "all"|"unread"|"read")}><option value="all">الكل</option><option value="unread">غير مقروء</option><option value="read">مقروء</option></select></label>
+     <div style={{display:"flex",alignItems:"flex-end",gap:8}}><button type="button" className="secondary-btn" onClick={()=>void markAllRead()}>تحديد الكل كمقروء</button></div>
+    </div>
+   </section>
+   <section className="card">
+    <div className="card-header" style={{display:"flex",justifyContent:"space-between",alignItems:"center"}}><h2 className="card-title">كل الإشعارات</h2><span className="pill muted">{items.length} إشعار</span></div>
+    <div className="card-body" style={{display:"grid",gap:8}}>
+     {items.map(item=><Link key={item.id} href={targetOf(item)} style={{display:"block",textDecoration:"none",color:"inherit",border:"1px solid var(--border)",borderRadius:12,padding:"11px 13px",background:item.read_at?"var(--surface)":"var(--primary-soft)"}}>
+      <div style={{display:"flex",justifyContent:"space-between",gap:10}}>
+       <strong style={{fontSize:13}}>{item.title}</strong>
+       <span className="form-hint">{stamp(item.created_at)}</span>
+      </div>
+      <div style={{fontSize:12.5,color:"var(--ink-2)",marginTop:4}}>{item.message}</div>
+      <div className="form-hint" style={{marginTop:6}}>{types.find(row=>row.code===item.type)?.label||item.type}</div>
+     </Link>)}
+     {!items.length&&<p className="form-hint">مفيش إشعارات مطابقة.</p>}
+    </div>
+   </section>
+  </>}
+
+  {tab==="prefs"&&<section className="card">
+   <div className="card-header"><h2 className="card-title">تفضيلات الإشعارات</h2></div>
+   <div className="card-body" style={{padding:0}}>
+    <table className="data-table">
+     <thead><tr><th>النوع</th><th>الوصف</th><th>مفعّل</th></tr></thead>
+     <tbody>{types.map(row=><tr key={row.code}>
+      <td>{row.label}</td>
+      <td className="form-hint">{row.description||"—"}</td>
+      <td><button type="button" className={row.enabled?"primary-button":"secondary-btn"} style={{minWidth:90}} onClick={()=>void toggleType(row)}>{row.enabled?"مفعّل":"موقوف"}</button></td>
+     </tr>)}</tbody>
+    </table>
+   </div>
+  </section>}
+
+  {tab==="send"&&canBroadcast&&<section className="card">
+   <div className="card-header"><h2 className="card-title">إرسال إشعار</h2></div>
+   <form className="card-body form-grid" onSubmit={sendBroadcast}>
+    <label style={{gridColumn:"1/-1"}}>العنوان<input value={title} onChange={e=>setTitle(e.target.value)} maxLength={160} required/></label>
+    <label style={{gridColumn:"1/-1"}}>النص<textarea value={message} onChange={e=>setMessage(e.target.value)} rows={3} maxLength={2000} required/></label>
+    <label style={{gridColumn:"1/-1"}}>الصفحة اللي تفتح لما يدوس <span className="optional">اختياري</span><input value={link} onChange={e=>setLink(e.target.value)} placeholder="/orders/… أو /samples"/></label>
+    <label>الجمهور<select value={audience} onChange={e=>setAudience(e.target.value as "ALL"|"ROLE"|"USER")}><option value="ALL">الكل</option><option value="ROLE">دور معين</option><option value="USER">مستخدم بعينه</option></select></label>
+    {audience==="ROLE"&&<label>الدور<select value={roleCode} onChange={e=>setRoleCode(e.target.value)}><option value="">اختر الدور</option>{roles.map(role=><option key={role.code} value={role.code}>{role.name}</option>)}</select></label>}
+    {audience==="USER"&&<><label>بحث بالاسم أو الكود<input value={userQuery} onChange={e=>setUserQuery(e.target.value)} placeholder="اسم الموظف أو اسم المستخدم"/></label>
+     <label>المستخدم<select value={userId} onChange={e=>setUserId(e.target.value)}><option value="">اختر المستخدم</option>{userResults.map(user=><option key={user.id} value={user.id}>{user.name} · {user.username}</option>)}</select></label></>}
+    <div style={{display:"flex",alignItems:"flex-end",gap:10}}>
+     <div className="pill muted">هيوصل لـ{count===null?"—":count} مستخدم</div>
+     <button type="submit" className="primary-button" disabled={busy||!count}>{busy?"جارٍ الإرسال":"إرسال"}</button>
+    </div>
+   </form>
+  </section>}
+ </div></main></div>;
 }
