@@ -135,8 +135,8 @@ async function deliveryDocumentForCustomer(customerId: string, code: string) {
             dp.details, dp.notes, dp.total_weight, dp.piece_count, dp.sample_quantity,
             o.code AS order_code, o.order_name
        FROM delivery_permissions dp
-       JOIN production_orders o ON o.id = dp.order_id
-      WHERE dp.code = $1 AND o.customer_id = $2 AND dp.status IN ('READY','RELEASED')`,
+       LEFT JOIN production_orders o ON o.id = dp.order_id
+      WHERE dp.code = $1 AND COALESCE(dp.customer_id, o.customer_id) = $2 AND dp.status IN ('READY','RELEASED')`,
     [code, customerId]
   );
   if (!header.rowCount) return null;
@@ -368,6 +368,36 @@ export async function customerPortalRoutes(app: FastifyInstance) {
       return created.rows[0];
     });
     return reply.code(201).send({ data: { token, expiresAt: row.expires_at, url: "/customer/order?token=" + token } });
+  });
+
+  app.post("/api/customer-portal/customers/:customerId/link", { preHandler: [authenticateRequest, requirePermission("customer_portal.link.create")] }, async (request, reply) => {
+    const customerId = (request.params as { customerId: string }).customerId;
+    const parsed = z.object({ ttlDays: z.number().int().min(1).max(365).default(LINK_TTL_DAYS) }).safeParse(request.body ?? {});
+    if (!parsed.success) throw new AppError("VALIDATION_ERROR", "مدة اللينك غير صحيحة", 422);
+    const token = randomBytes(32).toString("base64url");
+    const row = await withTransaction(async client => {
+      const customer = await client.query("SELECT id FROM customers WHERE id=$1 AND is_active=TRUE", [customerId]);
+      if (!customer.rowCount) throw new AppError("CUSTOMER_NOT_FOUND", "العميل غير موجود", 404);
+      const created = await client.query(
+        `INSERT INTO order_access_tokens(order_id, customer_id, token_hash, expires_at, created_by)
+         VALUES(NULL, $1, $2, now() + ($3 || ' days')::interval, $4) RETURNING id, expires_at`,
+        [customerId, hashToken(token), String(parsed.data.ttlDays), request.user!.userId]
+      );
+      return created.rows[0];
+    });
+    return reply.code(201).send({ data: { ...row, token, url: "/customer/link/" + token } });
+  });
+
+  app.get("/api/customer-portal/customers/:customerId/links", { preHandler: [authenticateRequest, requirePermission("customer_portal.link.create")] }, async (request) => {
+    const customerId = (request.params as { customerId: string }).customerId;
+    const result = await pool.query(
+      `SELECT id, expires_at, revoked_at, created_at, last_used_at
+         FROM order_access_tokens
+        WHERE customer_id=$1 AND order_id IS NULL
+        ORDER BY created_at DESC`,
+      [customerId]
+    );
+    return { data: result.rows };
   });
 
   app.get("/api/customer-portal/orders/:orderId/links", { preHandler: [authenticateRequest, requirePermission("customer_portal.link.create")] }, async (request) => {
@@ -642,6 +672,51 @@ export async function customerPortalRoutes(app: FastifyInstance) {
   });
 
   // ---------- public: one order through its signed link, no session ----------
+
+  app.get("/api/public/customer/:token", async request => {
+    const token = (request.params as { token: string }).token;
+    if (!token || token.length < 20) throw new AppError("LINK_INVALID", "اللينك غير صالح", 404);
+    const row = await pool.query(
+      `SELECT t.id, t.order_id, t.customer_id, t.expires_at, t.revoked_at
+         FROM order_access_tokens t WHERE t.token_hash=$1`,
+      [hashToken(token)]
+    );
+    if (!row.rowCount) throw new AppError("LINK_INVALID", "اللينك غير صالح", 404);
+    const link = row.rows[0];
+    if (link.revoked_at) throw new AppError("LINK_REVOKED", "تم إلغاء هذا اللينك", 410);
+    if (new Date(link.expires_at).getTime() < Date.now()) throw new AppError("LINK_EXPIRED", "انتهت صلاحية هذا اللينك", 410);
+    if (link.order_id) {
+      // An old order link keeps working exactly as before.
+      await pool.query("UPDATE order_access_tokens SET last_used_at=now() WHERE id=$1", [link.id]);
+      const view = await customerOrderView(link.order_id);
+      if (!view) throw new AppError("ORDER_NOT_FOUND", "الطلبية غير موجودة", 404);
+      return { data: { scope: "ORDER", ...view, sharedUntil: link.expires_at } };
+    }
+    await pool.query("UPDATE order_access_tokens SET last_used_at=now() WHERE id=$1", [link.id]);
+    const customer = await pool.query("SELECT id, code, name FROM customers WHERE id=$1", [link.customer_id]);
+    if (!customer.rowCount) throw new AppError("CUSTOMER_NOT_FOUND", "العميل غير موجود", 404);
+    const orders = await pool.query(
+      `SELECT o.id, o.code, o.order_name, o.status,
+              to_char(o.order_date,'YYYY-MM-DD') AS order_date,
+              to_char(o.due_date,'YYYY-MM-DD') AS due_date
+         FROM production_orders o
+        WHERE o.customer_id=$1 AND o.status <> 'CANCELLED'
+        ORDER BY COALESCE(o.due_date, o.order_date::date) DESC, o.code DESC`,
+      [link.customer_id]
+    );
+    // Every note of this customer, including a hand-written one with no order.
+    const deliveries = await pool.query(
+      `SELECT dp.code, dp.status, dp.created_at, dp.released_at, dp.destination,
+              dp.total_weight, dp.piece_count, o.code AS order_code, o.order_name
+         FROM delivery_permissions dp
+         LEFT JOIN production_orders o ON o.id = dp.order_id
+        WHERE COALESCE(dp.customer_id, o.customer_id) = $1 AND dp.status IN ('READY','RELEASED')
+        ORDER BY dp.created_at DESC`,
+      [link.customer_id]
+    );
+    // Samples are internal: they reach the customer only once they become an order.
+    return { data: { scope: "CUSTOMER", customer: customer.rows[0], orders: orders.rows, deliveries: deliveries.rows, sharedUntil: link.expires_at } };
+  });
 
   app.get("/api/public/order/:token", async request => {
     const token = (request.params as { token: string }).token;
