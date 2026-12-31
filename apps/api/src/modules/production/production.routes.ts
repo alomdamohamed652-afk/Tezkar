@@ -15,6 +15,7 @@ import { pool, withTransaction } from "../../db/pool.js";
 import { AppError } from "../../http/errors.js";
 import { writeAudit } from "../audit/audit.service.js";
 import { authenticateRequest } from "../auth/auth.middleware.js";
+import { notifyProductionApproved } from "../notifications/events.service.js";
 import { requireAnyPermission, requirePermission } from "../rbac/permission.guard.js";
 import { parseBulkMessage } from "./bulk-entry.js";
 import { verifyPassword } from "../auth/auth.service.js";
@@ -1453,6 +1454,8 @@ payment_totals.paid_amount,
       userAgent: request.headers["user-agent"] ?? null
     }));
 
+    // The worker hears about the approval that just credited him.
+    await notifyProductionApproved(row as { id: string; employee_id: string; quantity: number | string });
     return { data: row };
   });
 

@@ -5,6 +5,7 @@ import { AppError } from "../../http/errors.js";
 import { authenticateRequest } from "../auth/auth.middleware.js";
 import { requirePermission } from "../rbac/permission.guard.js";
 import { compressImage } from "../media/image-compress.service.js";
+import { notifySampleCreated, notifySampleCredited } from "../notifications/events.service.js";
 
 const UPLOAD_BODY_LIMIT = 12 * 1024 * 1024;
 const MAX_PHOTO_BYTES = 5 * 1024 * 1024;
@@ -136,6 +137,9 @@ export async function sampleRoutes(app: FastifyInstance) {
       );
       return row.rows[0];
     });
+    // Whoever follows samples hears about it; the customer never sees a sample.
+    const customer = await pool.query("SELECT name FROM customers WHERE id=$1", [created.customer_id]);
+    await notifySampleCreated({ id: created.id, code: created.code, customer_name: customer.rows[0]?.name ?? null, quantity: created.quantity });
     return reply.code(201).send({ data: created });
   });
 
@@ -260,6 +264,7 @@ export async function sampleRoutes(app: FastifyInstance) {
         );
       }
       await client.query("UPDATE sample_production_lines SET status='APPROVED', approved_by=$1, approved_at=now() WHERE id=$2", [request.user!.userId, lineId]);
+      await notifySampleCredited({ sample_id: l.sample_id, employee_id: l.employee_id, amount });
       return { line_id: lineId, credited: amount, worker_credit: amount > 0 };
     });
     return { data: row };
