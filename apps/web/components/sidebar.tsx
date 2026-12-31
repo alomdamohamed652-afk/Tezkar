@@ -15,6 +15,7 @@ type NavGroup={label:string;plain?:boolean;items:NavItem[]};
 const groups:NavGroup[]=[
  {label:"عام",items:[
   {icon:"⌂",label:"الرئيسية",href:"/",permissions:["dashboard.view"]},
+  {icon:"▦",label:"الإدارة العامة",href:"/management",permissions:["dashboard.view"]},
   {icon:"▤",label:"الطلبات",href:"/orders",permissions:["orders.view"]},
   {icon:"☰",label:"العملاء",href:"/customers",permissions:["customer_portal.manage"]},
   {icon:"◍",label:"بوابة العميل",href:"/customer",permissions:["customer_portal.view_own"]},
@@ -42,6 +43,7 @@ const groups:NavGroup[]=[
   {icon:"↩",label:"المرتجعات",href:"/returns",permissions:["deliveries.view","warehouse.receipt.view","deliveries.return.create","warehouse.receipt.return.create","deliveries.return.approve","warehouse.receipt.return.approve"]}
  ]},
  {label:"التسليم والتكويد",items:[
+  {icon:"◈",label:"العينات",href:"/samples",permissions:["samples.view"]},
   {icon:"⇥",label:"التسليمات",href:"/deliveries",permissions:["deliveries.view"]},
   {icon:"▰",label:"نظام التكويد",href:"/coding",permissions:["cartons.view"]},
   {icon:"▣",label:"التكويد العكسي",href:"/reverse-coding",permissions:["reverse_coding.view"]}
