@@ -151,8 +151,18 @@ async function deliveryDocumentForCustomer(customerId: string, code: string) {
       ORDER BY p.name`,
     [code]
   );
+  // Photos of what actually left the factory, so the customer sees the same proof the
+  // warehouse kept. Names and dates only: the bytes come from a separate endpoint.
+  const photos = await pool.query(
+    `SELECT p.id, p.filename, p.created_at
+       FROM delivery_note_photos p
+      WHERE p.delivery_permission_id = (SELECT id FROM delivery_permissions WHERE code = $1)
+      ORDER BY p.created_at`,
+    [code]
+  );
   const numeric = (value: unknown) => (value == null ? null : Number(value));
   return {
+    photos: photos.rows.map((photo: any) => ({ id: photo.id as string, filename: (photo.filename as string | null) ?? null, createdAt: photo.created_at as string })),
     code: doc.code as string,
     orderCode: (doc.order_code as string | null) ?? null,
     orderName: (doc.order_name as string | null) ?? null,
@@ -476,6 +486,18 @@ export async function customerPortalRoutes(app: FastifyInstance) {
     // Someone else's code answers exactly like a missing one, so codes cannot be probed.
     if (!document) throw new AppError("DELIVERY_NOT_FOUND", "إذن التسليم غير موجود", 404);
     return { data: document };
+  });
+
+  app.get("/api/customer-portal/deliveries/:code/photos/:photoId/content", { preHandler: [authenticateRequest, requirePermission("customer_portal.view_own", "own")] }, async (request, reply) => {
+    const customerId = await customerIdForUser(request.user!.userId);
+    if (!customerId) throw new AppError("CUSTOMER_LINK_REQUIRED", "الحساب غير مرتبط بعميل", 403);
+    const { code, photoId } = request.params as { code: string; photoId: string };
+    const document = await deliveryDocumentForCustomer(customerId, code);
+    if (!document) throw new AppError("DELIVERY_NOT_FOUND", "إذن التسليم غير موجود", 404);
+    if (!document.photos.some(photo => photo.id === photoId)) throw new AppError("PHOTO_NOT_FOUND", "الصورة غير موجودة", 404);
+    const row = await pool.query("SELECT p.mime_type, c.content FROM delivery_note_photos p JOIN delivery_note_photo_content c ON c.photo_id = p.id WHERE p.id = $1", [photoId]);
+    if (!row.rowCount) throw new AppError("PHOTO_NOT_FOUND", "الصورة غير موجودة", 404);
+    return reply.header("content-type", row.rows[0].mime_type).header("cache-control", "private, max-age=300").send(row.rows[0].content);
   });
 
   app.get("/api/customer-portal/dashboard", { preHandler: [authenticateRequest, requirePermission("customer_portal.view_own", "own")] }, async request => {

@@ -6,6 +6,7 @@ import { writeAudit } from "../audit/audit.service.js";
 import { authenticateRequest } from "../auth/auth.middleware.js";
 import { requirePermission, requireAnyPermission } from "../rbac/permission.guard.js";
 import { hasPermission } from "../rbac/rbac.service.js";
+import { compressImage } from "../media/image-compress.service.js";
 
 const name=z.string().trim().min(2).max(120);
 const createRate=z.object({productId:z.string().uuid().nullable().optional(),stageId:z.string().uuid(),productionTypeId:z.string().uuid().nullable().optional(),rateGroupId:z.string().uuid().nullable().optional(),wageTypeId:z.string().uuid(),unitId:z.string().uuid(),rate:z.number().nonnegative(),effectiveFrom:z.string().date(),effectiveTo:z.string().date().nullable().optional()});
@@ -141,6 +142,78 @@ await audit(c,req,"assign_leader","shift_leader",x.rows[0].id,x.rows[0]);return 
  app.get("/api/wage-types",{preHandler:[authenticateRequest,requirePermission("rates.view")]},async()=>{const r=await pool.query("SELECT id,code,name,method,percentage_base,is_active FROM wage_types ORDER BY code");return {data:r.rows};});
  app.get("/api/production-types",{preHandler:[authenticateRequest,requireAnyPermission(["rates.view","all"],["production.create","all"])]},async()=>{const r=await pool.query("SELECT id,code,name,calculation_method,is_active FROM production_types WHERE is_active=TRUE ORDER BY name");return {data:r.rows};});
  app.post("/api/production-types",{preHandler:[authenticateRequest,requirePermission("production_types.manage")]},async(req,reply)=>{const p=z.object({code:z.string().trim().min(2).max(50).regex(/^[A-Za-z0-9_-]+$/),name,calculationMethod:z.enum(["PER_QUANTITY","PER_1000","PER_HOUR","PER_DAY","PERCENTAGE"]).default("PER_QUANTITY")}).safeParse(req.body);if(!p.success)throw new AppError("VALIDATION_ERROR","بيانات نوع الإنتاج غير صحيحة",422);const r=await pool.query("INSERT INTO production_types(code,name,calculation_method) VALUES($1,$2,$3) RETURNING id,code,name,calculation_method,is_active",[p.data.code,p.data.name,p.data.calculationMethod]);return reply.code(201).send({data:r.rows[0]});});
+
+ // Product photos: the picture a customer sees and the one the shelf staff recognise.
+ // Bytes live in product_photo_content, exactly like sample and task attachments.
+ const productPhotoUpload = z.object({photos: z.array(z.object({dataBase64: z.string().min(16), mimeType: z.string().trim().max(80), filename: z.string().trim().max(200).optional(), primary: z.boolean().optional()})).min(1).max(6)});
+ const PHOTO_TYPES = ["image/jpeg","image/png","image/webp"];
+ const MAX_PHOTO_BYTES = 5 * 1024 * 1024;
+
+ app.get("/api/product-photos/primary",{preHandler:[authenticateRequest,requireAnyPermission(["products.view","all"],["warehouse.view","all"],["production.view","all"],["deliveries.create","all"])]},async()=>{
+  const r=await pool.query("SELECT product_id,id FROM product_photos WHERE is_primary ORDER BY product_id");
+  const map:Record<string,string>={};
+  for(const row of r.rows)map[row.product_id as string]=row.id as string;
+  return {data:map};
+ });
+
+ app.get("/api/products/:id/photos",{preHandler:[authenticateRequest,requireAnyPermission(["products.view","all"],["warehouse.view","all"],["production.view","all"],["deliveries.create","all"])]},async(request)=>{
+  const id=(request.params as {id:string}).id;
+  const r=await pool.query("SELECT id,filename,mime_type,byte_size,is_primary,created_at FROM product_photos WHERE product_id=$1 ORDER BY is_primary DESC,created_at",[id]);
+  return {data:r.rows};
+ });
+
+ app.post("/api/products/:id/photos",{preHandler:[authenticateRequest,requirePermission("products.create")],bodyLimit:12*1024*1024},async(request,reply)=>{
+  const id=(request.params as {id:string}).id;
+  const parsed=productPhotoUpload.safeParse(request.body);
+  if(!parsed.success)throw new AppError("VALIDATION_ERROR","بيانات صور الصنف غير صحيحة",422);
+  const saved=await withTransaction(async client=>{
+   const product=await client.query("SELECT id FROM products WHERE id=$1 FOR UPDATE",[id]);
+   if(!product.rowCount)throw new AppError("PRODUCT_NOT_FOUND","الصنف غير موجود",404);
+   const out:unknown[]=[];
+   for(const photo of parsed.data.photos){
+    const mime=(photo.mimeType.split(";")[0]??"").trim().toLowerCase();
+    if(!PHOTO_TYPES.includes(mime))throw new AppError("UNSUPPORTED_IMAGE","صيغة الصورة غير مدعومة. المسموح JPG أو PNG أو WebP",422);
+    const decoded=Buffer.from(photo.dataBase64,"base64");
+    if(!decoded.length)throw new AppError("EMPTY_IMAGE","ملف الصورة فارغ",422);
+    if(decoded.length>MAX_PHOTO_BYTES)throw new AppError("IMAGE_TOO_LARGE","حجم الصورة أكبر من ٥ ميجابايت",413);
+    const stored=await compressImage({content:decoded,mimeType:mime});
+    const existing=await client.query("SELECT count(*)::int AS total FROM product_photos WHERE product_id=$1",[id]);
+    const primary=photo.primary===true||existing.rows[0].total===0;
+    if(primary)await client.query("UPDATE product_photos SET is_primary=FALSE WHERE product_id=$1",[id]);
+    const row=await client.query("INSERT INTO product_photos(product_id,filename,mime_type,byte_size,is_primary,uploaded_by) VALUES($1,$2,$3,$4,$5,$6) RETURNING id,filename,mime_type,byte_size,is_primary,created_at",[id,photo.filename??null,stored.mimeType,stored.content.length,primary,request.user!.userId]);
+    await client.query("INSERT INTO product_photo_content(photo_id,content) VALUES($1,$2)",[row.rows[0].id,stored.content]);
+    out.push(row.rows[0]);
+   }
+   await writeAudit(client,{actorUserId:request.user!.userId,actorEmployeeId:request.user!.employeeId,action:"upload_photos",module:"master",entityType:"product",entityId:id,afterData:{photos:out},ipAddress:request.ip,userAgent:request.headers["user-agent"]??null});
+   return out;
+  });
+  return reply.code(201).send({data:saved});
+ });
+
+ app.post("/api/products/:id/photos/:photoId/primary",{preHandler:[authenticateRequest,requirePermission("products.create")]},async(request)=>{
+  const {id,photoId}=request.params as {id:string;photoId:string};
+  await withTransaction(async client=>{
+   const photo=await client.query("SELECT id FROM product_photos WHERE id=$1 AND product_id=$2 FOR UPDATE",[photoId,id]);
+   if(!photo.rowCount)throw new AppError("PHOTO_NOT_FOUND","الصورة غير موجودة",404);
+   await client.query("UPDATE product_photos SET is_primary=FALSE WHERE product_id=$1",[id]);
+   await client.query("UPDATE product_photos SET is_primary=TRUE WHERE id=$1",[photoId]);
+  });
+  return {data:{ok:true}};
+ });
+
+ app.delete("/api/products/photos/:photoId",{preHandler:[authenticateRequest,requirePermission("products.create")]},async(request)=>{
+  const photoId=(request.params as {photoId:string}).photoId;
+  const r=await pool.query("DELETE FROM product_photos WHERE id=$1 RETURNING product_id",[photoId]);
+  if(!r.rowCount)throw new AppError("PHOTO_NOT_FOUND","الصورة غير موجودة",404);
+  return {data:{ok:true}};
+ });
+
+ app.get("/api/products/photos/:photoId/content",{preHandler:[authenticateRequest,requireAnyPermission(["products.view","all"],["warehouse.view","all"],["production.view","all"],["deliveries.create","all"])]},async(request,reply)=>{
+  const photoId=(request.params as {photoId:string}).photoId;
+  const r=await pool.query("SELECT p.mime_type,c.content FROM product_photos p JOIN product_photo_content c ON c.photo_id=p.id WHERE p.id=$1",[photoId]);
+  if(!r.rowCount)throw new AppError("PHOTO_NOT_FOUND","الصورة غير موجودة",404);
+  return reply.header("content-type",r.rows[0].mime_type).header("cache-control","private, max-age=300").send(r.rows[0].content);
+ });
 
  app.get("/api/products",{preHandler:[authenticateRequest,requireAnyPermission(["products.view","all"],["warehouse.receipt.create","all"],["deliveries.create","all"],["production.create","all"],["production.view","all"])]},async()=>{const r=await pool.query("SELECT p.id,p.code,p.name,p.product_type,p.category_id,c.code AS category_code,c.name AS category_name,p.unit_id,u.code AS unit_code,u.name AS unit_name,p.sku,p.barcode,p.minimum_stock,p.track_inventory,p.is_active FROM products p LEFT JOIN product_categories c ON c.id=p.category_id JOIN units u ON u.id=p.unit_id ORDER BY p.code");return {data:r.rows};});
  app.post("/api/products",{preHandler:[authenticateRequest,requirePermission("products.create")]},async(req,reply)=>{const p=z.object({name,description:z.string().max(1000).optional(),categoryId:z.string().uuid().nullable().optional(),productType:z.enum(["RAW_MATERIAL","COMPONENT","FINISHED_GOOD","SERVICE","CONSUMABLE"]),unitId:z.string().uuid(),sku:z.string().trim().max(100).nullable().optional(),barcode:z.string().trim().max(100).nullable().optional(),color:z.string().trim().max(80).nullable().optional(),thickness:z.number().nonnegative().nullable().optional(),size:z.string().trim().max(80).nullable().optional(),minimumStock:z.number().nonnegative().default(0),trackInventory:z.boolean().default(true)}).safeParse(req.body);if(!p.success)throw new AppError("VALIDATION_ERROR","بيانات المنتج غير صحيحة",422);const r=await withTransaction(async c=>{const u=await c.query("SELECT 1 FROM units WHERE id=$1 AND is_active=TRUE",[p.data.unitId]);if(!u.rowCount)throw new AppError("UNIT_NOT_FOUND","وحدة القياس غير موجودة",422);const x=await c.query("INSERT INTO products(name,description,category_id,product_type,unit_id,sku,barcode,color,thickness,size,minimum_stock,track_inventory) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) RETURNING id,code,name,product_type,unit_id,sku,barcode,minimum_stock,track_inventory,is_active",[p.data.name,p.data.description??null,p.data.categoryId??null,p.data.productType,p.data.unitId,p.data.sku??null,p.data.barcode??null,p.data.color??null,p.data.thickness??null,p.data.size??null,p.data.minimumStock,p.data.trackInventory]);await audit(c,req,"create","product",x.rows[0].id,x.rows[0]);return x.rows[0];});return reply.code(201).send({data:r});});

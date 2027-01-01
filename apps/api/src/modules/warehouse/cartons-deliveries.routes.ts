@@ -9,6 +9,7 @@ import { writeAudit } from "../audit/audit.service.js";
 import { assertAccountingPeriodOpen } from "../accounting/period-lock.service.js";
 import { consumeInventoryLots } from "./inventory-lots.service.js";
 import { canViewOrderFinancials } from "../orders/orders.routes.js";
+import { compressImage } from "../media/image-compress.service.js";
 
 const cartonSchema=z.object({productId:z.string().uuid(),warehouseId:z.string().uuid(),locationId:z.string().uuid(),quantity:z.number().nonnegative(),barcode:z.string().trim().max(120).nullable().optional(),weight:z.number().nonnegative().nullable().optional(),batchCode:z.string().trim().max(100).nullable().optional(),status:z.enum(["OPEN","SEALED","PARTIAL"]).default("OPEN")});
 const deliverySchema=z.object({orderId:z.string().uuid().optional(),customerId:z.string().uuid().optional(),destination:z.string().trim().min(2).max(200),notes:z.string().trim().max(500).nullable().optional(),deliveryValue:z.number().nonnegative().nullable().optional(),totalWeight:z.number().nonnegative().nullable().optional(),pieceCount:z.number().nonnegative().nullable().optional(),sampleQuantity:z.number().nonnegative().nullable().optional(),details:z.string().trim().max(2000).nullable().optional(),officerName:z.string().trim().min(1).max(120).nullable().optional(),receiverName:z.string().trim().min(1).max(120).nullable().optional(),lines:z.array(z.object({orderItemId:z.string().uuid().optional(),productId:z.string().uuid().optional(),warehouseId:z.string().uuid().optional(),locationId:z.string().uuid().optional(),itemName:z.string().trim().min(1).max(200).optional(),displayName:z.string().trim().min(1).max(200).optional(),quantity:z.number().positive(),cartonCode:z.string().trim().max(100).nullable().optional(),cartonWeight:z.number().nonnegative().nullable().optional(),pieceCount:z.number().nonnegative().nullable().optional(),sampleQuantity:z.number().nonnegative().nullable().optional(),details:z.string().trim().max(1000).nullable().optional()})).min(1).max(100)});
@@ -435,6 +436,58 @@ async function receiptStockAvailable(client: import("pg").PoolClient, input: {
    return d.rows[0];
   });
   return reply.code(201).send({data:redactDeliveryValue(row,canViewFinancials)});
+ });
+
+ // Delivery note photos: proof of the cartons that left the factory. They are kept with
+ // the note, shown to the customer in the portal, and never drawn on the printed note.
+ const deliveryPhotoUpload = z.object({photos: z.array(z.object({dataBase64: z.string().min(16), mimeType: z.string().trim().max(80), filename: z.string().trim().max(200).optional()})).min(1).max(6)});
+ const DELIVERY_PHOTO_TYPES = ["image/jpeg","image/png","image/webp"];
+ const MAX_DELIVERY_PHOTO_BYTES = 5 * 1024 * 1024;
+
+ app.get("/api/delivery-permissions/:id/photos",{preHandler:[authenticateRequest,requireAnyPermission(["deliveries.view","all"],["deliveries.create","all"])]},async(request)=>{
+  const id=(request.params as {id:string}).id;
+  const r=await pool.query("SELECT id,filename,mime_type,byte_size,created_at FROM delivery_note_photos WHERE delivery_permission_id=$1 ORDER BY created_at",[id]);
+  return {data:r.rows};
+ });
+
+ app.post("/api/delivery-permissions/:id/photos",{preHandler:[authenticateRequest,requireAnyPermission(["deliveries.create","all"],["deliveries.release","all"])],bodyLimit:12*1024*1024},async(request,reply)=>{
+  const id=(request.params as {id:string}).id;
+  const parsed=deliveryPhotoUpload.safeParse(request.body);
+  if(!parsed.success)throw new AppError("VALIDATION_ERROR","بيانات صور إذن التسليم غير صحيحة",422);
+  const saved=await withTransaction(async client=>{
+   const note=await client.query("SELECT id,status FROM delivery_permissions WHERE id=$1 FOR UPDATE",[id]);
+   if(!note.rowCount)throw new AppError("DELIVERY_NOT_FOUND","إذن التسليم غير موجود",404);
+   if(note.rows[0].status==="CANCELLED")throw new AppError("DELIVERY_CANCELLED","لا يمكن إضافة صور لإذن ملغى",409);
+   const out:unknown[]=[];
+   for(const photo of parsed.data.photos){
+    const mime=(photo.mimeType.split(";")[0]??"").trim().toLowerCase();
+    if(!DELIVERY_PHOTO_TYPES.includes(mime))throw new AppError("UNSUPPORTED_IMAGE","صيغة الصورة غير مدعومة. المسموح JPG أو PNG أو WebP",422);
+    const decoded=Buffer.from(photo.dataBase64,"base64");
+    if(!decoded.length)throw new AppError("EMPTY_IMAGE","ملف الصورة فارغ",422);
+    if(decoded.length>MAX_DELIVERY_PHOTO_BYTES)throw new AppError("IMAGE_TOO_LARGE","حجم الصورة أكبر من ٥ ميجابايت",413);
+    const stored=await compressImage({content:decoded,mimeType:mime});
+    const row=await client.query("INSERT INTO delivery_note_photos(delivery_permission_id,filename,mime_type,byte_size,uploaded_by) VALUES($1,$2,$3,$4,$5) RETURNING id,filename,mime_type,byte_size,created_at",[id,photo.filename??null,stored.mimeType,stored.content.length,request.user!.userId]);
+    await client.query("INSERT INTO delivery_note_photo_content(photo_id,content) VALUES($1,$2)",[row.rows[0].id,stored.content]);
+    out.push(row.rows[0]);
+   }
+   await writeAudit(client,{actorUserId:request.user!.userId,actorEmployeeId:request.user!.employeeId,action:"upload_photos",module:"warehouse",entityType:"delivery_permission",entityId:id,afterData:{photos:out},ipAddress:request.ip,userAgent:request.headers["user-agent"]??null});
+   return out;
+  });
+  return reply.code(201).send({data:saved});
+ });
+
+ app.delete("/api/delivery-permissions/photos/:photoId",{preHandler:[authenticateRequest,requireAnyPermission(["deliveries.create","all"],["deliveries.release","all"])]},async(request)=>{
+  const photoId=(request.params as {photoId:string}).photoId;
+  const r=await pool.query("DELETE FROM delivery_note_photos WHERE id=$1 RETURNING delivery_permission_id",[photoId]);
+  if(!r.rowCount)throw new AppError("PHOTO_NOT_FOUND","الصورة غير موجودة",404);
+  return {data:{ok:true}};
+ });
+
+ app.get("/api/delivery-permissions/photos/:photoId/content",{preHandler:[authenticateRequest,requireAnyPermission(["deliveries.view","all"],["deliveries.create","all"])]},async(request,reply)=>{
+  const photoId=(request.params as {photoId:string}).photoId;
+  const r=await pool.query("SELECT p.mime_type,c.content FROM delivery_note_photos p JOIN delivery_note_photo_content c ON c.photo_id=p.id WHERE p.id=$1",[photoId]);
+  if(!r.rowCount)throw new AppError("PHOTO_NOT_FOUND","الصورة غير موجودة",404);
+  return reply.header("content-type",r.rows[0].mime_type).header("cache-control","private, max-age=300").send(r.rows[0].content);
  });
 
  app.post("/api/delivery-permissions/:id/release",{preHandler:[authenticateRequest,requirePermission("deliveries.release")]},async(request)=>{
