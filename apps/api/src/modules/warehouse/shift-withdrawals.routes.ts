@@ -124,10 +124,23 @@ function pickCurrentShift(shifts:AssignedShift[]):string|null{
 }
 
 export async function shiftWithdrawalRoutes(app:FastifyInstance){
- app.get("/api/shift-withdrawals",{preHandler:[authenticateRequest,requirePermission("warehouse.view")]},async(request)=>{
+ // A worker who records withdrawals but cannot view the warehouse sees only their own:
+ // the permission decides the scope on the server, not a hidden button on the screen.
+ async function canViewAllWithdrawals(userId:string):Promise<boolean>{
+  const client=await pool.connect();
+  try{return await hasPermission(client,userId,"warehouse.view","all")}finally{client.release()}
+ }
+
+ app.get("/api/shift-withdrawals",{preHandler:[authenticateRequest,requireAnyPermission(["warehouse.view","all"],["warehouse.shift_withdrawal.create","all"])]},async(request)=>{
   const parsed=z.object({limit:z.coerce.number().int().min(1).max(300).default(300),offset:z.coerce.number().int().nonnegative().default(0)}).safeParse(request.query);
   if(!parsed.success)throw new AppError("VALIDATION_ERROR","بيانات ترقيم صفحات مسحوبات الورديات غير صحيحة",422);
   const {limit,offset}=parsed.data;
+  const viewAll=await canViewAllWithdrawals(request.user!.userId);
+  // The list query numbers its own parameters ($1,$2 for paging), so the scope gets $3/$4
+  // there and $1/$2 in the count query, which takes the scope alone.
+  const scopeSql=viewAll?"":" WHERE (sw.created_by=$3 OR sw.employee_id=$4)";
+  const countScopeSql=viewAll?"":" WHERE (sw.created_by=$1 OR sw.employee_id=$2)";
+  const scopeParams:unknown[]=viewAll?[]:[request.user!.userId,request.user!.employeeId??"00000000-0000-0000-0000-000000000000"];
   const [r,totalResult]=await Promise.all([
    pool.query(`
     SELECT sw.id,sw.code,sw.withdrawal_date,sw.created_at,sw.notes,
@@ -146,16 +159,16 @@ export async function shiftWithdrawalRoutes(app:FastifyInstance){
       LEFT JOIN users cu ON cu.id=sw.created_by
       LEFT JOIN shift_withdrawal_lines l ON l.withdrawal_id=sw.id
       LEFT JOIN products p ON p.id=l.product_id
-     GROUP BY sw.id,s.code,s.name,e.code,e.full_name,o.code,o.order_name,cu.username,cu.code
+     ${scopeSql} GROUP BY sw.id,s.code,s.name,e.code,e.full_name,o.code,o.order_name,cu.username,cu.code
      ORDER BY sw.withdrawal_date DESC,sw.created_at DESC,sw.id DESC
-     LIMIT $1 OFFSET $2`,[limit,offset]),
-   pool.query("SELECT COUNT(*)::int AS total FROM shift_withdrawals")
+     LIMIT $1 OFFSET $2`,[limit,offset,...scopeParams]),
+   pool.query("SELECT COUNT(*)::int AS total FROM shift_withdrawals sw"+countScopeSql,scopeParams)
   ]);
   const total=Number(totalResult.rows[0]?.total||0);
   return {data:r.rows,pagination:{limit,offset,total,hasMore:offset+r.rows.length<total}};
  });
 
- app.get("/api/shift-withdrawals/:id",{preHandler:[authenticateRequest,requirePermission("warehouse.view")]},async(request)=>{
+ app.get("/api/shift-withdrawals/:id",{preHandler:[authenticateRequest,requireAnyPermission(["warehouse.view","all"],["warehouse.shift_withdrawal.create","all"])]},async(request)=>{
   const id=(request.params as {id:string}).id;
   const header=await pool.query(`
     SELECT sw.*,s.code AS shift_code,s.name AS shift_name,e.full_name AS employee_name,
@@ -167,6 +180,8 @@ export async function shiftWithdrawalRoutes(app:FastifyInstance){
       LEFT JOIN users cu ON cu.id=sw.created_by
      WHERE sw.id=$1`,[id]);
   if(!header.rowCount)throw new AppError("WITHDRAWAL_NOT_FOUND","مسحوب الوردية غير موجود",404);
+  if(!(await canViewAllWithdrawals(request.user!.userId))&&header.rows[0].created_by!==request.user!.userId&&header.rows[0].employee_id!==(request.user!.employeeId??null))
+   throw new AppError("WITHDRAWAL_NOT_FOUND","مسحوب الوردية غير موجود",404);
   const lines=await pool.query(`
     SELECT l.*,p.code AS product_code,p.name AS product_name,w.name AS warehouse_name,
            u.name AS unit_name

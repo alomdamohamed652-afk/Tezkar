@@ -19,6 +19,9 @@ type Row={id:string;code:string;withdrawal_date:string;created_at?:string;shift_
 
 export default function ShiftWithdrawalsPage(){
  const {has}=usePermissions();
+ // The warehouse view permission decides whether this screen shows everyone's withdrawals
+ // or only the ones this account recorded. The server applies the same scope.
+ const canViewAll=has("warehouse.view");
  const [shifts,setShifts]=useState<Item[]>([]),[employees,setEmployees]=useState<Employee[]>([]),[assignedEmployees,setAssignedEmployees]=useState<Employee[]>([]),[products,setProducts]=useState<Product[]>([]),[warehouses,setWarehouses]=useState<Warehouse[]>([]),[stock,setStock]=useState<Stock[]>([]),[orders,setOrders]=useState<Order[]>([]),[orderStages,setOrderStages]=useState<OrderStage[]>([]),[rows,setRows]=useState<Row[]>([]),[totalRows,setTotalRows]=useState(0),[loadingMore,setLoadingMore]=useState(false);
  const [shiftId,setShiftId]=useState(""),[employeeId,setEmployeeId]=useState(""),[orderId,setOrderId]=useState(""),[orderStageId,setOrderStageId]=useState(""),[date,setDate]=useState(new Date().toISOString().slice(0,10)),[notes,setNotes]=useState("");
  const [lines,setLines]=useState<Line[]>([{productId:"",warehouseId:"",quantity:"",notes:""}]),[error,setError]=useState(""),[saving,setSaving]=useState(false),[loadingEmployees,setLoadingEmployees]=useState(false),[ctx,setCtx]=useState<Ctx|null>(null),[manual,setManual]=useState(false);
@@ -27,9 +30,11 @@ export default function ShiftWithdrawalsPage(){
  async function load(){
   try{
    const soft=<T,>(promise:Promise<{data:T[]}>)=>promise.catch(()=>({data:[] as T[]}));
+   // A worker account may not hold every lookup permission. Each lookup is optional, so a
+   // refused one leaves an empty picker instead of hiding the whole screen.
    const [s,e,p,w,st,o,os,r,c]=await Promise.all([
-    soft(api<{data:Item[]}>("/api/shifts")),soft(api<{data:Employee[]}>("/api/employees")),api<{data:Product[]}>("/api/products"),
-    api<{data:Warehouse[]}>("/api/warehouses"),api<{data:Stock[]}>("/api/warehouse/stock"),api<{data:Order[]}>("/api/orders"),soft(api<{data:OrderStage[]}>("/api/order-stages")),
+    soft(api<{data:Item[]}>("/api/shifts")),soft(api<{data:Employee[]}>("/api/employees")),soft(api<{data:Product[]}>("/api/products")),
+    soft(api<{data:Warehouse[]}>("/api/warehouses")),soft(api<{data:Stock[]}>("/api/warehouse/stock")),soft(api<{data:Order[]}>("/api/orders")),soft(api<{data:OrderStage[]}>("/api/order-stages")),
     api<{data:Row[];pagination?:{total:number}}>("/api/shift-withdrawals?limit=300&offset=0"),
     api<{data:Ctx}>("/api/shift-withdrawals/context").then(x=>x.data).catch(()=>null)
    ]);
@@ -144,8 +149,8 @@ export default function ShiftWithdrawalsPage(){
     <div className="form-actions"><button type="button" className="secondary-btn" onClick={add}>إضافة صنف</button><button className="primary-button" disabled={saving||(auto?(!shiftId):(!shiftId||!employeeId))||!orderId||lines.some(x=>!x.productId||!x.warehouseId||!x.quantity||Number(x.quantity)>stockQuantity(x))}>{saving?"جارٍ الحفظ...":"تسجيل المسحوبات"}</button></div>
    </form>}
 
-   <section className="card"><div className="card-header"><h2 className="card-title">سجل مسحوبات الورديات</h2><span className="count-badge">{filteredRows.length} / {rows.length}</span></div>
-    <div className="card-body">
+   <section className="card"><div className="card-header"><h2 className="card-title">{canViewAll?"سجل مسحوبات الورديات":"مسحوباتي"}</h2><span className="count-badge">{filteredRows.length} / {rows.length}</span></div>
+    {canViewAll&&<div className="card-body">
      <h3 className="card-title">فلاتر البحث</h3>
      <div className="form-grid">
       <label>من تاريخ<input type="date" value={filterFrom} onChange={e=>setFilterFrom(e.target.value)}/></label>
@@ -158,10 +163,9 @@ export default function ShiftWithdrawalsPage(){
       <label>الصنف<input value={filterProduct} onChange={e=>setFilterProduct(e.target.value)} placeholder="ابحث باسم الصنف"/></label>
       <label>البيان أو الكود<input value={filterDescription} onChange={e=>setFilterDescription(e.target.value)} placeholder="ابحث في الملاحظات والبيان"/></label>
      </div>
-     <div className="form-actions"><button type="button" className="secondary-btn" onClick={()=>{setFilterFrom("");setFilterTo("");setFilterTimeFrom("");setFilterTimeTo("");setFilterShift("ALL");setFilterEmployee("ALL");setFilterOrder("ALL");setFilterProduct("");setFilterDescription("")}}>مسح الفلاتر</button></div>
-    </div>
-    <div className="table-wrap"><table><thead><tr><th>الكود</th><th>التاريخ</th><th>الوقت</th><th>الوردية</th><th>الموظف المسؤول</th><th>سجّله</th><th>الطلبية</th><th>الأصناف</th><th>الإجمالي</th><th></th></tr></thead>
-     <tbody>{filteredRows.map(r=><tr key={r.id}><td className="mono strong">{r.code}</td><td>{r.withdrawal_date}</td><td>{r.created_at?new Date(r.created_at).toLocaleTimeString("ar-EG",{hour:"2-digit",minute:"2-digit"}):"—"}</td><td>{r.shift_name}</td><td>{r.employee_name||"—"}</td><td>{r.created_by_username||"—"}</td><td>{r.order_code?r.order_code+" — "+r.order_name:"—"}</td><td>{r.line_count}</td><td>{r.total_quantity}</td><td><button className="secondary-btn" onClick={()=>printWithdrawal(r)}>طباعة</button></td></tr>)}{!filteredRows.length&&<tr><td colSpan={10}>لا توجد مسحوبات مطابقة للفلاتر.</td></tr>}</tbody>
+     <div className="form-actions"><button type="button" className="secondary-btn" onClick={()=>{setFilterFrom("");setFilterTo("");setFilterTimeFrom("");setFilterTimeTo("");setFilterShift("ALL");setFilterEmployee("ALL");setFilterOrder("ALL");setFilterProduct("");setFilterDescription("")}}>مسح الفلاتر</button></div></div>}
+    <div className="table-wrap"><table><thead><tr><th>الكود</th><th>التاريخ</th><th>الوقت</th><th>الوردية</th>{canViewAll&&<><th>الموظف المسؤول</th><th>سجّله</th></>}<th>الطلبية</th><th>الأصناف</th><th>الإجمالي</th><th></th></tr></thead>
+     <tbody>{filteredRows.map(r=><tr key={r.id}><td className="mono strong">{r.code}</td><td>{r.withdrawal_date}</td><td>{r.created_at?new Date(r.created_at).toLocaleTimeString("ar-EG",{hour:"2-digit",minute:"2-digit"}):"—"}</td><td>{r.shift_name}</td>{canViewAll&&<><td>{r.employee_name||"—"}</td><td>{r.created_by_username||"—"}</td></>}<td>{r.order_code?r.order_code+" — "+r.order_name:"—"}</td><td>{r.line_count}</td><td>{r.total_quantity}</td><td><button className="secondary-btn" onClick={()=>printWithdrawal(r)}>طباعة</button></td></tr>)}{!filteredRows.length&&<tr><td colSpan={canViewAll?10:8}>{canViewAll?"لا توجد مسحوبات مطابقة للفلاتر.":"لسه مفيش مسحوبات مسجلة باسمك."}</td></tr>}</tbody>
     </table></div>
     {rows.length<totalRows&&<div className="form-actions"><button type="button" className="secondary-btn" onClick={()=>void loadMore()} disabled={loadingMore}>{loadingMore?"جارٍ تحميل المزيد...":"تحميل المزيد من السجل"}</button><span className="form-hint">تم تحميل {rows.length} من إجمالي {totalRows} مسحوب</span></div>}
    </section>
