@@ -9,11 +9,12 @@ import { writeAudit } from "../audit/audit.service.js";
 import { assertAccountingPeriodOpen } from "../accounting/period-lock.service.js";
 
 const line=z.object({
-  productId:z.string().uuid(),
+  productId:z.string().uuid().optional(),
+  barcode:z.string().trim().min(1).max(120).optional(),
   warehouseId:z.string().uuid(),
   quantity:z.number().positive(),
   notes:z.string().trim().max(300).nullable().optional()
-});
+}).refine(item=>Boolean(item.productId||item.barcode),{message:"كل سطر يحتاج صنفًا أو باركود"});
 
 const schema=z.object({
   shiftId:z.string().uuid().optional(),
@@ -213,7 +214,22 @@ export async function shiftWithdrawalRoutes(app:FastifyInstance){
    }
    // Use the same product-first lock order as warehouse receipts/movements.
    // Lock all products in a deterministic order before locking FIFO lots or balances.
-   const productIds=[...new Set(p.data.lines.map(item=>item.productId))].sort();
+   // A scanned barcode is resolved on the server, so a hand-edited request cannot
+   // withdraw one product while the screen shows another.
+   const resolvedLines:{productId:string;warehouseId:string;quantity:number;notes?:string|null}[]=[];
+   for(const item of p.data.lines){
+     let productId=item.productId??null;
+     if(item.barcode){
+       const byBarcode=await client.query("SELECT id FROM products WHERE barcode=$1 AND is_active=TRUE AND track_inventory=TRUE",[item.barcode]);
+       if(!byBarcode.rowCount)throw new AppError("BARCODE_NOT_FOUND","لا يوجد صنف بهذا الباركود",422);
+       const scannedId=byBarcode.rows[0].id as string;
+       if(productId&&productId!==scannedId)throw new AppError("BARCODE_MISMATCH","الباركود الممسوح لا يطابق الصنف المحدد",409);
+       productId=scannedId;
+     }
+     if(!productId)throw new AppError("PRODUCT_REQUIRED","كل سطر يحتاج صنفًا أو باركود",422);
+     resolvedLines.push({productId,warehouseId:item.warehouseId,quantity:item.quantity,notes:item.notes??null});
+   }
+   const productIds=[...new Set(resolvedLines.map(item=>item.productId))].sort();
    const lockedProducts=await client.query(
      "SELECT id FROM products WHERE id=ANY($1::uuid[]) AND is_active=TRUE AND track_inventory=TRUE ORDER BY id FOR UPDATE",
      [productIds]
@@ -254,7 +270,7 @@ export async function shiftWithdrawalRoutes(app:FastifyInstance){
      [shiftId,p.data.withdrawalDate??new Date().toISOString().slice(0,10),employeeId,p.data.orderId??null,p.data.orderStageId??null,p.data.notes??null,request.user!.userId]
    );
 
-   for(const item of p.data.lines){
+   for(const item of resolvedLines){
     const product=await client.query("SELECT id,unit_id FROM products WHERE id=$1 AND is_active=TRUE AND track_inventory=TRUE",[item.productId]);
     if(!product.rowCount)throw new AppError("PRODUCT_NOT_FOUND","الصنف غير موجود أو غير متابع مخزنيًا",422);
     const warehouse=await client.query("SELECT id FROM warehouses WHERE id=$1 AND is_active=TRUE",[item.warehouseId]);
