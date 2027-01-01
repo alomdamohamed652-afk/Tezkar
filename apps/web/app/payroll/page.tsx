@@ -202,7 +202,10 @@ export default function PayrollPage(){
   }catch(e){showFail(e,"تعذر اعتماد مسير الرواتب.");await load(true)}
   finally{setBusy(false)}
  }
- async function generate(){setBusy(true);setError("");setNotice("");try{const r=await api<{data:{generatedItems:number}}>("/api/payroll/generate",{method:"POST",body:JSON.stringify({month})});setNotice("تم تجهيز مسير الشهر. عدد بنود الرواتب: "+r.data.generatedItems);await load()}catch(e){setError(e instanceof Error?e.message:"تعذر إنشاء مسير الرواتب")}finally{setBusy(false)}}
+ async function generate(){setBusy(true);setError("");setNotice("");try{const r=await api<{data:{generatedItems:number;skippedEmployees?:{code:string;full_name:string}[]}}>("/api/payroll/generate",{method:"POST",body:JSON.stringify({month})});
+   const skipped=r.data.skippedEmployees??[];
+   setNotice("تم تجهيز مسير الشهر. عدد بنود الرواتب: "+r.data.generatedItems+(skipped.length?` — ${skipped.length} موظف نشط مش داخل المسير لأن مفيش له راتب مسجل: `+skipped.slice(0,6).map(x=>x.full_name).join("، ")+(skipped.length>6?" وغيرهم":""):""));
+await load()}catch(e){setError(e instanceof Error?e.message:"تعذر إنشاء مسير الرواتب")}finally{setBusy(false)}}
  async function showPaymentHistory(item:PayrollItem){setHistoryTarget(item);setPaymentHistory([]);setHistoryLoading(true);setError("");try{const result=await api<{data:PayrollPayment[]}>("/api/payroll/items/"+item.id+"/payments");setPaymentHistory(result.data)}catch(e){setError(e instanceof Error?e.message:"تعذر تحميل سجل صرف الراتب")}finally{setHistoryLoading(false)}}
  async function refreshCustodyHolders(date:string){
   setCustodyLoading(true);
