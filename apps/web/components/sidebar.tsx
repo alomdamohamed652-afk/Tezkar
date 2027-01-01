@@ -27,6 +27,7 @@ const groups:NavGroup[]=[
  {label:"الإنتاج",items:[
   {icon:"◌",label:"رؤساء الورديات",href:"/shift-leaders",permissions:["shifts.view"]},
   {icon:"◫",label:"إنتاج العمال",href:"/production",permissions:["production.view"]},
+  {icon:"◪",label:"إنتاج الموظفين",href:"/staff-production",permissions:["production.create","production.view"]},
   {icon:"◉",label:"إنتاجي",href:"/my-production",permissions:["production.view_own"]},
   {icon:"★",label:"قواعد البونص التلقائي",href:"/production/bonus-rules",permissions:["production.bonus_rules.view"]}
  ]},

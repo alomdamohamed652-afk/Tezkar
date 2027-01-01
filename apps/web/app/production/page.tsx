@@ -25,9 +25,12 @@ const weekStartKey=(key:string)=>{const d=new Date(key+"T12:00:00");d.setDate(d.
 
 const statusLabel:Record<string,string>={PENDING:"معلق",APPROVED:"معتمد",REJECTED:"مرفوض",CANCELLED:"ملغي"};
 
-export default function ProductionPage(){
+// The same production screen serves the office and the shop floor. `showMoney={false}`
+// renders it for a worker: the money columns and the bonus/deduction box are never put in
+// the DOM at all, so nothing has to be hidden with CSS and nothing leaks in the HTML.
+export function ProductionScreen({showMoney=true}:{showMoney?:boolean}){
  const {has,session}=usePermissions();
- const canViewProductionFinancials=has("worker_payments.pay");
+ const canViewProductionFinancials=showMoney&&has("worker_payments.pay");
  const canSettleWorkers=has("worker_payments.pay");
  const canAddLegacyExpense=has("finance.expenses.create");
  const [employees,setEmployees]=useState<Employee[]>([]),[orders,setOrders]=useState<Order[]>([]),[allOrders,setAllOrders]=useState<Order[]>([]),[products,setProducts]=useState<Item[]>([]),[stages,setStages]=useState<Item[]>([]),[shifts,setShifts]=useState<Shift[]>([]),[shiftLeaders,setShiftLeaders]=useState<ShiftLeader[]>([]),[orderStages,setOrderStages]=useState<OrderStage[]>([]),[productionTypes,setProductionTypes]=useState<ProductionType[]>([]),[entries,setEntries]=useState<Entry[]>([]);
@@ -445,7 +448,7 @@ export default function ProductionPage(){
     <div className="form-hint" style={{gridColumn:"1/-1"}}>وجهة التخزين تُحدد تلقائيًا حسب مرحلة الطلب؛ لا يتم اختيار مخزن يدويًا عند تسجيل الإنتاج.</div>
     {resolvedMethod==="PERCENTAGE"&&<label>قيمة الأساس <span className="optional">(لأجر النسبة)</span><input inputMode="decimal" value={baseAmount} onChange={e=>setBaseAmount(e.target.value)} required/></label>}
     {resolvedMethod==="PER_HOUR"&&<label>عدد الساعات <span className="optional">(لأجر الساعة)</span><input inputMode="decimal" value={hoursWorked} onChange={e=>setHoursWorked(e.target.value)} required/></label>}
-    {(has("production.adjustments.create")||has("production.entry_adjust"))&&<div className="production-adjustment-box">
+    {showMoney&&(has("production.adjustments.create")||has("production.entry_adjust"))&&<div className="production-adjustment-box">
       <div className="production-adjustment-title">تعديل مستحق الإنتاج <span>اختياري</span></div>
       <div className="production-adjustment-grid">
         <label>بونص<input inputMode="decimal" value={bonusAmount} onChange={e=>setBonusAmount(e.target.value)} placeholder="٠"/></label>
@@ -498,3 +501,5 @@ export default function ProductionPage(){
   {duplicateProductionPending&&<div className="modal-backdrop" role="presentation"><section className="modal-card" role="dialog" aria-modal="true" aria-labelledby="duplicate-worker-production-title"><h2 id="duplicate-worker-production-title" className="card-title">تأكيد تكرار تسجيل الإنتاج</h2><p style={{whiteSpace:"pre-wrap"}}>{duplicateProductionMessage} لو دي عملية جديدة فعلًا اضغط «استمرار»، ولو احتمال تكرار اضغط «إلغاء» وراجع السجل.</p><div className="form-actions"><button type="button" className="secondary-btn" disabled={saving} onClick={()=>{setDuplicateProductionPending(false);setDuplicateProductionMessage("")}}>إلغاء العملية</button><button type="button" className="danger-button" disabled={saving} onClick={()=>void submit({preventDefault:()=>{}} as unknown as FormEvent,true)}>{saving?"جارٍ التسجيل...":"استمرار وتسجيل رغم التحذير"}</button></div></section></div>}
  </section></main></div>;
 }
+
+export default function ProductionPage(){return <ProductionScreen/>}
