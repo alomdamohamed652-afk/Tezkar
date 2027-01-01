@@ -225,7 +225,8 @@ export async function orderRoutes(app: FastifyInstance) {
       `SELECT o.id,o.code,o.order_name,o.customer_name,o.order_date,o.delivery_start_date,o.due_date,o.last_delivery_date,o.status,o.notes,o.contract_value,
               COALESCE((SELECT COUNT(*)::int FROM production_order_lines ol WHERE ol.order_id=o.id),0) AS line_count,
               COALESCE((SELECT SUM(ol.quantity) FROM production_order_lines ol WHERE ol.order_id=o.id),0) AS ordered_quantity,
-              COALESCE((SELECT SUM(os.completed_quantity) FROM order_stages os WHERE os.order_id=o.id AND os.status <> 'CANCELLED' AND (os.is_final_product=TRUE OR (NOT EXISTS(SELECT 1 FROM order_stages f WHERE f.order_id=o.id AND f.is_final_product=TRUE AND f.status <> 'CANCELLED') AND os.sequence_no=(SELECT MAX(os2.sequence_no) FROM order_stages os2 WHERE os2.order_id=o.id AND os2.status <> 'CANCELLED')))),0) AS completed_quantity
+              COALESCE((SELECT SUM(os.completed_quantity) FROM order_stages os WHERE os.order_id=o.id AND os.status <> 'CANCELLED' AND (os.is_final_product=TRUE OR (NOT EXISTS(SELECT 1 FROM order_stages f WHERE f.order_id=o.id AND f.is_final_product=TRUE AND f.status <> 'CANCELLED') AND os.sequence_no=(SELECT MAX(os2.sequence_no) FROM order_stages os2 WHERE os2.order_id=o.id AND os2.status <> 'CANCELLED')))),0) AS completed_quantity,
+              COALESCE((SELECT SUM(l.quantity) FROM delivery_permission_lines l JOIN delivery_permissions d ON d.id=l.delivery_permission_id WHERE d.order_id=o.id AND d.status='RELEASED'),0) AS delivered_quantity
          FROM production_orders o
          ${where}
         ORDER BY o.created_at DESC

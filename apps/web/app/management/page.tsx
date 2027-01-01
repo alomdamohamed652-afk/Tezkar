@@ -10,7 +10,7 @@ type Sample={id:string;code:string;status:string;quantity:string|number;produced
 type Note={id:string;code:string;destination:string;status:string;created_at:string;order_code?:string|null};
 type ProductionRow={id:string;code:string;employee_name:string|null;employee_id?:string|null;product_name:string;quantity:string|number;work_date:string;status:string};
 type PayrollEmployee={id:string;salary_profile_id:string|null};
-type Order={id:string;code:string;order_name:string|null;customer_name:string|null;status:string;due_date?:string|null;ordered_quantity?:string|number;produced_quantity?:string|number;achieved_quantity?:string|number;completed_quantity?:string|number;remaining_quantity?:string|number};
+type Order={id:string;code:string;order_name:string|null;customer_name:string|null;status:string;due_date?:string|null;ordered_quantity?:string|number;produced_quantity?:string|number;achieved_quantity?:string|number;completed_quantity?:string|number;delivered_quantity?:string|number;remaining_quantity?:string|number};
 
 const orderStatus:Record<string,string>={DRAFT:"مسودة",PLANNED:"مخططة",IN_PROGRESS:"قيد التنفيذ",COMPLETED:"منتهية",CANCELLED:"ملغاة"};
 const sampleStatus:Record<string,string>={PENDING_APPROVAL:"بانتظار موافقة",IN_PROGRESS:"قيد التجهيز",DELIVERED:"تم التسليم",CANCELLED:"ملغاة"};
@@ -53,7 +53,6 @@ export default function ManagementPage(){
  const readyNotes=useMemo(()=>notes.filter(note=>note.status==="READY"),[notes]);
  // Every order gets its own card, not a table row: the running ones first, then the planned
  // ones, then what is finished, so the board reads like the order itself.
- const finished=useMemo(()=>orders.filter(order=>order.status==="COMPLETED").slice(0,6),[orders]);
  const orderCards=useMemo(()=>{
   const rank:Record<string,number>={IN_PROGRESS:0,PLANNED:1,DRAFT:2,COMPLETED:3,CANCELLED:4};
   return orders.filter(order=>order.status!=="CANCELLED").slice().sort((a,b)=>(rank[a.status]??5)-(rank[b.status]??5)).slice(0,24);
@@ -99,6 +98,7 @@ export default function ManagementPage(){
      {orderCards.map(order=>{
       const ordered=num(order.ordered_quantity);
       const produced=num(order.produced_quantity??order.achieved_quantity??order.completed_quantity);
+      const delivered=num(order.delivered_quantity);
       const remaining=Math.max(0,ordered-produced);
       const percent=ordered>0?Math.min(100,Math.round((produced/ordered)*100)):0;
       // due_date arrives either as a plain day or as a full timestamp, and an unparseable one used
@@ -115,8 +115,9 @@ export default function ManagementPage(){
        </div>
        <div className="mgmt-order-meta"><span>{order.customer_name||"—"}</span><span className="mgmt-sep">·</span><bdi className="mgmt-code">{order.code}</bdi></div>
        <div className="mgmt-order-figures">
-        <div><span>الكمية</span><b>{formatQuantity(ordered)}</b></div>
-        <div><span>المنتج</span><b>{formatQuantity(produced)}</b></div>
+        <div><span>المطلوبة</span><b>{formatQuantity(ordered)}</b></div>
+        <div><span>تم إنتاج</span><b>{formatQuantity(produced)}</b></div>
+        <div><span>تم تسليم</span><b>{formatQuantity(delivered)}</b></div>
         <div><span>المتبقي</span><b>{formatQuantity(remaining)}</b></div>
        </div>
        <div className="mgmt-progress-row">

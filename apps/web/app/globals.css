@@ -1578,7 +1578,7 @@ html[data-theme="dark"] .dp-chip.on{color:var(--text,#e2e8f0);border-color:rgba(
 .toast-success .toast-progress{color:#16a34a}.toast-error .toast-progress{color:#dc2626;animation-duration:6.5s}.toast-warning .toast-progress{color:#d97706;animation-duration:6.5s}.toast-info .toast-progress{color:#2563eb}
 @keyframes toast-enter{from{opacity:0;transform:translateY(-8px) scale(.98)}to{opacity:1;transform:translateY(0) scale(1)}}
 @keyframes toast-progress{from{transform:scaleX(1)}to{transform:scaleX(0)}}
-@media(max-width:640px){.toast-viewport{top:10px;right:10px;width:calc(100vw - 20px)}.toast-item{padding:12px 11px 14px}}
+@media(max-width:640px){.toast-viewport{top:auto;bottom:14px;right:10px;width:calc(100vw - 20px)}.toast-item{padding:12px 11px 14px}}
 @media(prefers-reduced-motion:reduce){.toast-item{animation:none}.toast-progress{animation:none;display:none}}
 
 
@@ -3721,10 +3721,11 @@ html[data-theme="dark"] .emp-picker-row.is-selected{background:var(--surface-3)}
 .mgmt-order-meta{display:flex;flex-wrap:wrap;align-items:center;gap:6px;font-size:11.5px;color:var(--muted)}
 .mgmt-sep{color:var(--muted-2)}
 .mgmt-code{font-family:ui-monospace,"Segoe UI",Consolas,monospace;font-size:11px;font-weight:700;color:var(--ink-2);letter-spacing:.2px;unicode-bidi:isolate}
-.mgmt-order-figures{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;padding:8px 0 7px;border-top:1px solid var(--border);border-bottom:1px solid var(--border)}
+.mgmt-order-figures{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:4px;padding:8px 0 7px;border-top:1px solid var(--border);border-bottom:1px solid var(--border)}
+.mgmt-order-figures>div+div{border-inline-start:1px solid var(--border)}
 .mgmt-order-figures>div{display:flex;flex-direction:column;gap:1px;text-align:center}
-.mgmt-order-figures span{font-size:10.5px;font-weight:600;color:var(--muted-2)}
-.mgmt-order-figures b{font-size:14px;font-weight:800;color:var(--ink);font-variant-numeric:tabular-nums}
+.mgmt-order-figures span{font-size:10px;font-weight:600;color:var(--muted-2);white-space:nowrap}
+.mgmt-order-figures b{font-size:13px;font-weight:800;color:var(--ink);font-variant-numeric:tabular-nums;white-space:nowrap}
 .mgmt-progress-row{display:flex;align-items:center;gap:8px}
 .mgmt-progress{flex:1 1 auto;height:6px;border-radius:999px;background:var(--surface-3);overflow:hidden}
 .mgmt-progress i{display:block;height:100%;border-radius:999px}
