@@ -3701,7 +3701,14 @@ html[data-theme="dark"] .emp-picker-row.is-selected{background:var(--surface-3)}
 .mgmt-strip .mgmt-kpi .stat-value{font-size:22px;margin-top:4px}
 .mgmt-strip .mgmt-kpi .stat-note{margin-top:2px;font-size:11px}
 @media (max-width:900px){.mgmt-strips{grid-template-columns:1fr}}
-@media (max-width:560px){.mgmt-strip .mgmt-kpis{grid-template-columns:1fr}}
+@media (max-width:560px){
+ .mgmt-strip .mgmt-kpis{grid-template-columns:repeat(3,minmax(0,1fr));gap:6px}
+ .mgmt-strip .mgmt-kpi{padding:9px 8px 8px}
+ .mgmt-strip .mgmt-kpi .stat-label{font-size:10.5px;line-height:1.25;white-space:normal}
+ .mgmt-strip .mgmt-kpi .stat-value{font-size:17px;margin-top:3px}
+ .mgmt-strip .mgmt-kpi .stat-note{display:none}
+ .mgmt-strip-head{padding:0}
+}
 .mgmt-kpis{margin-bottom:18px}
 .mgmt-kpi{display:flex;flex-direction:column;gap:2px;padding:16px 18px 15px;border-radius:14px}
 .mgmt-kpi::before{width:4px;border-radius:0 4px 4px 0}
