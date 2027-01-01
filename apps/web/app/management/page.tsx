@@ -5,9 +5,9 @@ import {api,ApiError} from "../../lib/api";
 import {Sidebar} from "../../components/sidebar";
 import {formatMoney,formatQuantity} from "../../lib/format";
 
-type Summary={production:{quantity:string;entries:number};stock:{lines:number;quantity:string;value:string};canViewMoney?:boolean};
+type Summary={production:{quantity:string;entries:number};stock:{lines:number;quantity:string;value:string};pendingProduction?:number;canViewMoney?:boolean};
 type Sample={id:string;code:string;status:string;quantity:string|number;produced_quantity:string|number;ready_quantity:string|number;customer_name:string;product_name:string|null;item_name:string|null;due_date:string|null};
-type Note={id:string;code:string;destination:string;status:string;created_at:string;order_code?:string|null};
+type Note={id:string;code:string;destination:string;status:string;created_at:string;released_at?:string|null;order_code?:string|null};
 type ProductionRow={id:string;code:string;employee_name:string|null;employee_id?:string|null;product_name:string;quantity:string|number;work_date:string;status:string};
 type PayrollEmployee={id:string;salary_profile_id:string|null};
 type Order={id:string;code:string;order_name:string|null;customer_name:string|null;status:string;due_date?:string|null;ordered_quantity?:string|number;produced_quantity?:string|number;achieved_quantity?:string|number;completed_quantity?:string|number;delivered_quantity?:string|number;remaining_quantity?:string|number};
@@ -51,6 +51,16 @@ export default function ManagementPage(){
 
  const pendingSamples=useMemo(()=>samples.filter(sample=>sample.status!=="DELIVERED"&&sample.status!=="CANCELLED"),[samples]);
  const readyNotes=useMemo(()=>notes.filter(note=>note.status==="READY"),[notes]);
+ // «تم تسليم» counts the notes that actually left the warehouse today, and «متأخر» counts the
+ // orders whose due day passed while they are still open — the two numbers a manager asks for.
+ const deliveredToday=useMemo(()=>{
+  const today=new Date().toDateString();
+  return notes.filter(note=>note.status==="RELEASED"&&note.released_at&&new Date(note.released_at).toDateString()===today).length;
+ },[notes]);
+ const lateDeliveries=useMemo(()=>{
+  const today=new Date(new Date().toDateString()).getTime();
+  return orders.filter(order=>["PLANNED","IN_PROGRESS"].includes(order.status)&&order.due_date&&new Date(order.due_date).getTime()<today).length;
+ },[orders]);
  // Every order gets its own card, not a table row: the running ones first, then the planned
  // ones, then what is finished, so the board reads like the order itself.
  const orderCards=useMemo(()=>{
@@ -80,13 +90,24 @@ export default function ManagementPage(){
 
   {error&&<div className="alert error">{error}</div>}
 
-  <h2 className="mgmt-label">ملخص التشغيل</h2>
-  <section className="stats mgmt-kpis" aria-label="ملخص التشغيل">
-   <article className="card stat mgmt-kpi kpi-primary"><div className="mgmt-kpi-top"><span className="stat-label">إنتاج اليوم</span><span className="stat-note">{summary?formatQuantity(summary.production.entries)+" سجل إنتاج":"جارٍ التحميل"}</span></div><div className="stat-value">{summary?formatQuantity(summary.production.quantity):"—"}</div></article>
-   <article className="card stat mgmt-kpi kpi-accent"><div className="mgmt-kpi-top"><span className="stat-label">أذون جاهزة للخروج</span><span className="stat-note">للاطلاع والمعاينة</span></div><div className="stat-value">{formatQuantity(readyNotes.length)}</div></article>
-   <article className="card stat mgmt-kpi kpi-warning"><div className="mgmt-kpi-top"><span className="stat-label">عينات مفتوحة</span><span className="stat-note">{formatQuantity(samples.length)} عينة إجمالًا</span></div><div className="stat-value">{formatQuantity(pendingSamples.length)}</div></article>
-   <article className="card stat mgmt-kpi kpi-neutral"><div className="mgmt-kpi-top"><span className="stat-label">المخزون</span><span className="stat-note">{summary?formatQuantity(summary.stock.lines)+" صنف":""}</span></div><div className="stat-value">{summary?(summary.canViewMoney===false?"—":formatMoney(summary.stock.value)):"—"}</div></article>
-  </section>
+  <div className="mgmt-strips">
+   <section className="mgmt-strip" aria-label="شريط الإنتاج">
+    <div className="mgmt-strip-head"><h2 className="mgmt-strip-title">شريط الإنتاج</h2><span className="mgmt-strip-hint">شغل النهاردة</span></div>
+    <section className="stats mgmt-kpis">
+     <article className="card stat mgmt-kpi kpi-primary"><div className="mgmt-kpi-top"><span className="stat-label">إنتاج اليوم</span></div><div className="stat-value">{summary?formatQuantity(summary.production.quantity):"—"}</div><span className="stat-note">كمية معتمدة</span></article>
+     <article className="card stat mgmt-kpi kpi-accent"><div className="mgmt-kpi-top"><span className="stat-label">معتمد</span></div><div className="stat-value">{summary?formatQuantity(summary.production.entries):"—"}</div><span className="stat-note">سجل إنتاج</span></article>
+     <article className="card stat mgmt-kpi kpi-warning"><div className="mgmt-kpi-top"><span className="stat-label">مستني مراجعة</span></div><div className="stat-value">{summary?formatQuantity(summary.pendingProduction):"—"}</div><span className="stat-note">سجل معلق</span></article>
+    </section>
+   </section>
+   <section className="mgmt-strip" aria-label="شريط التسليم">
+    <div className="mgmt-strip-head"><h2 className="mgmt-strip-title">شريط التسليم</h2><span className="mgmt-strip-hint">أذون ومواعيد</span></div>
+    <section className="stats mgmt-kpis">
+     <article className="card stat mgmt-kpi kpi-neutral"><div className="mgmt-kpi-top"><span className="stat-label">أذون جاهزة للخروج</span></div><div className="stat-value">{formatQuantity(readyNotes.length)}</div><span className="stat-note">بانتظار الخروج</span></article>
+     <article className="card stat mgmt-kpi kpi-primary"><div className="mgmt-kpi-top"><span className="stat-label">تم تسليم</span></div><div className="stat-value">{formatQuantity(deliveredToday)}</div><span className="stat-note">إذن خرج النهاردة</span></article>
+     <article className="card stat mgmt-kpi kpi-warning"><div className="mgmt-kpi-top"><span className="stat-label">متأخر</span></div><div className="stat-value">{formatQuantity(lateDeliveries)}</div><span className="stat-note">طلبية عدّت ميعادها</span></article>
+    </section>
+   </section>
+  </div>
 
   <div className="mgmt-board">
    <section className="card mgmt-panel mgmt-panel-orders">
