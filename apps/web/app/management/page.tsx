@@ -99,7 +99,9 @@ export default function ManagementPage(){
       const ordered=num(order.ordered_quantity);
       const produced=num(order.produced_quantity??order.achieved_quantity??order.completed_quantity);
       const delivered=num(order.delivered_quantity);
-      const remaining=Math.max(0,ordered-produced);
+      // Two separate gaps: what is still missing from the plan, and what is still undelivered.
+      const remainingProduction=Math.max(0,ordered-produced);
+      const remainingDelivery=Math.max(0,ordered-delivered);
       const percent=ordered>0?Math.min(100,Math.round((produced/ordered)*100)):0;
       // due_date arrives either as a plain day or as a full timestamp, and an unparseable one used
       // to print "متبقي — يوم"; keep the day count honest instead.
@@ -118,7 +120,8 @@ export default function ManagementPage(){
         <div><span>المطلوبة</span><b>{formatQuantity(ordered)}</b></div>
         <div><span>تم إنتاج</span><b>{formatQuantity(produced)}</b></div>
         <div><span>تم تسليم</span><b>{formatQuantity(delivered)}</b></div>
-        <div><span>المتبقي</span><b>{formatQuantity(remaining)}</b></div>
+        <div className="is-gap"><span>متبقي إنتاج</span><b>{formatQuantity(remainingProduction)}</b></div>
+        <div className="is-gap"><span>متبقي تسليم</span><b>{formatQuantity(remainingDelivery)}</b></div>
        </div>
        <div className="mgmt-progress-row">
         <div className="mgmt-progress" role="progressbar" aria-label={"نسبة إنجاز "+(order.order_name||order.code)} aria-valuenow={percent} aria-valuemin={0} aria-valuemax={100}><i className={done?"is-ok":late?"is-late":"is-open"} style={{width:percent+"%"}}/></div>

@@ -244,9 +244,13 @@ export async function orderRoutes(app: FastifyInstance) {
   });
 
   app.get("/api/order-stages", { preHandler: [authenticateRequest, requirePermission("orders.view")] }, async (request) => {
-    const q=z.object({orderId:z.string().uuid().optional()}).safeParse(request.query);
+    const q=z.object({orderId:z.string().uuid().optional(),includeCompleted:z.union([z.literal("1"),z.literal("true"),z.literal("0"),z.literal("false")]).optional()}).safeParse(request.query);
     if(!q.success) throw new AppError("VALIDATION_ERROR","فلتر مراحل الطلب غير صحيح",422);
-    const params:unknown[]=[]; const where:string[]=["os.status <> 'CANCELLED'","o.status NOT IN ('COMPLETED','CANCELLED')"];
+    const params:unknown[]=[]; // Production registration still accepts a stage that already reached its plan (the extra
+    // quantity is recorded and the stage goes back to «قيد التنفيذ»), so the production screens
+    // ask for completed orders too. Every other consumer keeps the old behaviour.
+    const includeCompleted=q.data.includeCompleted==="1"||q.data.includeCompleted==="true";
+    const where:string[]=["os.status <> 'CANCELLED'",includeCompleted?"o.status <> 'CANCELLED'":"o.status NOT IN ('COMPLETED','CANCELLED')"];
     if(q.data.orderId){params.push(q.data.orderId);where.push("os.order_id=$"+params.length);}
     const r=await pool.query("SELECT os.id,os.order_id,o.code AS order_code,o.order_name,s.id AS stage_id,s.name AS stage_name,p.id AS output_product_id,p.name AS output_product_name,os.sequence_no,os.status,os.planned_quantity,os.completed_quantity,os.stage_rate,os.stage_rate_method,os.stage_rate_unit_id,os.production_type_id,os.is_final_product FROM order_stages os JOIN production_orders o ON o.id=os.order_id JOIN stages s ON s.id=os.stage_id LEFT JOIN products p ON p.id=os.output_product_id WHERE "+where.join(" AND ")+" ORDER BY o.created_at DESC,os.sequence_no",params);
     const canViewFinancials=await canViewOrderFinancials(request.user!.userId);

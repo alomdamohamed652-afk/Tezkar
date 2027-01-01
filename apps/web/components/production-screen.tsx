@@ -11,8 +11,8 @@ type Item={id:string;code:string;name:string};
 type Employee={id:string;code:string;full_name:string;is_active?:boolean};
 type Shift=Item & {rate_group_name:string};
 type ShiftLeader={id:string;shift_id:string;shift_name:string;employee_id:string;employee_name:string;assignment_type:string};
-type Order={id:string;code:string;order_name:string};
-type OrderStage={id:string;order_id:string;order_code:string;order_name:string;stage_id:string;stage_name:string;output_product_id:string|null;output_product_name:string|null;sequence_no:number;stage_rate:number|null;stage_rate_method:string|null;stage_rate_unit_id:string|null;production_type_id:string|null};
+type Order={id:string;code:string;order_name:string;status?:string};
+type OrderStage={id:string;order_id:string;order_code:string;order_name:string;stage_id:string;stage_name:string;output_product_id:string|null;output_product_name:string|null;sequence_no:number;stage_rate:number|null;stage_rate_method:string|null;stage_rate_unit_id:string|null;production_type_id:string|null;planned_quantity?:string|number|null;completed_quantity?:string|number|null;status?:string};
 type ProductionType=Item & {calculation_method:string};
 type LookupOrderStage=Omit<OrderStage,"stage_rate"|"stage_rate_unit_id">&{stage_rate?:null;stage_rate_unit_id?:null};
 type LookupData={employees:Employee[];orders:Order[];products:Item[];shifts:Shift[];shiftLeaders:ShiftLeader[];orderStages:LookupOrderStage[]};
@@ -71,7 +71,8 @@ export function ProductionScreen({showMoney=true,heading="إنتاج العما�
     canEmployees?api<{data:Employee[]}>("/api/employees"):Promise.resolve({data:lookup?.employees??[]}),
     canOrders?api<{data:Order[]}>("/api/orders"):Promise.resolve({data:lookup?.orders??[]}),
    ]);
-   setEmployees(e.data);setAllOrders(o.data);setOrders(o.data.filter(x=>!["COMPLETED","CANCELLED"].includes((x as any).status)));
+   setEmployees(e.data);setAllOrders(o.data);// A completed order still accepts extra production, so it stays selectable; only cancelled orders drop out.
+   setOrders(o.data.filter(x=>x.status!=="CANCELLED"));
    const [p,s]=await Promise.all([
     canProducts?api<{data:Item[]}>("/api/products"):Promise.resolve({data:lookup?.products??[]}),
     api<{data:Item[]}>("/api/stages"),
@@ -83,7 +84,7 @@ export function ProductionScreen({showMoney=true,heading="إنتاج العما�
    ]);
    setShifts(h.data);setShiftLeaders(leaders.data);
    const [os,pt]=await Promise.all([
-    canOrders?api<{data:OrderStage[]}>("/api/order-stages"):Promise.resolve({data:(lookup?.orderStages??[]) as OrderStage[]}),api<{data:ProductionType[]}>("/api/production-types"),
+    canOrders?api<{data:OrderStage[]}>("/api/order-stages?includeCompleted=1"):Promise.resolve({data:(lookup?.orderStages??[]) as OrderStage[]}),api<{data:ProductionType[]}>("/api/production-types"),
    ]);
    setOrderStages(os.data);setProductionTypes(pt.data);
    const pref=await api<{data:Record<string,string>}>("/api/account/preferences/production").catch(()=>({data:{}}));
@@ -433,7 +434,7 @@ export function ProductionScreen({showMoney=true,heading="إنتاج العما�
    <div className="production-grid">
     <label>الموظف<SearchableSelect value={employeeId} onChange={selectEmployee} options={employeeOptions} placeholder="اختر الموظف" searchPlaceholder="ابحث باسم الموظف"/></label>
     <label>الطلبية<SearchableSelect value={orderId} onChange={selectOrder} options={orderOptions} placeholder="اختر الطلبية" searchPlaceholder="ابحث باسم الطلبية"/></label>
-    <label>المرحلة<SearchableSelect value={orderStageId} onChange={selectOrderStage} options={orderStageOptions} disabled={!orderId} placeholder={orderId?(orderStageOptions.length?"اختر مرحلة من الطلبية":"لا توجد مراحل مرتبطة بالطلبية"):"اختر الطلبية أولًا"} searchPlaceholder="ابحث في مراحل الطلبية" /></label>
+    <label>المرحلة<SearchableSelect value={orderStageId} onChange={selectOrderStage} options={orderStageOptions} disabled={!orderId} placeholder={orderId?(orderStageOptions.length?"اختر مرحلة من الطلبية":"لا توجد مراحل مرتبطة بالطلبية"):"اختر الطلبية أولًا"} searchPlaceholder="ابحث في مراحل الطلبية" /></label>{selectedOrderStage?.status==="COMPLETED"&&<p role="status" className="alert info" style={{gridColumn:"1/-1",margin:0}}>المرحلة دي وصلت للكمية المخططة: تسجيل كمية زيادة مسموح، والمرحلة والطلبية هيرجعوا «قيد التنفيذ».</p>}
     <label>المنتج<SearchableSelect value={productId} onChange={setProductId} options={productOptions} placeholder="اختيار المنتج" searchPlaceholder="ابحث عن المنتج"/></label>
     
     <label>نوع الإنتاج<SearchableSelect value={productionTypeId} onChange={selectProductionType} options={typeOptions} placeholder="اختر نوع الإنتاج"/></label>

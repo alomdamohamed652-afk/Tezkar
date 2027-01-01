@@ -423,7 +423,7 @@ export async function productionRoutes(app: FastifyInstance) {
           AND NOT EXISTS(SELECT 1 FROM users u WHERE u.employee_id=e.id AND u.is_active=FALSE)`),
       pool.query(`SELECT os.id,os.order_id,s.id AS stage_id,s.name AS stage_name,os.output_product_id
         FROM order_stages os JOIN production_orders o ON o.id=os.order_id JOIN stages s ON s.id=os.stage_id
-        WHERE os.status <> 'CANCELLED' AND o.status NOT IN ('COMPLETED','CANCELLED')
+        WHERE os.status <> 'CANCELLED' AND o.status <> 'CANCELLED'
         ORDER BY o.created_at DESC,os.sequence_no LIMIT 3000`)
     ]);
     return { data: parseBulkMessage(parsed.data.message, {
@@ -438,7 +438,7 @@ export async function productionRoutes(app: FastifyInstance) {
     const [employees, orders, products, shifts, shiftLeaders, orderStages] = await Promise.all([
       pool.query("SELECT id,code,full_name,is_active FROM employees WHERE is_active=TRUE ORDER BY code"),
       // Only orders still open for production: a completed order must not appear in the picker.
-      pool.query("SELECT id,code,order_name,status FROM production_orders WHERE status NOT IN ('CANCELLED','COMPLETED') ORDER BY created_at DESC LIMIT 500"),
+      pool.query("SELECT id,code,order_name,status FROM production_orders WHERE status <> 'CANCELLED' ORDER BY created_at DESC LIMIT 500"),
       pool.query("SELECT id,code,name FROM products WHERE is_active=TRUE ORDER BY code"),
       pool.query(`SELECT s.id,s.code,s.name,g.name AS rate_group_name
         FROM shifts s LEFT JOIN rate_groups g ON g.id=s.rate_group_id
@@ -450,7 +450,7 @@ export async function productionRoutes(app: FastifyInstance) {
         ORDER BY s.code,e.code`),
       pool.query(`SELECT os.id,os.order_id,o.code AS order_code,o.order_name,s.id AS stage_id,s.name AS stage_name,p.id AS output_product_id,p.name AS output_product_name,os.sequence_no,os.status,os.planned_quantity,os.completed_quantity,os.stage_rate_method,os.production_type_id,os.is_final_product
         FROM order_stages os JOIN production_orders o ON o.id=os.order_id JOIN stages s ON s.id=os.stage_id LEFT JOIN products p ON p.id=os.output_product_id
-        WHERE os.status <> 'CANCELLED' AND o.status NOT IN ('COMPLETED','CANCELLED')
+        WHERE os.status <> 'CANCELLED' AND o.status <> 'CANCELLED'
         ORDER BY o.created_at DESC,os.sequence_no LIMIT 2000`)
     ]);
     return { data: {
