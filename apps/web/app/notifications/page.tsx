@@ -112,7 +112,7 @@ export default function NotificationsPage(){
 
  // Opening the centre marks everything read, so the bell is quiet when the user leaves.
  const markAllRead=useCallback(async()=>{
-  try{await api("/api/notifications/read-all",{method:"POST",body:JSON.stringify({})});setUnread(0);setItems(list=>list.map(item=>({...item,read_at:item.read_at??new Date().toISOString()})))}catch{}
+  try{await api("/api/notifications/read-all",{method:"POST",body:JSON.stringify({})});setUnread(0);setItems(list=>list.map(item=>({...item,read_at:item.read_at??new Date().toISOString()})))}catch{ /* a failed read-mark leaves the item unread; the next load corrects it */ }
  },[]);
 
  useEffect(()=>{void loadTypes()},[loadTypes]);
