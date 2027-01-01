@@ -3682,3 +3682,92 @@ html[data-theme="dark"] .emp-picker-row.is-selected{background:var(--surface-3)}
 .inline-choice-mark{width:16px;color:var(--primary);font-weight:700}
 .inline-choice-label{flex:1}
 .inline-choice-meta{font-size:11.5px;color:var(--ink-2)}
+
+/* ===== Management dashboard (الإدارة العامة) =====
+   One board: a quiet header, four summary cards, then the order cards beside the
+   short follow-up lists. Everything below the header uses the same card, header,
+   badge and row classes so the page reads as one grid instead of four styles. */
+.mgmt-head{display:flex;align-items:flex-start;justify-content:space-between;gap:16px;margin-bottom:18px}
+.mgmt-head>div{min-width:0}
+.mgmt-date{flex:0 0 auto;padding:6px 13px;border:1px solid var(--border);border-radius:999px;background:var(--surface);color:var(--muted);font-size:12px;font-weight:600;white-space:nowrap;box-shadow:var(--shadow-xs)}
+
+.mgmt-kpis{margin-bottom:18px}
+.mgmt-kpi{display:flex;flex-direction:column;gap:2px;padding:16px 18px 15px;border-radius:14px}
+.mgmt-kpi::before{width:4px;border-radius:0 4px 4px 0}
+.mgmt-kpi .stat-label{font-size:12px;font-weight:700;color:var(--muted)}
+.mgmt-kpi .stat-value{margin-top:6px;font-size:26px;line-height:1.3;font-weight:800;color:var(--ink);font-variant-numeric:tabular-nums;letter-spacing:-.3px}
+.mgmt-kpi .stat-note{margin-top:2px;font-size:11.5px;color:var(--muted-2)}
+.kpi-primary{background:linear-gradient(180deg,var(--surface) 45%,var(--primary-soft))}
+.kpi-accent{background:linear-gradient(180deg,var(--surface) 45%,var(--accent-soft))}
+.kpi-warning{background:linear-gradient(180deg,var(--surface) 45%,var(--warning-bg))}
+.kpi-neutral{background:linear-gradient(180deg,var(--surface) 45%,var(--surface-3))}
+
+.mgmt-board{display:grid;grid-template-columns:minmax(0,1.55fr) minmax(300px,1fr);gap:16px;align-items:start}
+.mgmt-panel{overflow:hidden}
+.mgmt-panel-head{min-height:52px;padding:12px 16px;gap:10px}
+.mgmt-panel-title{display:flex;align-items:center;gap:8px;min-width:0}
+.mgmt-panel-title .card-title{font-size:15px}
+.mgmt-count{flex:0 0 auto;padding:2px 9px;border-radius:999px;background:var(--surface-3);color:var(--muted);font-size:11px;font-weight:700;white-space:nowrap}
+.mgmt-link{flex:0 0 auto;font-size:12px;font-weight:700;color:var(--primary);white-space:nowrap}
+.mgmt-link:hover{text-decoration:underline}
+
+.mgmt-orders{display:grid;grid-template-columns:repeat(auto-fill,minmax(248px,1fr));gap:12px;padding:16px}
+.mgmt-order{position:relative;display:flex;flex-direction:column;gap:8px;padding:13px 14px;border:1px solid var(--border);border-radius:14px;background:var(--surface);transition:border-color .14s ease,box-shadow .14s ease,transform .14s ease}
+.mgmt-order:hover{border-color:#bfdbfe;box-shadow:var(--shadow-sm);transform:translateY(-1px)}
+.mgmt-order.is-late{border-color:#fecaca}
+.mgmt-order.is-done{background:var(--surface-2)}
+.mgmt-order-top{display:flex;align-items:flex-start;justify-content:space-between;gap:8px}
+.mgmt-order-name{font-size:13.5px;font-weight:800;line-height:1.45;color:var(--ink);overflow:hidden;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}
+.mgmt-order-meta{display:flex;flex-wrap:wrap;align-items:center;gap:6px;font-size:11.5px;color:var(--muted)}
+.mgmt-sep{color:var(--muted-2)}
+.mgmt-code{font-family:ui-monospace,"Segoe UI",Consolas,monospace;font-size:11px;font-weight:700;color:var(--ink-2);letter-spacing:.2px;unicode-bidi:isolate}
+.mgmt-order-figures{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;padding:8px 0 7px;border-top:1px solid var(--border);border-bottom:1px solid var(--border)}
+.mgmt-order-figures>div{display:flex;flex-direction:column;gap:1px;text-align:center}
+.mgmt-order-figures span{font-size:10.5px;font-weight:600;color:var(--muted-2)}
+.mgmt-order-figures b{font-size:14px;font-weight:800;color:var(--ink);font-variant-numeric:tabular-nums}
+.mgmt-progress-row{display:flex;align-items:center;gap:8px}
+.mgmt-progress{flex:1 1 auto;height:6px;border-radius:999px;background:var(--surface-3);overflow:hidden}
+.mgmt-progress i{display:block;height:100%;border-radius:999px}
+.mgmt-progress i.is-open{background:var(--primary)}
+.mgmt-progress i.is-ok{background:var(--success)}
+.mgmt-progress i.is-late{background:var(--danger)}
+.mgmt-percent{flex:0 0 auto;min-width:30px;text-align:left;font-size:11px;font-weight:700;color:var(--muted);font-variant-numeric:tabular-nums}
+.mgmt-order-foot{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.mgmt-order-days{font-size:11.5px;font-weight:600;color:var(--muted)}
+.mgmt-order-days.is-late{color:var(--danger)}
+.mgmt-order-days.is-ok{color:var(--success)}
+.mgmt-open{padding:3px 10px;border-radius:999px;background:var(--primary-soft);color:var(--primary);font-size:11.5px;font-weight:700;white-space:nowrap;transition:background .14s ease,color .14s ease}
+.mgmt-order:hover .mgmt-open{background:var(--primary);color:#fff}
+
+.mgmt-badge{display:inline-flex;align-items:center;gap:5px;padding:2px 9px;border-radius:999px;font-size:11px;font-weight:700;line-height:1.6;white-space:nowrap}
+.mgmt-badge::before{content:"";width:5px;height:5px;border-radius:50%;background:currentColor;opacity:.8}
+.mgmt-badge.is-ok{background:var(--success-bg);color:var(--success)}
+.mgmt-badge.is-late{background:var(--danger-bg);color:var(--danger)}
+.mgmt-badge.is-warn{background:var(--warning-bg);color:var(--warning)}
+.mgmt-badge.is-info{background:var(--info-bg);color:var(--info)}
+.mgmt-badge.is-muted{background:var(--surface-3);color:var(--muted)}
+
+.mgmt-side{display:grid;gap:14px;align-content:start}
+.mgmt-list{display:grid;padding:6px 0}
+.mgmt-row{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:9px 16px;border-bottom:1px solid var(--border);transition:background .12s ease}
+.mgmt-row:last-child{border-bottom:0}
+.mgmt-row:hover{background:var(--surface-2)}
+.mgmt-row-main{display:flex;flex-direction:column;gap:1px;min-width:0}
+.mgmt-row-main strong{font-size:12.5px;font-weight:700;color:var(--ink);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.mgmt-row-sub{font-size:11px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.mgmt-row-side{display:flex;flex:0 0 auto;flex-direction:column;align-items:flex-end;gap:2px}
+.mgmt-row-side b{font-size:12.5px;font-weight:800;color:var(--ink);font-variant-numeric:tabular-nums}
+.mgmt-row-side>span{font-size:10.5px;color:var(--muted-2)}
+.mgmt-empty{margin:0;padding:16px;border-radius:12px;background:var(--surface-2);color:var(--muted);font-size:12px;text-align:center}
+
+@media (max-width:1180px){.mgmt-board{grid-template-columns:minmax(0,1fr)}}
+@media (max-width:900px){.mgmt-kpis{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media (max-width:640px){
+  .mgmt-head{flex-direction:column;align-items:stretch}
+  .mgmt-date{align-self:flex-start}
+  .mgmt-orders{grid-template-columns:minmax(0,1fr);padding:12px}
+  .mgmt-row{padding:9px 12px}
+}
+.mgmt-label{margin:0 0 8px;font-size:11.5px;font-weight:800;color:var(--muted-2);letter-spacing:.2px}
+.mgmt-kpi-top{display:flex;align-items:baseline;justify-content:space-between;gap:10px}
+.mgmt-kpi-top .stat-note{margin:0;flex:0 0 auto;text-align:left}

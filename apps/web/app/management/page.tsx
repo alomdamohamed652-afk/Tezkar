@@ -70,97 +70,111 @@ export default function ManagementPage(){
   return production.filter(entry=>!entry.employee_id||!salaried.has(entry.employee_id)).slice(0,6);
  },[production,payrollEmployees]);
 
- return <div className="app-shell"><Sidebar active="/management"/><main className="main"><div className="content">
-  <div className="topbar"><div><h1 className="page-title">الإدارة العامة</h1><p className="page-subtitle">التشغيل كله في شاشة واحدة: الإنتاج والتسليمات والعينات والمخزون، والأذونات المستنية قرارك</p></div>
-   <div className="pill muted">{new Date().toLocaleDateString("ar-EG",{weekday:"long",day:"numeric",month:"long",year:"numeric"})}</div></div>
+ return <div className="app-shell"><Sidebar active="/management"/><main className="main"><div className="content mgmt">
+  <header className="mgmt-head">
+   <div>
+    <h1 className="page-title">الإدارة العامة</h1>
+    <p className="page-subtitle">التشغيل كله في شاشة واحدة: الإنتاج والتسليمات والعينات والمخزون، والأذونات المستنية قرارك</p>
+   </div>
+   <span className="mgmt-date">{new Date().toLocaleDateString("ar-EG",{weekday:"long",day:"numeric",month:"long",year:"numeric"})}</span>
+  </header>
 
   {error&&<div className="alert error">{error}</div>}
 
-  <div className="stats">
-   <article className="card stat"><div className="stat-label">إنتاج اليوم</div><div className="stat-value">{summary?formatQuantity(summary.production.quantity):"—"}</div><div className="stat-note">{summary?formatQuantity(summary.production.entries)+" سجل إنتاج":"جارٍ التحميل"}</div></article>
-   <article className="card stat accent"><div className="stat-label">أذون جاهزة للخروج</div><div className="stat-value">{formatQuantity(readyNotes.length)}</div><div className="stat-note">للاطلاع والمعاينة</div></article>
-   <article className="card stat warning"><div className="stat-label">عينات مفتوحة</div><div className="stat-value">{formatQuantity(pendingSamples.length)}</div><div className="stat-note">{formatQuantity(samples.length)} عينة إجمالًا</div></article>
-   <article className="card stat"><div className="stat-label">المخزون</div><div className="stat-value">{summary?(summary.canViewMoney===false?"—":formatMoney(summary.stock.value)):"—"}</div><div className="stat-note">{summary?formatQuantity(summary.stock.lines)+" صنف":""}</div></article>
-  </div>
+  <h2 className="mgmt-label">ملخص التشغيل</h2>
+  <section className="stats mgmt-kpis" aria-label="ملخص التشغيل">
+   <article className="card stat mgmt-kpi kpi-primary"><div className="mgmt-kpi-top"><span className="stat-label">إنتاج اليوم</span><span className="stat-note">{summary?formatQuantity(summary.production.entries)+" سجل إنتاج":"جارٍ التحميل"}</span></div><div className="stat-value">{summary?formatQuantity(summary.production.quantity):"—"}</div></article>
+   <article className="card stat mgmt-kpi kpi-accent"><div className="mgmt-kpi-top"><span className="stat-label">أذون جاهزة للخروج</span><span className="stat-note">للاطلاع والمعاينة</span></div><div className="stat-value">{formatQuantity(readyNotes.length)}</div></article>
+   <article className="card stat mgmt-kpi kpi-warning"><div className="mgmt-kpi-top"><span className="stat-label">عينات مفتوحة</span><span className="stat-note">{formatQuantity(samples.length)} عينة إجمالًا</span></div><div className="stat-value">{formatQuantity(pendingSamples.length)}</div></article>
+   <article className="card stat mgmt-kpi kpi-neutral"><div className="mgmt-kpi-top"><span className="stat-label">المخزون</span><span className="stat-note">{summary?formatQuantity(summary.stock.lines)+" صنف":""}</span></div><div className="stat-value">{summary?(summary.canViewMoney===false?"—":formatMoney(summary.stock.value)):"—"}</div></article>
+  </section>
 
-  <div style={{display:"grid",gridTemplateColumns:"1.5fr 1fr",gap:16,marginBottom:16}}>
-   <section className="card">
-    <div className="card-header" style={{display:"flex",justifyContent:"space-between",alignItems:"center"}}><h2 className="card-title">الطلبيات</h2><span className="pill muted">{formatQuantity(orderCards.length)} طلبية · {formatQuantity(running)} قيد التنفيذ</span></div>
-    <div className="card-body" style={{display:"grid",gap:10}}>
+  <div className="mgmt-board">
+   <section className="card mgmt-panel mgmt-panel-orders">
+    <div className="card-header mgmt-panel-head">
+     <div className="mgmt-panel-title"><h2 className="card-title">الطلبيات</h2><span className="mgmt-count">{formatQuantity(orderCards.length)} طلبية · {formatQuantity(running)} قيد التنفيذ</span></div>
+     <Link href="/orders" className="mgmt-link">كل الطلبيات ←</Link>
+    </div>
+    <div className="card-body mgmt-orders">
      {orderCards.map(order=>{
       const ordered=num(order.ordered_quantity);
       const produced=num(order.produced_quantity??order.achieved_quantity??order.completed_quantity);
       const remaining=Math.max(0,ordered-produced);
       const percent=ordered>0?Math.min(100,Math.round((produced/ordered)*100)):0;
-      const daysLeft=order.due_date?Math.round((new Date(order.due_date+"T12:00:00").getTime()-Date.now())/86400000):null;
+      // due_date arrives either as a plain day or as a full timestamp, and an unparseable one used
+      // to print "متبقي — يوم"; keep the day count honest instead.
+      const dueAt=order.due_date?new Date(order.due_date.length>10?order.due_date:order.due_date+"T12:00:00").getTime():NaN;
+      const daysLeft=Number.isNaN(dueAt)?null:Math.round((dueAt-Date.now())/86400000);
       const late=order.status!=="COMPLETED"&&daysLeft!==null&&daysLeft<0;
       const done=order.status==="COMPLETED"||percent>=100;
-      return <Link key={order.id} href={"/orders/"+order.id} className="card" style={{padding:"12px 14px",textDecoration:"none",color:"inherit",display:"flex",flexDirection:"column",gap:6,borderColor:late?"var(--danger)":undefined}}>
-       <div style={{display:"flex",justifyContent:"space-between",gap:8,alignItems:"center"}}>
-        <strong style={{fontSize:13.5}}>{order.order_name||order.code}</strong>
-        <span style={{fontSize:11.5,padding:"2px 9px",borderRadius:999,fontWeight:700,whiteSpace:"nowrap",background:late?"#fee4e2":done?"#dcfae6":"#fef0c7",color:late?"#b42318":done?"#067647":"#b54708"}}>{late?"متأخرة":done?"منتهية":orderStatus[order.status]||order.status}</span>
+      const badge=late?"is-late":done?"is-ok":order.status==="IN_PROGRESS"?"is-info":"is-muted";
+      return <Link key={order.id} href={"/orders/"+order.id} className={"mgmt-order"+(late?" is-late":"")+(done?" is-done":"")}>
+       <div className="mgmt-order-top">
+        <strong className="mgmt-order-name">{order.order_name||order.code}</strong>
+        <span className={"mgmt-badge "+badge}>{late?"متأخرة":done?"منتهية":orderStatus[order.status]||order.status}</span>
        </div>
-       <div className="form-hint">{order.customer_name||"—"} · <bdi>{order.code}</bdi></div>
-       <div style={{display:"grid",gridTemplateColumns:"repeat(3,1fr)",gap:6}}>
-        <div><b>{formatQuantity(ordered)}</b><span className="form-hint">الكمية</span></div>
-        <div><b>{formatQuantity(produced)}</b><span className="form-hint">المنتج</span></div>
-        <div><b>{formatQuantity(remaining)}</b><span className="form-hint">المتبقي</span></div>
+       <div className="mgmt-order-meta"><span>{order.customer_name||"—"}</span><span className="mgmt-sep">·</span><bdi className="mgmt-code">{order.code}</bdi></div>
+       <div className="mgmt-order-figures">
+        <div><span>الكمية</span><b>{formatQuantity(ordered)}</b></div>
+        <div><span>المنتج</span><b>{formatQuantity(produced)}</b></div>
+        <div><span>المتبقي</span><b>{formatQuantity(remaining)}</b></div>
        </div>
-       <div style={{height:6,background:"var(--surface-3)",borderRadius:999,overflow:"hidden"}}><i style={{display:"block",height:"100%",width:percent+"%",background:done?"var(--success)":late?"var(--danger)":"var(--warning)"}}/></div>
-       <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:8}}>
-        <span className="form-hint">{daysLeft===null?"مفيش ميعاد محدد":done?"خلصت":late?`متأخر ${formatQuantity(Math.abs(daysLeft))} يوم`:`متبقي ${formatQuantity(daysLeft)} يوم`}</span>
-        <span className="secondary-btn" style={{fontSize:12,padding:"4px 10px"}}>التفاصيل ←</span>
+       <div className="mgmt-progress-row">
+        <div className="mgmt-progress" role="progressbar" aria-label={"نسبة إنجاز "+(order.order_name||order.code)} aria-valuenow={percent} aria-valuemin={0} aria-valuemax={100}><i className={done?"is-ok":late?"is-late":"is-open"} style={{width:percent+"%"}}/></div>
+        <span className="mgmt-percent" dir="ltr">{formatQuantity(percent)}٪</span>
+       </div>
+       <div className="mgmt-order-foot">
+        <span className={"mgmt-order-days"+(late?" is-late":done?" is-ok":"")}>{daysLeft===null?"مفيش ميعاد محدد":done?"خلصت":late?`متأخر ${formatQuantity(Math.abs(daysLeft))} يوم`:`متبقي ${formatQuantity(daysLeft)} يوم`}</span>
+        <span className="mgmt-open">التفاصيل ←</span>
        </div>
       </Link>;
      })}
-     {!orderCards.length&&<p className="form-hint">مفيش طلبيات مسجلة لسه.</p>}
+     {!orderCards.length&&<p className="mgmt-empty">مفيش طلبيات مسجلة لسه.</p>}
     </div>
    </section>
 
-   <div style={{display:"grid",gap:16}}>
-    <section className="card">
-     <div className="card-header" style={{display:"flex",justifyContent:"space-between",alignItems:"center"}}><h2 className="card-title">آخر إنتاج الموظفين</h2><Link href="/staff-production" className="form-hint">كل السجلات ←</Link></div>
-     <div className="card-body" style={{display:"grid",gap:8}}>
-      {staffProduction.map(entry=><Link key={entry.id} href="/staff-production" style={{textDecoration:"none",color:"inherit",display:"flex",justifyContent:"space-between",gap:8,borderBottom:"1px solid var(--border)",paddingBottom:6}}>
-       <span><strong style={{fontSize:12.5}}>{entry.employee_name||"—"}</strong><span className="form-hint"> · {entry.product_name}</span></span>
-       <span className="form-hint"><bdi>{formatQuantity(num(entry.quantity))}</bdi> · {entry.work_date}</span>
+   <div className="mgmt-side">
+    <section className="card mgmt-panel">
+     <div className="card-header mgmt-panel-head"><div className="mgmt-panel-title"><h2 className="card-title">آخر إنتاج الموظفين</h2></div><Link href="/staff-production" className="mgmt-link">كل السجلات ←</Link></div>
+     <div className="card-body mgmt-list">
+      {staffProduction.map(entry=><Link key={entry.id} href="/staff-production" className="mgmt-row">
+       <span className="mgmt-row-main"><strong>{entry.employee_name||"—"}</strong><span className="mgmt-row-sub">{entry.product_name}</span></span>
+       <span className="mgmt-row-side"><b><bdi>{formatQuantity(num(entry.quantity))}</bdi></b><span>{entry.work_date}</span></span>
       </Link>)}
-      {!staffProduction.length&&<p className="form-hint">مفيش سجلات إنتاج لموظفين لسه.</p>}
+      {!staffProduction.length&&<p className="mgmt-empty">مفيش سجلات إنتاج لموظفين لسه.</p>}
      </div>
     </section>
 
-    <section className="card">
-     <div className="card-header" style={{display:"flex",justifyContent:"space-between",alignItems:"center"}}><h2 className="card-title">آخر إنتاج العمال</h2><Link href="/production" className="form-hint">كل السجلات ←</Link></div>
-     <div className="card-body" style={{display:"grid",gap:8}}>
-      {workerProduction.map(entry=><Link key={entry.id} href="/production" style={{textDecoration:"none",color:"inherit",display:"flex",justifyContent:"space-between",gap:8,borderBottom:"1px solid var(--border)",paddingBottom:6}}>
-       <span><strong style={{fontSize:12.5}}>{entry.employee_name||"—"}</strong><span className="form-hint"> · {entry.product_name}</span></span>
-       <span className="form-hint"><bdi>{formatQuantity(num(entry.quantity))}</bdi> · {entry.work_date}</span>
+    <section className="card mgmt-panel">
+     <div className="card-header mgmt-panel-head"><div className="mgmt-panel-title"><h2 className="card-title">آخر إنتاج العمال</h2></div><Link href="/production" className="mgmt-link">كل السجلات ←</Link></div>
+     <div className="card-body mgmt-list">
+      {workerProduction.map(entry=><Link key={entry.id} href="/production" className="mgmt-row">
+       <span className="mgmt-row-main"><strong>{entry.employee_name||"—"}</strong><span className="mgmt-row-sub">{entry.product_name}</span></span>
+       <span className="mgmt-row-side"><b><bdi>{formatQuantity(num(entry.quantity))}</bdi></b><span>{entry.work_date}</span></span>
       </Link>)}
-      {!workerProduction.length&&<p className="form-hint">مفيش سجلات إنتاج لعمال لسه.</p>}
+      {!workerProduction.length&&<p className="mgmt-empty">مفيش سجلات إنتاج لعمال لسه.</p>}
      </div>
     </section>
 
-    <section className="card">
-     <div className="card-header" style={{display:"flex",justifyContent:"space-between",alignItems:"center"}}><h2 className="card-title">العينات</h2><span className="pill wait">{formatQuantity(pendingSamples.length)} مفتوحة</span></div>
-     <div className="card-body" style={{display:"grid",gap:10}}>
-      {samples.slice(0,4).map(sample=><Link key={sample.id} href={"/samples?id="+sample.id} style={{textDecoration:"none",color:"inherit"}}>
-       <div style={{display:"flex",justifyContent:"space-between",gap:8}}><strong style={{fontSize:12.5}}>{sample.product_name||sample.item_name||"—"}</strong><span className={"pill "+(sample.status==="DELIVERED"?"ok":sample.status==="PENDING_APPROVAL"?"sign":"wait")}>{sampleStatus[sample.status]||sample.status}</span></div>
-       <div className="form-hint">{sample.customer_name} · {formatQuantity(sample.quantity)} · منجز {formatQuantity(sample.produced_quantity)}</div>
+    <section className="card mgmt-panel">
+     <div className="card-header mgmt-panel-head"><div className="mgmt-panel-title"><h2 className="card-title">العينات</h2><span className="mgmt-count">{formatQuantity(pendingSamples.length)} مفتوحة</span></div><Link href="/samples" className="mgmt-link">كل العينات ←</Link></div>
+     <div className="card-body mgmt-list">
+      {samples.slice(0,4).map(sample=><Link key={sample.id} href={"/samples?id="+sample.id} className="mgmt-row">
+       <span className="mgmt-row-main"><strong>{sample.product_name||sample.item_name||"—"}</strong><span className="mgmt-row-sub">{sample.customer_name} · {formatQuantity(sample.quantity)} · منجز {formatQuantity(sample.produced_quantity)}</span></span>
+       <span className="mgmt-row-side"><span className={"mgmt-badge "+(sample.status==="DELIVERED"?"is-ok":sample.status==="PENDING_APPROVAL"?"is-info":"is-warn")}>{sampleStatus[sample.status]||sample.status}</span></span>
       </Link>)}
-      {!samples.length&&<p className="form-hint">مفيش عينات لسه.</p>}
-      <Link href="/samples" className="form-hint">كل العينات ←</Link>
+      {!samples.length&&<p className="mgmt-empty">مفيش عينات لسه.</p>}
      </div>
     </section>
 
-    <section className="card">
-     <div className="card-header"><h2 className="card-title">أذون تسليم جاهزة</h2></div>
-     <div className="card-body" style={{display:"grid",gap:10}}>
-      {readyNotes.slice(0,4).map(note=><Link key={note.id} href={"/deliveries?id="+note.id} style={{textDecoration:"none",color:"inherit"}}>
-       <div style={{display:"flex",justifyContent:"space-between",gap:8}}><strong style={{fontSize:12.5}}><bdi>{note.code}</bdi></strong><span className="pill muted">للاطلاع</span></div>
-       <div className="form-hint">{note.destination}</div>
+    <section className="card mgmt-panel">
+     <div className="card-header mgmt-panel-head"><div className="mgmt-panel-title"><h2 className="card-title">أذون تسليم جاهزة</h2></div><Link href="/deliveries" className="mgmt-link">كل الأذونات ←</Link></div>
+     <div className="card-body mgmt-list">
+      {readyNotes.slice(0,4).map(note=><Link key={note.id} href={"/deliveries?id="+note.id} className="mgmt-row">
+       <span className="mgmt-row-main"><strong className="mgmt-code"><bdi>{note.code}</bdi></strong><span className="mgmt-row-sub">{note.destination}</span></span>
+       <span className="mgmt-row-side"><span className="mgmt-badge is-muted">للاطلاع</span></span>
       </Link>)}
-      {!readyNotes.length&&<p className="form-hint">مفيش أذون جاهزة.</p>}
-      <Link href="/deliveries" className="form-hint">كل الأذونات ←</Link>
+      {!readyNotes.length&&<p className="mgmt-empty">مفيش أذون جاهزة.</p>}
      </div>
     </section>
    </div>
