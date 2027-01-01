@@ -51,9 +51,11 @@ import { taskRoutes } from "./modules/tasks/tasks.routes.js";
 import { taskMediaRoutes } from "./modules/tasks/task-media.routes.js";
 import { taskProgressRoutes } from "./modules/tasks/task-progress.routes.js";
 import { customerPortalRoutes } from "./modules/customer-portal/customer-portal.routes.js";
+import { sampleRoutes } from "./modules/samples/samples.routes.js";
 import { payrollRoutes } from "./modules/payroll/payroll.routes.js";
 import { globalSearchRoutes } from "./modules/search/global-search.routes.js";
 import { notificationRoutes } from "./modules/notifications/notifications.routes.js";
+import { pushRoutes } from "./modules/notifications/push.routes.js";
 import { systemResetRoutes } from "./modules/system-reset/system-reset.routes.js";
 import { attendanceRoutes } from "./modules/attendance/attendance.routes.js";
 import { selfServiceRoutes } from "./modules/self-service/self-service.routes.js";
@@ -205,9 +207,11 @@ await app.register(taskRoutes);
 await app.register(taskMediaRoutes);
 await app.register(taskProgressRoutes);
 await app.register(customerPortalRoutes);
+await app.register(sampleRoutes);
 await app.register(payrollRoutes);
 await app.register(globalSearchRoutes);
 await app.register(notificationRoutes);
+await app.register(pushRoutes);
 await app.register(systemResetRoutes);
 
 await app.listen({ host: "0.0.0.0", port: env.API_PORT });
@@ -238,6 +242,43 @@ const auditCleanupJob = async () => {
   }
 };
 const auditCleanupTimer = setInterval(() => { void auditCleanupJob(); }, 7 * 24 * 60 * 60 * 1000);
+// The daily operations report lands at 21:00 Cairo, and on Monday it also carries the week.
+// A Postgres advisory lock keeps one replica from sending it twice.
+const dailyReportJob = async () => {
+  try {
+    const locked = await pool.query("SELECT pg_try_advisory_lock(hashtextextended('daily-report',0)) AS ok");
+    if (!locked.rows[0]?.ok) return;
+    try {
+      const { runDailyReport, runWeeklyReport, cairoDate } = await import("./modules/notifications/daily-report.service.js");
+      const daily = await runDailyReport();
+      app.log.info({ notified: daily.notified }, "Daily report sent");
+      const weekday = new Intl.DateTimeFormat("en-US", { timeZone: "Africa/Cairo", weekday: "short" }).format(new Date());
+      if (weekday === "Mon") {
+        const weekly = await runWeeklyReport(cairoDate(-1));
+        app.log.info({ notified: weekly.notified }, "Weekly summary sent");
+      }
+    } finally {
+      await pool.query("SELECT pg_advisory_unlock(hashtextextended('daily-report',0))");
+    }
+  } catch (error) {
+    app.log.error({ err: error }, "Daily report failed");
+  }
+};
+// Fire once a day at 21:00 Cairo time, whatever the server's own timezone is.
+const msUntilNextReport = () => {
+  const now = new Date();
+  const cairoNow = new Date(now.toLocaleString("en-US", { timeZone: "Africa/Cairo" }));
+  const target = new Date(cairoNow);
+  target.setHours(21, 0, 0, 0);
+  if (target.getTime() <= cairoNow.getTime()) target.setDate(target.getDate() + 1);
+  return target.getTime() - cairoNow.getTime();
+};
+const dailyReportTimer = setTimeout(() => {
+  void dailyReportJob();
+  setInterval(() => { void dailyReportJob(); }, 24 * 60 * 60 * 1000).unref();
+}, msUntilNextReport());
+dailyReportTimer.unref();
+
 auditCleanupTimer.unref(); }, 24 * 60 * 60 * 1000);
 workerDifferenceSweepTimer.unref();
 void workerDifferenceSweep();

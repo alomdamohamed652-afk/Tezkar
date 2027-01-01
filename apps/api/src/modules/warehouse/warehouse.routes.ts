@@ -26,6 +26,19 @@ const movementSchema = z.object({
   targetLocationId: z.string().uuid().optional(), scrapOriginType: z.enum(["ORDER","ADJUSTMENT","STOCKTAKE","TRANSFER","PRODUCTION","OTHER"]).nullable().optional(), scrapOriginReference: z.string().trim().max(160).nullable().optional()
 });
 
+const orderIssueSchema = z.object({
+  requestKey: z.string().uuid(),
+  targetWarehouseId: z.string().uuid().optional(),
+  notes: z.string().trim().max(500).nullable().optional(),
+  lines: z.array(z.object({
+    productId: z.string().uuid(),
+    warehouseId: z.string().uuid(),
+    locationId: z.string().uuid().nullable().optional(),
+    quantity: z.number().positive(),
+    notes: z.string().trim().max(300).nullable().optional()
+  })).min(1).max(50)
+});
+
 export async function canViewWarehouseCosts(userId: string, roleCodes: string[] = []): Promise<boolean> {
   if (roleCodes.some(code => code.toLowerCase() === "shift_leader")) return false;
   const client = await pool.connect();
@@ -240,7 +253,7 @@ export async function warehouseRoutes(app: FastifyInstance) {
     params.push(parsed.data.limit+1);
     const limitParam=params.length;
     params.push(parsed.data.offset);
-    const result=await pool.query("SELECT m.id,m.code,m.movement_type,m.quantity,m.unit_cost,m.total_cost,m.carton_code,m.batch_code,m.weight,m.notes,m.created_at,m.reference_type,m.reference_id,m.scrap_origin_type,m.scrap_origin_reference,COALESCE(il.cost_confirmed,TRUE) AS cost_confirmed,m.order_id,m.order_stage_id,po.code AS order_code,po.order_name AS order_name,st.name AS stage_name,source_warehouse.name AS transfer_from_warehouse,cu.username AS created_by_username,p.code AS product_code,p.name AS product_name,w.name AS warehouse_name,w.warehouse_type,l.name AS location_name,u.name AS unit_name FROM stock_movements m JOIN products p ON p.id=m.product_id JOIN warehouses w ON w.id=m.warehouse_id JOIN warehouse_locations l ON l.id=m.location_id JOIN units u ON u.id=m.unit_id LEFT JOIN order_stages os ON os.id=m.order_stage_id LEFT JOIN production_orders po ON po.id=COALESCE(os.order_id,m.order_id) LEFT JOIN stages st ON st.id=os.stage_id LEFT JOIN stock_movements source_movement ON source_movement.id=m.reference_id AND m.reference_type='TRANSFER' LEFT JOIN inventory_lots il ON il.stock_movement_id=m.id LEFT JOIN warehouses source_warehouse ON source_warehouse.id=source_movement.warehouse_id LEFT JOIN users cu ON cu.id=m.created_by "+(where.length?"WHERE "+where.join(" AND "):"")+" ORDER BY m.created_at DESC,m.id DESC LIMIT $"+limitParam+" OFFSET $"+(limitParam+1),params);
+    const result=await pool.query("SELECT m.id,m.code,m.movement_type,m.quantity,m.unit_cost,m.total_cost,m.carton_code,m.batch_code,m.weight,m.notes,m.created_at,m.reference_type,m.reference_id,m.scrap_origin_type,m.scrap_origin_reference,COALESCE(il.cost_confirmed,TRUE) AS cost_confirmed,m.order_id,m.order_stage_id,po.code AS order_code,po.order_name AS order_name,st.name AS stage_name,source_warehouse.name AS transfer_from_warehouse,cu.username AS created_by_username,cu.code AS created_by_code,p.code AS product_code,p.name AS product_name,w.name AS warehouse_name,w.warehouse_type,l.name AS location_name,u.name AS unit_name FROM stock_movements m JOIN products p ON p.id=m.product_id JOIN warehouses w ON w.id=m.warehouse_id JOIN warehouse_locations l ON l.id=m.location_id JOIN units u ON u.id=m.unit_id LEFT JOIN order_stages os ON os.id=m.order_stage_id LEFT JOIN production_orders po ON po.id=COALESCE(os.order_id,m.order_id) LEFT JOIN stages st ON st.id=os.stage_id LEFT JOIN stock_movements source_movement ON source_movement.id=m.reference_id AND m.reference_type='TRANSFER' LEFT JOIN inventory_lots il ON il.stock_movement_id=m.id LEFT JOIN warehouses source_warehouse ON source_warehouse.id=source_movement.warehouse_id LEFT JOIN users cu ON cu.id=m.created_by "+(where.length?"WHERE "+where.join(" AND "):"")+" ORDER BY m.created_at DESC,m.id DESC LIMIT $"+limitParam+" OFFSET $"+(limitParam+1),params);
     const hasMore=result.rows.length>parsed.data.limit;
     const rows=hasMore?result.rows.slice(0,parsed.data.limit):result.rows;
     const canViewCosts=await canViewWarehouseCosts(request.user!.userId,request.user!.roleCodes);
@@ -378,6 +391,60 @@ export async function warehouseRoutes(app: FastifyInstance) {
       return {source:source.rows[0],destination};
     });
     return reply.code(201).send({data:row});
+  });
+
+  // One-step stock -> order issue: the material leaves its warehouse and enters the
+  // order's production warehouse in a single transaction, so nobody has to record an OUT
+  // and then an IN. Both movements carry the order, the cost taken from FIFO lots and the
+  // same reference id, which is the caller's request key: replaying the same key returns
+  // the movements already recorded instead of issuing the stock twice.
+  app.post("/api/warehouse/orders/:orderId/issue",{preHandler:[authenticateRequest,requirePermission("warehouse.move")]},async(request,reply)=>{
+    const orderId=(request.params as {orderId:string}).orderId;
+    const parsed=orderIssueSchema.safeParse(request.body);
+    if(!parsed.success) throw new AppError("VALIDATION_ERROR","بيانات صرف المخزون للطلبية غير صحيحة",422);
+    const result=await withTransaction(async(client)=>{
+      await assertAccountingPeriodOpen(client,new Date().toISOString().slice(0,10));
+      await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))",["order-issue:"+parsed.data.requestKey]);
+      const replay=await client.query("SELECT id,code,movement_type,product_id,quantity,order_id FROM stock_movements WHERE reference_type='ORDER_ISSUE' AND reference_id=$1 ORDER BY created_at,id",[parsed.data.requestKey]);
+      if(replay.rowCount){
+        if(replay.rows.some(row=>row.order_id!==orderId))
+          throw new AppError("IDEMPOTENCY_KEY_REUSED","رقم العملية مستخدم لطلبية أخرى",409);
+        return {replay:true,movements:replay.rows};
+      }
+      const order=await client.query("SELECT id,code,order_name,status FROM production_orders WHERE id=$1 FOR UPDATE",[orderId]);
+      if(!order.rowCount) throw new AppError("ORDER_NOT_FOUND","الطلبية غير موجودة",422);
+      if(order.rows[0].status==="CANCELLED") throw new AppError("ORDER_CANCELLED","لا يمكن صرف مخزون لطلبية ملغاة",409);
+      if(order.rows[0].status==="COMPLETED") throw new AppError("ORDER_COMPLETED","لا يمكن صرف مخزون لطلبية مكتملة",409);
+      const targetId=parsed.data.targetWarehouseId??(await client.query("SELECT id FROM warehouses WHERE warehouse_type='WIP' AND is_active=TRUE ORDER BY created_at,id LIMIT 1")).rows[0]?.id;
+      if(!targetId) throw new AppError("VIRTUAL_WAREHOUSE_MISSING","مخزن تحت التشغيل غير مُجهز",500);
+      const target=await client.query("SELECT id,name,is_active FROM warehouses WHERE id=$1",[targetId]);
+      if(!target.rowCount||target.rows[0].is_active!==true) throw new AppError("WAREHOUSE_NOT_FOUND","مخزن الاستلام غير موجود أو غير نشط",422);
+      const targetLocationId=await resolveLocation(client,targetId);
+      const productIds=[...new Set(parsed.data.lines.map(line=>line.productId))].sort();
+      const lockedProducts=await client.query("SELECT id,unit_id FROM products WHERE id=ANY($1::uuid[]) AND is_active=TRUE AND track_inventory=TRUE ORDER BY id FOR UPDATE",[productIds]);
+      if(lockedProducts.rowCount!==productIds.length) throw new AppError("PRODUCT_NOT_FOUND","يوجد صنف غير موجود أو غير متابع مخزنيًا",422);
+      const unitOf=new Map(lockedProducts.rows.map(row=>[row.id as string,row.unit_id as string]));
+      const movements:{id:string;code:string;movementType:string;productId:string;quantity:number;unitCost:number;totalCost:number}[]=[];
+      for(const line of parsed.data.lines){
+        if(line.warehouseId===targetId) throw new AppError("SAME_WAREHOUSE_TRANSFER","مخزن المصدر هو نفسه مخزن الاستلام",409);
+        const source=await client.query("SELECT id FROM warehouses WHERE id=$1 AND is_active=TRUE",[line.warehouseId]);
+        if(!source.rowCount) throw new AppError("WAREHOUSE_NOT_FOUND","مخزن المصدر غير موجود أو غير نشط",422);
+        const sourceLocationId=await resolveLocation(client,line.warehouseId,line.locationId);
+        await changeBalance(client,line.productId,line.warehouseId,sourceLocationId,-line.quantity,null);
+        const out=await client.query("INSERT INTO stock_movements(movement_type,product_id,warehouse_id,location_id,quantity,unit_id,notes,created_by,order_id,reference_type,reference_id) VALUES('OUT',$1,$2,$3,$4,$5,$6,$7,$8,'ORDER_ISSUE',$9) RETURNING id,code",[line.productId,line.warehouseId,sourceLocationId,line.quantity,unitOf.get(line.productId),line.notes??parsed.data.notes??null,request.user!.userId,orderId,parsed.data.requestKey]);
+        const consumed=await consumeInventoryLots(client,{movementId:out.rows[0].id,productId:line.productId,warehouseId:line.warehouseId,locationId:sourceLocationId,quantity:line.quantity});
+        await client.query("UPDATE stock_movements SET unit_cost=$1,total_cost=$2 WHERE id=$3",[consumed.unitCost,consumed.totalCost,out.rows[0].id]);
+        await adjustStockValueAfterLotConsumption(client,line.productId,line.warehouseId,sourceLocationId,consumed.totalCost);
+        await changeBalance(client,line.productId,targetId,targetLocationId,line.quantity,consumed.unitCost);
+        const into=await client.query("INSERT INTO stock_movements(movement_type,product_id,warehouse_id,location_id,quantity,unit_id,unit_cost,total_cost,notes,created_by,order_id,reference_type,reference_id) VALUES('TRANSFER_IN',$1,$2,$3,$4,$5,$6,$7,$8,$9,$10,'ORDER_ISSUE',$11) RETURNING id,code",[line.productId,targetId,targetLocationId,line.quantity,unitOf.get(line.productId),consumed.unitCost,consumed.totalCost,line.notes??parsed.data.notes??null,request.user!.userId,orderId,parsed.data.requestKey]);
+        await createInventoryLot(client,{productId:line.productId,warehouseId:targetId,locationId:targetLocationId,quantity:line.quantity,unitCost:consumed.unitCost,sourceType:"ORDER_ISSUE",sourceId:into.rows[0].id,stockMovementId:into.rows[0].id});
+        movements.push({id:out.rows[0].id,code:out.rows[0].code,movementType:"OUT",productId:line.productId,quantity:line.quantity,unitCost:consumed.unitCost,totalCost:consumed.totalCost});
+        movements.push({id:into.rows[0].id,code:into.rows[0].code,movementType:"TRANSFER_IN",productId:line.productId,quantity:line.quantity,unitCost:consumed.unitCost,totalCost:consumed.totalCost});
+      }
+      await writeAudit(client,{actorUserId:request.user!.userId,actorEmployeeId:request.user!.employeeId,action:"order_issue",module:"warehouse",entityType:"stock_movement",entityId:movements[0]?.id??null,afterData:{orderId,requestKey:parsed.data.requestKey,targetWarehouseId:targetId,movements},ipAddress:request.ip,userAgent:request.headers["user-agent"]??null});
+      return {replay:false,order:{id:order.rows[0].id,code:order.rows[0].code,name:order.rows[0].order_name},targetWarehouse:{id:targetId,name:target.rows[0].name},movements};
+    });
+    return reply.code(result.replay?200:201).send({data:result});
   });
 
   app.patch("/api/warehouse/stock/cost",{preHandler:[authenticateRequest,requirePermission("warehouse.dashboard")]},async(request)=>{
