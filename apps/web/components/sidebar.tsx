@@ -38,6 +38,7 @@ const groups:NavGroup[]=[
  ]},
  {label:"المخزن",items:[
   {icon:"▥",label:"المخزن",href:"/warehouse",permissions:["warehouse.view"]},
+  {icon:"▤",label:"ليبلات الأصناف",href:"/product-labels",permissions:["products.view"]},
   {icon:"⇤",label:"الاستلامات",href:"/receipts",permissions:["warehouse.view","warehouse.receipt.view"]},
   {icon:"↓",label:"مسحوبات الوردية",href:"/shift-withdrawals",permissions:["warehouse.view"]},
   {icon:"≡",label:"جرد المخزن",href:"/warehouse/stock-count",permissions:["warehouse.move"]},
