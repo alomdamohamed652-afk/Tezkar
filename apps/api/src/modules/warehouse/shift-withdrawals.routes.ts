@@ -9,11 +9,12 @@ import { writeAudit } from "../audit/audit.service.js";
 import { assertAccountingPeriodOpen } from "../accounting/period-lock.service.js";
 
 const line=z.object({
-  productId:z.string().uuid(),
+  productId:z.string().uuid().optional(),
+  barcode:z.string().trim().min(1).max(120).optional(),
   warehouseId:z.string().uuid(),
   quantity:z.number().positive(),
   notes:z.string().trim().max(300).nullable().optional()
-});
+}).refine(item=>Boolean(item.productId||item.barcode),{message:"كل سطر يحتاج صنفًا أو باركود"});
 
 const schema=z.object({
   shiftId:z.string().uuid().optional(),
@@ -123,16 +124,30 @@ function pickCurrentShift(shifts:AssignedShift[]):string|null{
 }
 
 export async function shiftWithdrawalRoutes(app:FastifyInstance){
- app.get("/api/shift-withdrawals",{preHandler:[authenticateRequest,requirePermission("warehouse.view")]},async(request)=>{
+ // A worker who records withdrawals but cannot view the warehouse sees only their own:
+ // the permission decides the scope on the server, not a hidden button on the screen.
+ async function canViewAllWithdrawals(userId:string):Promise<boolean>{
+  const client=await pool.connect();
+  try{return await hasPermission(client,userId,"warehouse.view","all")}finally{client.release()}
+ }
+
+ app.get("/api/shift-withdrawals",{preHandler:[authenticateRequest,requireAnyPermission(["warehouse.view","all"],["warehouse.shift_withdrawal.create","all"])]},async(request)=>{
   const parsed=z.object({limit:z.coerce.number().int().min(1).max(300).default(300),offset:z.coerce.number().int().nonnegative().default(0)}).safeParse(request.query);
   if(!parsed.success)throw new AppError("VALIDATION_ERROR","بيانات ترقيم صفحات مسحوبات الورديات غير صحيحة",422);
   const {limit,offset}=parsed.data;
+  const viewAll=await canViewAllWithdrawals(request.user!.userId);
+  // The list query numbers its own parameters ($1,$2 for paging), so the scope gets $3/$4
+  // there and $1/$2 in the count query, which takes the scope alone.
+  const scopeSql=viewAll?"":" WHERE (sw.created_by=$3 OR sw.employee_id=$4)";
+  const countScopeSql=viewAll?"":" WHERE (sw.created_by=$1 OR sw.employee_id=$2)";
+  const scopeParams:unknown[]=viewAll?[]:[request.user!.userId,request.user!.employeeId??"00000000-0000-0000-0000-000000000000"];
   const [r,totalResult]=await Promise.all([
    pool.query(`
     SELECT sw.id,sw.code,sw.withdrawal_date,sw.created_at,sw.notes,
            s.code AS shift_code,s.name AS shift_name,
            e.code AS employee_code,e.full_name AS employee_name,
            o.code AS order_code,o.order_name,
+           cu.username AS created_by_username,cu.code AS created_by_code,
            COUNT(l.id)::int AS line_count,
            COALESCE(SUM(l.quantity),0) AS total_quantity,
            COALESCE(string_agg(DISTINCT p.name,' '),'') AS product_names,
@@ -141,28 +156,32 @@ export async function shiftWithdrawalRoutes(app:FastifyInstance){
       JOIN shifts s ON s.id=sw.shift_id
       LEFT JOIN employees e ON e.id=sw.employee_id
       LEFT JOIN production_orders o ON o.id=sw.order_id
+      LEFT JOIN users cu ON cu.id=sw.created_by
       LEFT JOIN shift_withdrawal_lines l ON l.withdrawal_id=sw.id
       LEFT JOIN products p ON p.id=l.product_id
-     GROUP BY sw.id,s.code,s.name,e.code,e.full_name,o.code,o.order_name
+     ${scopeSql} GROUP BY sw.id,s.code,s.name,e.code,e.full_name,o.code,o.order_name,cu.username,cu.code
      ORDER BY sw.withdrawal_date DESC,sw.created_at DESC,sw.id DESC
-     LIMIT $1 OFFSET $2`,[limit,offset]),
-   pool.query("SELECT COUNT(*)::int AS total FROM shift_withdrawals")
+     LIMIT $1 OFFSET $2`,[limit,offset,...scopeParams]),
+   pool.query("SELECT COUNT(*)::int AS total FROM shift_withdrawals sw"+countScopeSql,scopeParams)
   ]);
   const total=Number(totalResult.rows[0]?.total||0);
   return {data:r.rows,pagination:{limit,offset,total,hasMore:offset+r.rows.length<total}};
  });
 
- app.get("/api/shift-withdrawals/:id",{preHandler:[authenticateRequest,requirePermission("warehouse.view")]},async(request)=>{
+ app.get("/api/shift-withdrawals/:id",{preHandler:[authenticateRequest,requireAnyPermission(["warehouse.view","all"],["warehouse.shift_withdrawal.create","all"])]},async(request)=>{
   const id=(request.params as {id:string}).id;
   const header=await pool.query(`
     SELECT sw.*,s.code AS shift_code,s.name AS shift_name,e.full_name AS employee_name,
-           o.code AS order_code,o.order_name
+           o.code AS order_code,o.order_name,cu.username AS created_by_username,cu.code AS created_by_code
       FROM shift_withdrawals sw
       JOIN shifts s ON s.id=sw.shift_id
       LEFT JOIN employees e ON e.id=sw.employee_id
       LEFT JOIN production_orders o ON o.id=sw.order_id
+      LEFT JOIN users cu ON cu.id=sw.created_by
      WHERE sw.id=$1`,[id]);
   if(!header.rowCount)throw new AppError("WITHDRAWAL_NOT_FOUND","مسحوب الوردية غير موجود",404);
+  if(!(await canViewAllWithdrawals(request.user!.userId))&&header.rows[0].created_by!==request.user!.userId&&header.rows[0].employee_id!==(request.user!.employeeId??null))
+   throw new AppError("WITHDRAWAL_NOT_FOUND","مسحوب الوردية غير موجود",404);
   const lines=await pool.query(`
     SELECT l.*,p.code AS product_code,p.name AS product_name,w.name AS warehouse_name,
            u.name AS unit_name
@@ -210,7 +229,22 @@ export async function shiftWithdrawalRoutes(app:FastifyInstance){
    }
    // Use the same product-first lock order as warehouse receipts/movements.
    // Lock all products in a deterministic order before locking FIFO lots or balances.
-   const productIds=[...new Set(p.data.lines.map(item=>item.productId))].sort();
+   // A scanned barcode is resolved on the server, so a hand-edited request cannot
+   // withdraw one product while the screen shows another.
+   const resolvedLines:{productId:string;warehouseId:string;quantity:number;notes?:string|null}[]=[];
+   for(const item of p.data.lines){
+     let productId=item.productId??null;
+     if(item.barcode){
+       const byBarcode=await client.query("SELECT id FROM products WHERE barcode=$1 AND is_active=TRUE AND track_inventory=TRUE",[item.barcode]);
+       if(!byBarcode.rowCount)throw new AppError("BARCODE_NOT_FOUND","لا يوجد صنف بهذا الباركود",422);
+       const scannedId=byBarcode.rows[0].id as string;
+       if(productId&&productId!==scannedId)throw new AppError("BARCODE_MISMATCH","الباركود الممسوح لا يطابق الصنف المحدد",409);
+       productId=scannedId;
+     }
+     if(!productId)throw new AppError("PRODUCT_REQUIRED","كل سطر يحتاج صنفًا أو باركود",422);
+     resolvedLines.push({productId,warehouseId:item.warehouseId,quantity:item.quantity,notes:item.notes??null});
+   }
+   const productIds=[...new Set(resolvedLines.map(item=>item.productId))].sort();
    const lockedProducts=await client.query(
      "SELECT id FROM products WHERE id=ANY($1::uuid[]) AND is_active=TRUE AND track_inventory=TRUE ORDER BY id FOR UPDATE",
      [productIds]
@@ -251,7 +285,7 @@ export async function shiftWithdrawalRoutes(app:FastifyInstance){
      [shiftId,p.data.withdrawalDate??new Date().toISOString().slice(0,10),employeeId,p.data.orderId??null,p.data.orderStageId??null,p.data.notes??null,request.user!.userId]
    );
 
-   for(const item of p.data.lines){
+   for(const item of resolvedLines){
     const product=await client.query("SELECT id,unit_id FROM products WHERE id=$1 AND is_active=TRUE AND track_inventory=TRUE",[item.productId]);
     if(!product.rowCount)throw new AppError("PRODUCT_NOT_FOUND","الصنف غير موجود أو غير متابع مخزنيًا",422);
     const warehouse=await client.query("SELECT id FROM warehouses WHERE id=$1 AND is_active=TRUE",[item.warehouseId]);

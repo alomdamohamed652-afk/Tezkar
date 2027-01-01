@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
+import { PushAutoSubscribe } from "./push-auto-subscribe";
 import { ThemeToggle } from "./theme-toggle";
 import { ConfirmHost } from "./confirm-dialog";
 import { CommandPalette, PaletteButton } from "./command-palette";
@@ -15,16 +16,19 @@ type NavGroup={label:string;plain?:boolean;items:NavItem[]};
 const groups:NavGroup[]=[
  {label:"عام",items:[
   {icon:"⌂",label:"الرئيسية",href:"/",permissions:["dashboard.view"]},
+  {icon:"▦",label:"الإدارة العامة",href:"/management",permissions:["dashboard.view"]},
   {icon:"▤",label:"الطلبات",href:"/orders",permissions:["orders.view"]},
   {icon:"☰",label:"العملاء",href:"/customers",permissions:["customer_portal.manage"]},
   {icon:"◍",label:"بوابة العميل",href:"/customer",permissions:["customer_portal.view_own"]},
   {icon:"✓",label:"المهام",href:"/tasks",permissions:["tasks.view","tasks.view_own"]},
   {icon:"◔",label:"تقدم المهام",href:"/tasks/progress",permissions:["tasks.view","tasks.view_own","tasks.progress.view","tasks.progress.view_team"]},
+  {icon:"◔",label:"الإشعارات",href:"/notifications",permissions:[]},
   {icon:"⌕",label:"البحث المركزي",href:"/search",permissions:["orders.view","products.view","warehouse.view","payment_requests.view","cash_custody.view","cash_custody.view_own","employees.view","deliveries.view","payroll.view","advances.view","advances.view_own","tasks.view","tasks.view_own","cartons.view","finance.expenses.view","finance.revenues.view","finance.period_close.view"]}
  ]},
  {label:"الإنتاج",items:[
   {icon:"◌",label:"رؤساء الورديات",href:"/shift-leaders",permissions:["shifts.view"]},
   {icon:"◫",label:"إنتاج العمال",href:"/production",permissions:["production.view"]},
+  {icon:"◪",label:"إنتاج الموظفين",href:"/staff-production",permissions:["production.create","production.view"]},
   {icon:"◉",label:"إنتاجي",href:"/my-production",permissions:["production.view_own"]},
   {icon:"★",label:"قواعد البونص التلقائي",href:"/production/bonus-rules",permissions:["production.bonus_rules.view"]}
  ]},
@@ -36,12 +40,14 @@ const groups:NavGroup[]=[
  ]},
  {label:"المخزن",items:[
   {icon:"▥",label:"المخزن",href:"/warehouse",permissions:["warehouse.view"]},
+  {icon:"▤",label:"ليبلات الأصناف",href:"/product-labels",permissions:["products.view"]},
   {icon:"⇤",label:"الاستلامات",href:"/receipts",permissions:["warehouse.view","warehouse.receipt.view"]},
   {icon:"↓",label:"مسحوبات الوردية",href:"/shift-withdrawals",permissions:["warehouse.view"]},
   {icon:"≡",label:"جرد المخزن",href:"/warehouse/stock-count",permissions:["warehouse.move"]},
   {icon:"↩",label:"المرتجعات",href:"/returns",permissions:["deliveries.view","warehouse.receipt.view","deliveries.return.create","warehouse.receipt.return.create","deliveries.return.approve","warehouse.receipt.return.approve"]}
  ]},
  {label:"التسليم والتكويد",items:[
+  {icon:"◈",label:"العينات",href:"/samples",permissions:["samples.view"]},
   {icon:"⇥",label:"التسليمات",href:"/deliveries",permissions:["deliveries.view"]},
   {icon:"▰",label:"نظام التكويد",href:"/coding",permissions:["cartons.view"]},
   {icon:"▣",label:"التكويد العكسي",href:"/reverse-coding",permissions:["reverse_coding.view"]}
@@ -185,6 +191,7 @@ export function Sidebar({active}:{active:string}){
  },[useDrawer]);
  async function logout(){notifyApiSessionChanged("logout");await api("/api/auth/logout",{method:"POST"}).catch(()=>{});window.location.replace("/login");}
  return <>
+ <PushAutoSubscribe/>
  <ConfirmHost/>
  {useDrawer&&<div className="mobile-bar">
   <button type="button" className="mobile-menu-btn" onClick={()=>setMobileOpen(v=>!v)} aria-label={mobileOpen?"إغلاق القائمة":"فتح القائمة"} aria-expanded={mobileOpen} aria-controls="app-sidebar">{mobileOpen?"✕":"☰"}</button>
