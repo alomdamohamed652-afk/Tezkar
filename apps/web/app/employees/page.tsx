@@ -6,9 +6,11 @@ import { Sidebar, usePermissions } from "../../components/sidebar";
 import { SearchableSelect } from "../../components/searchable-select";
 import { confirmAction } from "../../components/confirm-dialog";
 import { RoleMultiSelect } from "../../components/role-multi-select";
+import { InlineMultiChoices } from "../../components/inline-multi-choices";
 import { normalizedRoleCodes, roleSelectionSummary } from "../../lib/role-selection.mjs";
 
-type Employee={id:string;code:string;full_name:string;phone:string|null;department_name:string|null;job_title_name:string|null;role_code:string|null;role_codes?:string[];is_active:boolean;hired_at:string|null};
+type EmployeeTag={id:string;code:string;name:string};
+type Employee={id:string;code:string;full_name:string;phone:string|null;department_name:string|null;job_title_name:string|null;role_code:string|null;role_codes?:string[];tags?:EmployeeTag[];is_active:boolean;hired_at:string|null};
 type Department={id:string;code:string;name:string};
 type JobTitle={id:string;code:string;name:string;department_id:string|null};
 type Role={id:string;code:string;name:string};
@@ -18,6 +20,9 @@ type ShiftAssignment={id:string;shift_id:string;shift_code:string;shift_name:str
 export default function EmployeesPage(){
   const {has,session}=usePermissions();
   const [employees,setEmployees]=useState<Employee[]>([]);
+  const [tags,setTags]=useState<(EmployeeTag&{is_active:boolean;employee_count:number})[]>([]);
+  const [newTagName,setNewTagName]=useState(""),[tagBusy,setTagBusy]=useState(false);
+  const [tagTarget,setTagTarget]=useState<Employee|null>(null),[tagSelection,setTagSelection]=useState<string[]>([]),[tagSaving,setTagSaving]=useState(false);
   const [search,setSearch]=useState("");
   const [resetPasswordBusy,setResetPasswordBusy]=useState(false);
   const [temporaryPasswordResult,setTemporaryPasswordResult]=useState<{username:string;temporaryPassword:string;employeeName:string}|null>(null);
@@ -38,6 +43,7 @@ export default function EmployeesPage(){
         api<{data:JobTitle[]}>("/api/job-titles"),api<{data:Role[]}>("/api/roles")
       ]);
       setEmployees(e.data);setDepartments(d.data);setJobs(j.data);setRoles(r.data);
+      void loadTags();
       setNewRoleCodes(current=>{
         const known=current.filter(code=>r.data.some(role=>role.code===code));
         return known.length?known:(r.data.some(role=>role.code==="worker")?["worker"]:(r.data[0]?[r.data[0].code]:[]));
@@ -93,6 +99,40 @@ export default function EmployeesPage(){
     }
     catch(e){setError(e instanceof Error?e.message:"تعذر تعديل الموظف")}finally{setEditSaving(false)}
   }
+  async function loadTags(){
+    try{const result=await api<{data:(EmployeeTag&{is_active:boolean;employee_count:number})[]}>("/api/employee-tags");setTags(result.data)}
+    catch(e){setError(e instanceof Error?e.message:"تعذر تحميل التاجات")}
+  }
+
+  async function createTag(){
+    const name=newTagName.trim();
+    if(name.length<2){setError("اسم التاج لازم يكون من حرفين على الأقل");return}
+    setTagBusy(true);setError("");
+    try{await api("/api/employee-tags",{method:"POST",body:JSON.stringify({name})});setNewTagName("");await loadTags()}
+    catch(e){setError(e instanceof Error?e.message:"تعذر إضافة التاج")}
+    finally{setTagBusy(false)}
+  }
+  async function deactivateTag(tag:EmployeeTag){
+    if(!await confirmAction("هيتشال التاج «"+tag.name+"» من كل الموظفين المسجلين عليه. هل تريد المتابعة؟"))return;
+    setTagBusy(true);setError("");
+    try{await api("/api/employee-tags/"+tag.id,{method:"DELETE"});await loadTags();await load()}
+    catch(e){setError(e instanceof Error?e.message:"تعذر تعطيل التاج")}
+    finally{setTagBusy(false)}
+  }
+  function openTags(employee:Employee){
+    setTagTarget(employee);
+    setTagSelection((employee.tags??[]).map(tag=>tag.id));
+  }
+  async function saveTags(){
+    if(!tagTarget)return;
+    setTagSaving(true);setError("");
+    try{
+      await api("/api/employees/"+tagTarget.id+"/tags",{method:"PUT",body:JSON.stringify({tagIds:tagSelection})});
+      setTagTarget(null);await load();await loadTags();
+    }catch(e){setError(e instanceof Error?e.message:"تعذر حفظ تاجات الموظف")}
+    finally{setTagSaving(false)}
+  }
+
   async function openShifts(employee:Employee){
     setShiftTarget(employee);setAssignShiftId("");
     try{const [x,s]=await Promise.all([api<{data:ShiftAssignment[]}>("/api/employees/"+employee.id+"/shifts"),api<{data:Shift[]}>("/api/shifts")]);setAssignedShifts(x.data);setShiftList(s.data)}
@@ -128,11 +168,19 @@ export default function EmployeesPage(){
           <label>تاريخ التعيين<input type="date" value={hiredAt} onChange={e=>setHiredAt(e.target.value)}/></label>
         </div><div className="form-actions"><button className="primary-button" disabled={saving}>{saving?"جارٍ إنشاء الموظف والحساب...":"حفظ الموظف وإنشاء الحساب"}</button></div>
       </form>}
+      {has("employees.tags.manage")&&<section className="card"><div className="card-header"><div><h2 className="card-title">تاجات المسؤوليات</h2><div className="form-hint">تاج زي «الجودة» أو «الحسابات» أو «المخزن» بيظهر جنب اسم الموظف، وممكن تستخدمه كجمهور إشعار.</div></div><span className="count-badge">{tags.filter(tag=>tag.is_active).length}</span></div>
+        <div className="tag-manager"><label style={{flex:"1 1 220px"}}>تاج جديد<input value={newTagName} onChange={e=>setNewTagName(e.target.value)} placeholder="مثال: الجودة" maxLength={60}/></label><button type="button" className="primary-button" disabled={tagBusy} onClick={()=>void createTag()}>{tagBusy?"جارٍ الحفظ":"إضافة تاج"}</button></div>
+        <div className="tag-manager-list">{tags.filter(tag=>tag.is_active).map(tag=><span key={tag.id} className="employee-tag">{tag.name}<span style={{opacity:.7}}> · {tag.employee_count}</span> <button type="button" className="link-button" aria-label={"تعطيل "+tag.name} disabled={tagBusy} onClick={()=>void deactivateTag(tag)}>×</button></span>)}{!tags.some(tag=>tag.is_active)&&<div className="form-hint">مفيش تاجات لسه.</div>}</div>
+      </section>}
       <section className="card"><div className="card-header"><h2 className="card-title">قائمة الموظفين</h2><span className="count-badge">{filteredEmployees.length} / {employees.length}</span></div><div className="settings-toolbar"><input aria-label="بحث في الموظفين" placeholder="ابحث بالاسم أو كود الموظف أو الهاتف أو القسم أو الوظيفة" value={search} onChange={e=>setSearch(e.target.value)}/></div>
-        {loading?<div className="empty">جارٍ تحميل البيانات...</div>:!filteredEmployees.length?<div className="empty">{search.trim()?"لا توجد نتائج مطابقة للبحث.":"لا يوجد موظفون مسجلون."}</div>:<div className="table-wrap"><table><thead><tr><th>الاسم</th><th>الكود</th><th>الأدوار</th><th>القسم</th><th>الوظيفة</th><th>الهاتف</th><th>الحالة</th><th>إجراءات</th></tr></thead><tbody>{filteredEmployees.map(x=><tr key={x.id}><td className="strong">{x.full_name}</td><td className="mono">{x.code}</td><td>{roleSelectionSummary(x.role_codes?.length?x.role_codes:(x.role_code?[x.role_code]:[]),roles)||"—"}</td><td>{x.department_name??"—"}</td><td>{x.job_title_name??"—"}</td><td>{x.phone??"—"}</td><td><span className={"status "+(x.is_active?"success":"muted")}>{x.is_active?"نشط":"غير نشط"}</span></td><td><div className="row-actions">{has("employees.edit")&&x.is_active&&<button className="secondary-btn" onClick={()=>openEdit(x)}>تعديل</button>}{has("users.edit")&&session?.roleCodes?.includes("manager")&&x.is_active&&<button className="secondary-btn" disabled={resetPasswordBusy} onClick={()=>void resetEmployeePassword(x)}>إعادة تعيين كلمة المرور</button>}{has("shifts.assign_employee")&&x.is_active&&<button className="secondary-btn" onClick={()=>openShifts(x)}>الورديات</button>}{has("employees.delete")&&x.is_active&&<button className="danger-button" onClick={()=>setDeactivateTarget(x)}>تعطيل</button>}{has("employees.edit")&&!x.is_active&&<button className="secondary-btn" onClick={()=>restoreEmployee(x)}>تفعيل</button>}</div></td></tr>)}</tbody></table></div>}
+        {loading?<div className="empty">جارٍ تحميل البيانات...</div>:!filteredEmployees.length?<div className="empty">{search.trim()?"لا توجد نتائج مطابقة للبحث.":"لا يوجد موظفون مسجلون."}</div>:<div className="table-wrap"><table><thead><tr><th>الاسم</th><th>الكود</th><th>الأدوار</th><th>القسم</th><th>الوظيفة</th><th>الهاتف</th><th>الحالة</th><th>إجراءات</th></tr></thead><tbody>{filteredEmployees.map(x=><tr key={x.id}><td className="strong">{x.full_name}{(x.tags??[]).length?<div className="employee-tags">{(x.tags??[]).map(tag=><span key={tag.id} className="employee-tag">{tag.name}</span>)}</div>:null}</td><td className="mono">{x.code}</td><td>{roleSelectionSummary(x.role_codes?.length?x.role_codes:(x.role_code?[x.role_code]:[]),roles)||"—"}</td><td>{x.department_name??"—"}</td><td>{x.job_title_name??"—"}</td><td>{x.phone??"—"}</td><td><span className={"status "+(x.is_active?"success":"muted")}>{x.is_active?"نشط":"غير نشط"}</span></td><td><div className="row-actions">{has("employees.edit")&&x.is_active&&<button className="secondary-btn" onClick={()=>openEdit(x)}>تعديل</button>}{has("users.edit")&&session?.roleCodes?.includes("manager")&&x.is_active&&<button className="secondary-btn" disabled={resetPasswordBusy} onClick={()=>void resetEmployeePassword(x)}>إعادة تعيين كلمة المرور</button>}{has("shifts.assign_employee")&&x.is_active&&<button className="secondary-btn" onClick={()=>openShifts(x)}>الورديات</button>}{has("employees.tags.manage")&&<button className="secondary-btn" onClick={()=>openTags(x)}>التاجات</button>}{has("employees.delete")&&x.is_active&&<button className="danger-button" onClick={()=>setDeactivateTarget(x)}>تعطيل</button>}{has("employees.edit")&&!x.is_active&&<button className="secondary-btn" onClick={()=>restoreEmployee(x)}>تفعيل</button>}</div></td></tr>)}</tbody></table></div>}
       </section>
     </section>
     {editTarget&&<div className="modal-backdrop" onClick={()=>setEditTarget(null)}><div className="modal-card" onClick={e=>e.stopPropagation()}><div className="card-header"><h2 className="card-title">تعديل الموظف</h2><button className="secondary-btn" onClick={()=>setEditTarget(null)}>إغلاق</button></div><div className="form-grid"><label>اسم الموظف<input value={editName} onChange={e=>setEditName(e.target.value)}/></label><label>الهاتف<input value={editPhone} onChange={e=>setEditPhone(e.target.value)}/></label><label>القسم<SearchableSelect value={editDepartment} onChange={v=>{setEditDepartment(v);setEditJob("")}} placeholder="بدون قسم" options={[{value:"",label:"بدون قسم"},...departments.map(x=>({value:x.id,label:x.name}))]}/></label><label>الوظيفة<SearchableSelect value={editJob} onChange={setEditJob} placeholder="بدون وظيفة" options={[{value:"",label:"بدون وظيفة"},...jobs.filter(x=>!editDepartment||x.department_id===editDepartment).map(x=>({value:x.id,label:x.name}))]}/></label><div style={{display:"flex",flexDirection:"column",gap:6}}><span>أدوار النظام</span><RoleMultiSelect value={editRoles} onChange={setEditRoles} options={roles.map(x=>({value:x.code,label:x.name}))} ariaLabel="أدوار حساب الموظف"/></div></div><div className="form-actions"><button className="primary-button" disabled={editSaving||!editName.trim()} onClick={saveEdit}>{editSaving?"جارٍ الحفظ...":"حفظ التعديل"}</button></div></div></div>}
+    {tagTarget&&<div className="modal-backdrop" onClick={()=>setTagTarget(null)}><div className="modal-card" onClick={e=>e.stopPropagation()}><div className="card-header"><div><h2 className="card-title">تاجات الموظف</h2><div className="form-hint">{tagTarget.full_name}</div></div><button className="secondary-btn" onClick={()=>setTagTarget(null)}>إغلاق</button></div>
+      {tags.filter(tag=>tag.is_active).length?<InlineMultiChoices values={tagSelection} onChange={setTagSelection} options={tags.filter(tag=>tag.is_active).map(tag=>({value:tag.id,label:tag.name,meta:tag.employee_count+" موظف"}))} searchPlaceholder="ابحث في التاجات" ariaLabel="تاجات الموظف" maxHeight={240}/>:<div className="form-hint">مفيش تاجات مضافة. ضيفها من بطاقة «تاجات المسؤوليات».</div>}
+      <div className="form-actions"><button type="button" className="primary-button" disabled={tagSaving} onClick={()=>void saveTags()}>{tagSaving?"جارٍ الحفظ":"حفظ التاجات"}</button></div>
+    </div></div>}
     {shiftTarget&&<div className="modal-backdrop" onClick={()=>setShiftTarget(null)}><div className="modal-card" onClick={e=>e.stopPropagation()}><div className="card-header"><div><h2 className="card-title">ورديات الموظف</h2><div className="form-hint">{shiftTarget.full_name}</div></div><button className="secondary-btn" onClick={()=>setShiftTarget(null)}>إغلاق</button></div><div className="form-actions"><SearchableSelect value={assignShiftId} onChange={setAssignShiftId} options={shiftList.map(x=>({value:x.id,label:x.name,meta:x.code}))} placeholder="اختر وردية"/><button className="primary-button" disabled={shiftSaving||!assignShiftId} onClick={assignShift}>{shiftSaving?"جارٍ الربط...":"ربط بالوردية"}</button></div><div className="master-list">{assignedShifts.map(a=><div className="master-row" key={a.id}><strong>{a.shift_name}</strong><span>{a.shift_code}</span><button className="danger-button" onClick={()=>removeShift(a)}>إلغاء الربط</button></div>)}{!assignedShifts.length&&<div className="empty">الموظف غير مربوط بأي وردية.</div>}</div></div></div>}
     {deactivateTarget&&<div className="modal-backdrop" onClick={()=>setDeactivateTarget(null)}><div className="modal-card" onClick={e=>e.stopPropagation()}><div className="card-header"><h2 className="card-title">تعطيل الموظف</h2><button className="secondary-btn" onClick={()=>setDeactivateTarget(null)}>إغلاق</button></div><p>سيتم تعطيل الموظف وحساب الدخول المرتبط به، ولن تُحذف سجلاته التاريخية.</p><div className="form-actions"><button className="secondary-btn" onClick={()=>setDeactivateTarget(null)}>إلغاء</button><button className="danger-button" onClick={deactivate}>تأكيد التعطيل</button></div></div></div>}
   </main></div>;

@@ -4,6 +4,7 @@ import Link from "next/link";
 import {api,ApiError} from "../../lib/api";
 import {Sidebar,usePermissions} from "../../components/sidebar";
 import {InlineChoices} from "../../components/inline-choices";
+import {InlineMultiChoices} from "../../components/inline-multi-choices";
 
 type Notification={id:string;type:string;title:string;message:string;entity_type:string|null;entity_id:string|null;link?:string|null;created_at:string;read_at:string|null};
 type TypeRow={code:string;label:string;description:string|null;enabled:boolean};
@@ -87,10 +88,12 @@ export default function NotificationsPage(){
  const [error,setError]=useState(""),[notice,setNotice]=useState("");
  const [busy,setBusy]=useState(false);
  const [roles,setRoles]=useState<RoleRow[]>([]);
+ const [tags,setTags]=useState<{id:string;name:string;employee_count:number}[]>([]);
  const [userQuery,setUserQuery]=useState(""),[userResults,setUserResults]=useState<UserRow[]>([]);
- const [audience,setAudience]=useState<"ALL"|"ROLE"|"USER">("ALL");
- const [roleCode,setRoleCode]=useState(""),[userId,setUserId]=useState("");
- const [count,setCount]=useState<number|null>(null);
+ // The audience is a mix, not one choice: any roles + any users + any tags, unioned.
+ const [everyone,setEveryone]=useState(false);
+ const [roleCodes,setRoleCodes]=useState<string[]>([]),[userIds,setUserIds]=useState<string[]>([]),[tagIds,setTagIds]=useState<string[]>([]);
+ const [count,setCount]=useState<number|null>(null),[countNames,setCountNames]=useState<string[]>([]);
  const [title,setTitle]=useState(""),[message,setMessage]=useState(""),[link,setLink]=useState("");
  const canBroadcast=has("notifications.broadcast");
 
@@ -122,20 +125,28 @@ export default function NotificationsPage(){
  },[load,markAllRead]);
  useEffect(()=>{
   if(!canBroadcast)return;
-  void api<{data:{roles:RoleRow[]}}>("/api/notifications/audiences").then(result=>setRoles(result.data.roles)).catch(()=>setRoles([]));
+  void api<{data:{roles:RoleRow[];tags:{id:string;name:string;employee_count:number}[]}}>("/api/notifications/audiences").then(result=>{setRoles(result.data.roles);setTags(result.data.tags??[])}).catch(()=>{setRoles([]);setTags([])});
  },[canBroadcast]);
  useEffect(()=>{
-  if(audience!=="USER"){setUserResults([]);return}
+  if(!canBroadcast)return;
   const timer=setTimeout(()=>{void api<{data:UserRow[]}>("/api/notifications/users?q="+encodeURIComponent(userQuery)).then(result=>setUserResults(result.data)).catch(()=>setUserResults([]))},250);
   return ()=>clearTimeout(timer);
- },[audience,userQuery]);
+ },[canBroadcast,userQuery]);
  useEffect(()=>{
   if(!canBroadcast)return;
-  const params=new URLSearchParams({kind:audience});
-  if(audience==="ROLE"&&roleCode)params.set("roleCode",roleCode);
-  if(audience==="USER"&&userId)params.set("userId",userId);
-  void api<{data:{count:number}}>("/api/notifications/recipients?"+params.toString()).then(result=>setCount(Number(result.data.count))).catch(()=>setCount(null));
- },[audience,roleCode,userId,canBroadcast]);
+  const params=new URLSearchParams();
+  if(everyone)params.set("all","1");
+  if(roleCodes.length)params.set("roles",roleCodes.join(","));
+  if(userIds.length)params.set("userIds",userIds.join(","));
+  if(tagIds.length)params.set("tagIds",tagIds.join(","));
+  if(!everyone&&!roleCodes.length&&!userIds.length&&!tagIds.length){setCount(0);setCountNames([]);return}
+  const timer=setTimeout(()=>{
+   void api<{data:{count:number;sample:{id:string;name:string}[]}}>("/api/notifications/recipients?"+params.toString())
+    .then(result=>{setCount(Number(result.data.count));setCountNames((result.data.sample??[]).map(x=>x.name))})
+    .catch(()=>{setCount(null);setCountNames([])});
+  },250);
+  return ()=>clearTimeout(timer);
+ },[everyone,roleCodes,userIds,tagIds,canBroadcast]);
 
  async function toggleType(row:TypeRow){
   const next=!row.enabled;
@@ -156,7 +167,7 @@ export default function NotificationsPage(){
   try{
    const result=await api<{data:{recipients:number;created:number;pushed:number}}>("/api/notifications/broadcast",{method:"POST",body:JSON.stringify({
     title:title.trim(),message:message.trim(),link:link.trim()||undefined,
-    audience:{kind:audience,roleCode:audience==="ROLE"?roleCode:undefined,userId:audience==="USER"?userId:undefined}
+    audience:{all:everyone,roles:roleCodes,userIds,tagIds}
    })});
    setNotice("اتبعث لـ"+result.data.recipients+" مستخدم (اتسجل "+result.data.created+" إشعار، push "+result.data.pushed+")");
    setTitle("");setMessage("");setLink("");
@@ -234,12 +245,25 @@ export default function NotificationsPage(){
     <label style={{gridColumn:"1/-1"}}>العنوان<input value={title} onChange={e=>setTitle(e.target.value)} maxLength={160} required/></label>
     <label style={{gridColumn:"1/-1"}}>النص<textarea value={message} onChange={e=>setMessage(e.target.value)} rows={3} maxLength={2000} required/></label>
     <label style={{gridColumn:"1/-1"}}>الصفحة اللي تفتح لما يدوس <span className="optional">اختياري</span><input value={link} onChange={e=>setLink(e.target.value)} placeholder="/orders/… أو /samples"/></label>
-    <div className="choice-field"><span className="choice-field-title">الجمهور</span><InlineChoices value={audience} onChange={value=>setAudience(value as "ALL"|"ROLE"|"USER")} options={[{value:"ALL",label:"الكل"},{value:"ROLE",label:"دور معين"},{value:"USER",label:"مستخدم بعينه"}]} searchPlaceholder="ابحث في الجمهور" maxHeight={160}/></div>
-    {audience==="ROLE"&&<div className="choice-field"><span className="choice-field-title">الدور</span><InlineChoices value={roleCode} onChange={setRoleCode} options={[{value:"",label:"اختر الدور"},...roles.map(role=>({value:role.code,label:role.name}))]} searchPlaceholder="ابحث في الأدوار" maxHeight={200}/></div>}
-    {audience==="USER"&&<><label>بحث بالاسم أو الكود<input value={userQuery} onChange={e=>setUserQuery(e.target.value)} placeholder="اسم الموظف أو اسم المستخدم"/></label>
-     <div className="choice-field"><span className="choice-field-title">المستخدم</span><InlineChoices value={userId} onChange={setUserId} options={[{value:"",label:"اختر المستخدم"},...userResults.map(user=>({value:user.id,label:user.name,meta:user.username}))]} searchPlaceholder="ابحث باسم المستخدم" maxHeight={200}/></div></>}
+    <div className="choice-field" style={{gridColumn:"1/-1"}}><span className="choice-field-title">الجمهور</span>
+     <button type="button" className={"inline-choice"+(everyone?" active":"")} aria-pressed={everyone} onClick={()=>setEveryone(v=>!v)} style={{marginBottom:6}}>
+      <span className="inline-choice-mark">{everyone?"✓":""}</span><span className="inline-choice-label">كل المستخدمين النشطين</span>
+     </button>
+     {!everyone&&<div className="audience-grid">
+      <div className="choice-field"><span className="choice-field-title">الأدوار <span className="optional">(اختياري)</span></span>
+       <InlineMultiChoices values={roleCodes} onChange={setRoleCodes} options={roles.map(role=>({value:role.code,label:role.name}))} searchPlaceholder="ابحث في الأدوار" ariaLabel="أدوار الجمهور" maxHeight={180}/>
+      </div>
+      <div className="choice-field"><span className="choice-field-title">التاجات <span className="optional">(اختياري)</span></span>
+       {tags.length?<InlineMultiChoices values={tagIds} onChange={setTagIds} options={tags.map(tag=>({value:tag.id,label:tag.name,meta:tag.employee_count+" موظف"}))} searchPlaceholder="ابحث في التاجات" ariaLabel="تاجات الجمهور" maxHeight={180}/>:<div className="form-hint">مفيش تاجات لسه — ضيفها من صفحة الموظفين.</div>}
+      </div>
+      <div className="choice-field"><span className="choice-field-title">مستخدمون بعينهم <span className="optional">(اختياري)</span></span>
+       <input value={userQuery} onChange={e=>setUserQuery(e.target.value)} placeholder="ابحث بالاسم أو اسم المستخدم" aria-label="بحث في المستخدمين"/>
+       <InlineMultiChoices values={userIds} onChange={setUserIds} options={userResults.map(user=>({value:user.id,label:user.name,meta:user.username}))} searchPlaceholder="ابحث في النتائج" ariaLabel="مستخدمو الجمهور" maxHeight={180} emptyLabel="اكتب اسم للبحث"/>
+      </div>
+     </div>}
+    </div>
     <div style={{display:"flex",alignItems:"flex-end",gap:10}}>
-     <div className="pill muted">هيوصل لـ{count===null?"—":count} مستخدم</div>
+     <div className="pill muted" title={countNames.join("، ")}>هيوصل لـ{count===null?"—":count} مستخدم{countNames.length?" · "+countNames.slice(0,3).join("، ")+((count??0)>3?" وآخرين":""):""}</div>
      <button type="submit" className="primary-button" disabled={busy||!count}>{busy?"جارٍ الإرسال":"إرسال"}</button>
     </div>
    </form>
