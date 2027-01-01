@@ -149,6 +149,40 @@ await audit(c,req,"assign_leader","shift_leader",x.rows[0].id,x.rows[0]);return 
  const PHOTO_TYPES = ["image/jpeg","image/png","image/webp"];
  const MAX_PHOTO_BYTES = 5 * 1024 * 1024;
 
+ // Every product gets its own scannable barcode, so a shelf label and a scanner agree on
+ // one number. EAN-13 with a valid check digit: 200 + a running number, filled only where
+ // a product has no barcode yet, so a code someone already printed is never replaced.
+ function ean13(base12:string){const digits=base12.split("").map(Number);const sum=digits.reduce((total,digit,index)=>total+digit*(index%2===0?1:3),0);return base12+String((10-(sum%10))%10);}
+
+ app.post("/api/products/barcodes/generate",{preHandler:[authenticateRequest,requirePermission("products.create")]},async(request,reply)=>{
+  const parsed=z.object({productIds:z.array(z.string().uuid()).max(500).optional()}).safeParse(request.body??{});
+  if(!parsed.success)throw new AppError("VALIDATION_ERROR","بيانات توليد الباركود غير صحيحة",422);
+  const result=await withTransaction(async client=>{
+   const rows=await client.query(
+     `SELECT id FROM products
+       WHERE is_active IS NOT FALSE AND (barcode IS NULL OR btrim(barcode)='')
+         AND ($1::uuid[] IS NULL OR id=ANY($1::uuid[]))
+       ORDER BY code FOR UPDATE`,
+     [parsed.data.productIds??null]
+   );
+   const assigned:{id:string;barcode:string}[]=[];
+   for(const row of rows.rows){
+     for(let attempt=0;attempt<5;attempt+=1){
+       const next=await client.query("SELECT nextval('product_code_seq')::int AS n");
+       const candidate=ean13("200"+String(next.rows[0].n).padStart(9,"0"));
+       const taken=await client.query("SELECT 1 FROM products WHERE barcode=$1",[candidate]);
+       if(taken.rowCount)continue;
+       await client.query("UPDATE products SET barcode=$1,updated_at=now() WHERE id=$2",[candidate,row.id]);
+       assigned.push({id:row.id,barcode:candidate});
+       break;
+     }
+   }
+   if(assigned.length)await writeAudit(client,{actorUserId:request.user!.userId,actorEmployeeId:request.user!.employeeId,action:"generate_barcodes",module:"master",entityType:"product",entityId:null,afterData:{assigned},ipAddress:request.ip,userAgent:request.headers["user-agent"]??null});
+   return assigned;
+  });
+  return reply.code(result.length?201:200).send({data:{assigned:result,count:result.length}});
+ });
+
  app.get("/api/product-photos/primary",{preHandler:[authenticateRequest,requireAnyPermission(["products.view","all"],["warehouse.view","all"],["production.view","all"],["deliveries.create","all"])]},async()=>{
   const r=await pool.query("SELECT product_id,id FROM product_photos WHERE is_primary ORDER BY product_id");
   const map:Record<string,string>={};
