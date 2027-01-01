@@ -25,6 +25,56 @@ export default function NotificationsPage(){
   const value=new URLSearchParams(window.location.search).get("tab");
   return value==="prefs"||value==="send"?value:"list";
  });
+ // Push to this device. The notification always lands in the centre; the device
+ // subscription is what makes a phone buzz, so it is a visible button, not a silent default.
+ const [pushState,setPushState]=useState<"unsupported"|"off"|"on"|"denied"|"unavailable">("off");
+ const [pushBusy,setPushBusy]=useState(false),[pushMessage,setPushMessage]=useState("");
+ const publicKeyFromEnv=process.env.NEXT_PUBLIC_VAPID_PUBLIC_KEY??"";
+ function keyToBytes(base64:string){
+  const padded=(base64+"=".repeat((4-base64.length%4)%4)).replace(/-/g,"+").replace(/_/g,"/");
+  const raw=window.atob(padded);const bytes=new Uint8Array(raw.length);
+  for(let i=0;i<raw.length;i+=1)bytes[i]=raw.charCodeAt(i);
+  return bytes;
+ }
+ useEffect(()=>{
+  if(typeof window==="undefined")return;
+  if(!("serviceWorker" in navigator)||!("PushManager" in window)){setPushState("unsupported");return}
+  void (async()=>{
+   try{
+    const registration=await navigator.serviceWorker.register("/sw.js");
+    const existing=await registration.pushManager.getSubscription();
+    if(existing)setPushState("on");
+    const status=await api<{data:{configured:boolean;publicKey:string|null}}>("/api/push/status").catch(()=>null);
+    if(!existing&&status&&!status.data.configured&&!publicKeyFromEnv)setPushState("unavailable");
+   }catch{setPushState("unavailable")}
+  })();
+ },[]);
+ async function enablePush(){
+  setPushBusy(true);setPushMessage("");
+  try{
+   const permission=await Notification.requestPermission();
+   if(permission!=="granted"){setPushState("denied");setPushMessage("المتصفح رفض الإشعارات. تقدر تسمح بيها من إعدادات الموقع.");return}
+   const status=await api<{data:{configured:boolean;publicKey:string|null}}>("/api/push/status").catch(()=>null);
+   const key=publicKeyFromEnv||status?.data.publicKey||"";
+   if(!key){setPushState("unavailable");setPushMessage("مفاتيح VAPID مش متظبطة على السيرفر، فالإشعارات بتتسجل في المركز بس.");return}
+   const registration=await navigator.serviceWorker.register("/sw.js");
+   const subscription=await registration.pushManager.subscribe({userVisibleOnly:true,applicationServerKey:keyToBytes(key)});
+   const json=subscription.toJSON() as {endpoint:string;keys:{p256dh:string;auth:string}};
+   await api("/api/push/subscribe",{method:"POST",body:JSON.stringify({endpoint:json.endpoint,keys:json.keys})});
+   setPushState("on");setPushMessage("الإشعارات اتفعّلت على الجهاز ده.");
+  }catch(e){setPushMessage(e instanceof Error?e.message:"تعذر تفعيل الإشعارات على الجهاز")}
+  finally{setPushBusy(false)}
+ }
+ async function disablePush(){
+  setPushBusy(true);setPushMessage("");
+  try{
+   const registration=await navigator.serviceWorker.getRegistration("/sw.js");
+   const subscription=await registration?.pushManager.getSubscription();
+   if(subscription){await api("/api/push/unsubscribe",{method:"POST",body:JSON.stringify({endpoint:subscription.endpoint})}).catch(()=>null);await subscription.unsubscribe()}
+   setPushState("off");setPushMessage("الإشعارات اتوقفت على الجهاز ده.");
+  }catch(e){setPushMessage(e instanceof Error?e.message:"تعذر إيقاف الإشعارات")}
+  finally{setPushBusy(false)}
+ }
  const [items,setItems]=useState<Notification[]>([]);
  const [types,setTypes]=useState<TypeRow[]>([]);
  const [unread,setUnread]=useState(0);
@@ -151,6 +201,15 @@ export default function NotificationsPage(){
    </section>
   </>}
 
+  {tab==="prefs"&&<section className="card" style={{marginBottom:16}}>
+   <div className="card-header"><div><h2 className="card-title">الإشعارات على الجهاز</h2><div className="form-hint">الإشعار دايمًا بيتسجل في المركز. التفعيل هنا بيخلي الموبايل أو الكمبيوتر ده ينبهك كمان.</div></div>
+    <div className="pill muted">{pushState==="on"?"مفعّلة على الجهاز":pushState==="denied"?"المتصفح رافض":pushState==="unsupported"?"المتصفح مش بيدعمها":pushState==="unavailable"?"محتاجة مفاتيح VAPID":"متوقفة"}</div></div>
+   <div className="card-body">
+    {pushMessage&&<div className="alert success" style={{marginBottom:12}}>{pushMessage}</div>}
+    {pushState!=="unsupported"&&pushState!=="unavailable"&&<div className="form-actions">{pushState==="on"?<button type="button" className="secondary-btn" disabled={pushBusy} onClick={()=>void disablePush()}>{pushBusy?"جارٍ الإيقاف...":"إيقاف الإشعارات على الجهاز"}</button>:<button type="button" className="primary-button" disabled={pushBusy} onClick={()=>void enablePush()}>{pushBusy?"جارٍ التفعيل...":"تفعيل الإشعارات على الجهاز"}</button>}</div>}
+    {(pushState==="unsupported"||pushState==="unavailable")&&<p className="form-hint">{pushState==="unsupported"?"المتصفح ده مش بيدعم إشعارات الويب. جرّب Chrome أو Safari على الموبايل.":"السيرفر لسه مظبطش مفاتيح VAPID، فالإشعارات بتتسجل في المركز بس."}</p>}
+   </div>
+  </section>}
   {tab==="prefs"&&<section className="card">
    <div className="card-header"><h2 className="card-title">تفضيلات الإشعارات</h2></div>
    <div className="card-body" style={{padding:0}}>

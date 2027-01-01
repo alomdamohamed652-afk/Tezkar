@@ -1,3 +1,4 @@
+import webpush from "web-push";
 import { pool } from "../../db/pool.js";
 
 /**
@@ -36,16 +37,10 @@ export async function sendPushToUser(userId: string, notification: {
   );
   if (!subscriptions.rowCount) return { sent: 0, skipped: false };
 
-  // Resolved at run time on purpose: the package is optional, and the build must not
-  // depend on it being installed before push is switched on.
-  const moduleName = "web-push";
-  const webpush = await import(moduleName).catch(() => null);
-  if (!webpush) {
-    console.warn("[push] the web-push package is not installed: push stays off until it is added.");
-    return { sent: 0, skipped: true };
-  }
-  const client = (webpush as { default?: unknown }).default ?? webpush;
-  (client as { setVapidDetails: (s: string, p: string, k: string) => void }).setVapidDetails(SUBJECT, PUBLIC_KEY, PRIVATE_KEY);
+  // web-push is a real dependency of the API (see package.json). The VAPID keys are the
+  // only thing that switches the channel on: VAPID_PUBLIC_KEY, VAPID_PRIVATE_KEY and
+  // VAPID_SUBJECT, read at the top of this file.
+  webpush.setVapidDetails(SUBJECT, PUBLIC_KEY, PRIVATE_KEY);
 
   const payload = JSON.stringify({
     title: notification.title,
@@ -57,7 +52,7 @@ export async function sendPushToUser(userId: string, notification: {
   let sent = 0;
   for (const subscription of subscriptions.rows) {
     try {
-      await (client as { sendNotification: (s: unknown, p: string) => Promise<unknown> }).sendNotification(
+      await webpush.sendNotification(
         { endpoint: subscription.endpoint, keys: { p256dh: subscription.p256dh, auth: subscription.auth } },
         payload
       );
