@@ -4,6 +4,7 @@ import {PeriodCloseReport} from "../../components/period-close-report";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../../lib/api";
 import { Sidebar, usePermissions } from "../../components/sidebar";
+import { SearchableSelect } from "../../components/searchable-select";
 import {formatMoney} from "../../lib/format";
 import { confirmAction } from "../../components/confirm-dialog";
 
@@ -625,7 +626,7 @@ export default function AccountingPage() {
        <div className="form-grid finance-four-grid">
         <label>من تاريخ<input type="date" value={adminExpenseFrom} onChange={e=>setAdminExpenseFrom(e.target.value)}/></label>
         <label>إلى تاريخ<input type="date" value={adminExpenseTo} onChange={e=>setAdminExpenseTo(e.target.value)}/></label>
-        <label>التصنيف<select value={adminExpenseCategory} onChange={e=>setAdminExpenseCategory(e.target.value)}><option value="ALL">كل التصنيفات</option>{Array.from(new Set(expenses.filter(x=>x.expense_type==="ADMINISTRATIVE").map(x=>x.category))).sort().map(c=><option key={c} value={c}>{c}</option>)}</select></label>
+        <label>التصنيف<SearchableSelect value={adminExpenseCategory} onChange={setAdminExpenseCategory} options={[{value:"ALL",label:"كل التصنيفات"},...Array.from(new Set(expenses.filter(x=>x.expense_type==="ADMINISTRATIVE").map(x=>x.category))).sort().map(c=>({value:c,label:c}))]} placeholder="كل التصنيفات" searchPlaceholder="ابحث في التصنيفات"/></label>
         <label>بحث في البيان أو الكود<input value={adminExpenseSearch} onChange={e=>setAdminExpenseSearch(e.target.value)} placeholder="اكتب جزءًا من البيان أو الكود"/></label>
        </div>
        <div className="form-actions"><button className="secondary-btn" onClick={()=>{setAdminExpenseFrom("");setAdminExpenseTo("");setAdminExpenseCategory("ALL");setAdminExpenseSearch("")}}>مسح الفلاتر</button><strong>عدد النتائج: {filteredAdministrativeExpenses.length}</strong></div>
@@ -646,7 +647,7 @@ export default function AccountingPage() {
        <div className="form-actions"><button className="primary-button" onClick={createPeriod}>إنشاء الفترة</button></div>
       </div>}
       <div className="card-body">
-       <label className="finance-select">الفترة المسجلة<select value={selectedPeriodId} onChange={e=>void loadPeriodDetail(e.target.value)}><option value="">اختر فترة مالية</option>{periods.map(p=><option key={p.id} value={p.id}>{p.name} — {p.period_start} إلى {p.period_end} — {p.status==="CLOSED"?"مقفلة":p.status==="READY_FOR_APPROVAL"?"بانتظار اعتماد المدير":p.status==="UNDER_REVIEW"?"قيد المراجعة":"مفتوحة"}</option>)}</select></label>
+       <label className="finance-select">الفترة المسجلة<SearchableSelect value={selectedPeriodId} onChange={value=>void loadPeriodDetail(value)} options={[{value:"",label:"اختر فترة مالية"},...periods.map(p=>({value:p.id,label:p.name,meta:p.period_start+" إلى "+p.period_end+" · "+(p.status==="CLOSED"?"مقفلة":p.status==="READY_FOR_APPROVAL"?"بانتظار اعتماد المدير":p.status==="UNDER_REVIEW"?"قيد المراجعة":"مفتوحة")}))]} placeholder="اختر فترة مالية" searchPlaceholder="ابحث في الفترات"/></label>
        {periodDetail&&<>
         <div className="detail-grid finance-detail"><div><b>الفترة</b><span>{periodDetail.period.name}</span></div><div><b>المصروفات الإدارية</b><span>{n(periodDetail.expenses.reduce((s,x)=>s+Number(x.amount),0))}</span></div><div><b>الموزع</b><span>{n(periodDetail.allocations.reduce((s,x)=>s+Number(x.amount),0))}</span></div><div><b>الحالة</b><span>{periodDetail.period.status==="CLOSED"?"مقفلة":periodDetail.period.status==="READY_FOR_APPROVAL"?"بانتظار اعتماد المدير":periodDetail.period.status==="UNDER_REVIEW"?"قيد المراجعة المحاسبية":"مفتوحة"}</span></div></div>
         {(periodDetail.openingBalances?.length??0)>0&&<><h3 className="card-title">الأرصدة الافتتاحية المُرحّلة</h3><div className="form-hint">أرصدة من الفترة السابقة، وليست حركات قبض أو صرف جديدة.</div><div className="table-wrap"><table><thead><tr><th>نوع الرصيد</th><th>المعرّف</th><th>تفاصيل الرصيد</th><th>الفترة المصدر</th></tr></thead><tbody>{(periodDetail.openingBalances??[]).map((x,i)=><tr key={x.balance_type+":"+x.entity_key+":"+i}><td>{x.balance_type}</td><td className="mono">{x.entity_key}</td><td><code>{JSON.stringify(x.balance)}</code></td><td className="mono">{x.source_period_id}</td></tr>)}</tbody></table></div></>}
@@ -718,7 +719,7 @@ export default function AccountingPage() {
      </section>}
      {tab==="profitability"&&has("finance.profitability.view")&&<section className="card">
       <div className="card-header"><div><h2 className="card-title">ربحية الطلبية</h2><div className="form-hint">الإيراد − تكلفة المخزون − أجور الإنتاج − المصروفات المباشرة. لا تُضاف دفعات العمال مرة ثانية؛ أجور الإنتاج محسوبة ضمن تكلفة العمالة، ويظهر فقط فرق التسوية المرحّل دون إنتاج مقابل ضمن المصروفات.</div></div></div>
-      <div className="card-body"><label className="finance-select">الطلبية<select value={orderId} onChange={e=>void loadProfit(e.target.value)}><option value="">اختر الطلبية</option>{activeOrders.map(o=><option key={o.id} value={o.id}>{orderLabel(o)}</option>)}</select></label>
+      <div className="card-body"><label className="finance-select">الطلبية<SearchableSelect value={orderId} onChange={value=>void loadProfit(value)} options={[{value:"",label:"اختر الطلبية"},...activeOrders.map(o=>({value:o.id,label:orderLabel(o)}))]} placeholder="اختر الطلبية" searchPlaceholder="ابحث في الطلبيات"/></label>
       {profit&&<><div className="stats finance-stats"><article className="card stat"><div className="stat-label">الإيراد</div><div className="stat-value">{n(profit.revenue)}</div></article><article className="card stat warning"><div className="stat-label">تكلفة المخزون</div><div className="stat-value">{n(profit.materialCost)}</div></article><article className="card stat neutral"><div className="stat-label">أجور الإنتاج</div><div className="stat-value">{n(profit.laborCost)}</div></article><article className="card stat accent"><div className="stat-label">صافي الربح</div><div className="stat-value">{n(profit.profit)}</div><div className="stat-note">{profit.marginPercent==null?"—":"هامش "+n(profit.marginPercent)+"%"}</div></article></div>
        <div className="detail-grid finance-detail"><div><b>إجمالي التكلفة</b><span>{n(profit.totalCost)}</span></div><div><b>المصروفات والتوزيع الإداري</b><span>{n(profit.expenses)}</span></div><div><b>نصيب المصروفات الإدارية</b><span>{n(profit.administrativeAllocation||0)}</span></div><div><b>الإيراد المستحق تعاقديًا</b><span>{n(profit.accruedRevenue??profit.order.accrued_revenue??0)}</span></div><div><b>الإيراد المسجل</b><span>{n(profit.revenue)}</span></div><div><b>حالة الطلب</b><span>{profit.order.status}</span></div></div></>}
       </div>
