@@ -2,6 +2,7 @@
 import {FormEvent,useEffect,useMemo,useState} from "react";
 import {api,ApiError} from "../../lib/api";
 import {Sidebar} from "../../components/sidebar";
+import {SearchableSelect} from "../../components/searchable-select";
 import {formatQuantity} from "../../lib/format";
 
 type Sample={
@@ -155,19 +156,12 @@ export default function SamplesPage(){
    <div className="card-header"><h2 className="card-title">عينة جديدة</h2></div>
    <form className="card-body form-grid" onSubmit={createSample}>
     <label>العميل
-     <select value={newCustomer?"__new":formCustomer} onChange={e=>{const value=e.target.value;setNewCustomer(value==="__new");setFormCustomer(value==="__new"?"":value)} }>
-      <option value="">اختر عميلًا</option>
-      {customers.map(customer=><option key={customer.id} value={customer.id}>{customer.name}{customer.phone?" · "+customer.phone:""}</option>)}
-      <option value="__new">+ عميل جديد</option>
-     </select>
+     <SearchableSelect value={newCustomer?"__new":formCustomer} onChange={value=>{setNewCustomer(value==="__new");setFormCustomer(value==="__new"?"":value)}} options={[{value:"",label:"اختر عميلًا"},...customers.map(customer=>({value:customer.id,label:customer.name,meta:customer.phone??""})),{value:"__new",label:"+ عميل جديد"}]} placeholder="اختر عميلًا" searchPlaceholder="ابحث باسم العميل أو التليفون"/>
     </label>
     {newCustomer&&<><label>اسم العميل الجديد<input value={formCustomerName} onChange={e=>setFormCustomerName(e.target.value)} required/></label>
      <label>تليفون العميل<input value={formCustomerPhone} onChange={e=>setFormCustomerPhone(e.target.value)}/></label></>}
     <label>الصنف
-     <select value={formProduct} onChange={e=>setFormProduct(e.target.value)}>
-      <option value="">صنف مكتوب بالإيد</option>
-      {products.map(product=><option key={product.id} value={product.id}>{product.name}</option>)}
-     </select>
+     <SearchableSelect value={formProduct} onChange={setFormProduct} options={[{value:"",label:"صنف مكتوب بالإيد"},...products.map(product=>({value:product.id,label:product.name}))]} placeholder="اختر الصنف" searchPlaceholder="ابحث في الأصناف"/>
     </label>
     {!formProduct&&<label>اسم الصنف المكتوب<input value={formItem} onChange={e=>setFormItem(e.target.value)} placeholder="مثال: كروت دعوة" required/></label>}
     <label>الكمية المطلوبة<input inputMode="decimal" value={formQty} onChange={e=>setFormQty(e.target.value)} required/></label>
@@ -181,8 +175,8 @@ export default function SamplesPage(){
    <div className="card-header"><h2 className="card-title">بحث وتصفية</h2></div>
    <div className="card-body form-grid">
     <label>بحث<input value={q} onChange={e=>setQ(e.target.value)} placeholder="كود العينة أو العميل أو الصنف"/></label>
-    <label>الحالة<select value={status} onChange={e=>setStatus(e.target.value)}><option value="">كل الحالات</option>{Object.entries(statusLabels).map(([value,label])=><option key={value} value={value}>{label}</option>)}</select></label>
-    <label>العميل<select value={customerId} onChange={e=>setCustomerId(e.target.value)}><option value="">كل العملاء</option>{customers.map(customer=><option key={customer.id} value={customer.id}>{customer.name}</option>)}</select></label>
+    <label>الحالة<SearchableSelect value={status} onChange={setStatus} options={[{value:"",label:"كل الحالات"},...Object.entries(statusLabels).map(([value,label])=>({value,label}))]} placeholder="كل الحالات"/></label>
+    <label>العميل<SearchableSelect value={customerId} onChange={setCustomerId} options={[{value:"",label:"كل العملاء"},...customers.map(customer=>({value:customer.id,label:customer.name,meta:customer.phone??""}))]} placeholder="كل العملاء" searchPlaceholder="ابحث باسم العميل"/></label>
     <label>من تاريخ<input type="date" value={from} onChange={e=>setFrom(e.target.value)}/></label>
     <label>إلى تاريخ<input type="date" value={to} onChange={e=>setTo(e.target.value)}/></label>
    </div>
@@ -223,7 +217,7 @@ export default function SamplesPage(){
     <label>الكمية المطلوبة<input value={String(editFor.quantity)} readOnly disabled/></label>
     <label>المنجز<input inputMode="decimal" value={editProduced} onChange={e=>setEditProduced(e.target.value)}/></label>
     <label>الجاهز<input inputMode="decimal" value={editReady} onChange={e=>setEditReady(e.target.value)}/></label>
-    <label>الحالة<select value={editStatus} onChange={e=>setEditStatus(e.target.value)}>{Object.entries(statusLabels).map(([value,label])=><option key={value} value={value}>{label}</option>)}</select></label>
+    <label>الحالة<SearchableSelect value={editStatus} onChange={setEditStatus} options={Object.entries(statusLabels).map(([value,label])=>({value,label}))} placeholder="اختر الحالة"/></label>
     <div className="form-actions" style={{gridColumn:"1/-1"}}><button type="submit" className="primary-button" disabled={busy}>حفظ</button><button type="button" className="secondary-btn" onClick={()=>setEditFor(null)}>إلغاء</button></div>
    </form>
   </div></div>}
