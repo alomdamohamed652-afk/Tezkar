@@ -52,6 +52,7 @@ export default function NotificationsPage(){
  async function enablePush(){
   setPushBusy(true);setPushMessage("");
   try{
+   window.localStorage.removeItem("tezkar.pushOff");
    const permission=await Notification.requestPermission();
    if(permission!=="granted"){setPushState("denied");setPushMessage("المتصفح رفض الإشعارات. تقدر تسمح بيها من إعدادات الموقع.");return}
    const status=await api<{data:{configured:boolean;publicKey:string|null}}>("/api/push/status").catch(()=>null);
@@ -68,6 +69,8 @@ export default function NotificationsPage(){
  async function disablePush(){
   setPushBusy(true);setPushMessage("");
   try{
+   // The switch is the one deliberate "off": it also stops the automatic question on load.
+   window.localStorage.setItem("tezkar.pushOff","1");
    const registration=await navigator.serviceWorker.getRegistration("/sw.js");
    const subscription=await registration?.pushManager.getSubscription();
    if(subscription){await api("/api/push/unsubscribe",{method:"POST",body:JSON.stringify({endpoint:subscription.endpoint})}).catch(()=>null);await subscription.unsubscribe()}
