@@ -53,6 +53,9 @@ export default function SamplesPage(){
   try{
    const result=await api<{data:Sample[]}>("/api/samples"+(query?"?"+query:""));
    setSamples(result.data);setError("");
+   // A link from the management dashboard opens that sample straight away.
+   const wanted=typeof window==="undefined"?null:new URLSearchParams(window.location.search).get("id");
+   if(wanted){const match=result.data.find(sample=>sample.id===wanted);if(match)setEditFor(match)}
   }catch(err){
    if(err instanceof ApiError&&err.status===401){window.location.replace("/login?next=/samples");return}
    setError(err instanceof Error?err.message:"تعذر تحميل العينات");
