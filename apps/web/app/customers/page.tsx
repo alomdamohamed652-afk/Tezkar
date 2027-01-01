@@ -118,6 +118,15 @@ export default function CustomersPage(){
   },"تعذر فصل الحساب");
  }
 
+ async function createCustomerLink(){
+  if(!selectedId)return;
+  await run(async()=>{
+   const result=await api<{data:{token:string;url:string;expiresAt:string}}>("/api/customer-portal/customers/"+selectedId+"/link",{method:"POST",body:JSON.stringify({ttlDays:Number(ttlDays)})});
+   setFreshLink(window.location.origin+result.data.url);
+   setNotice("تم إنشاء لينك العميل — يفتح كل طلبياته وأذونه حتى "+stamp(result.data.expiresAt)+".");
+  },"تعذر إنشاء لينك العميل");
+ }
+
  async function createLink(){
   if(!linkOrderId)return;
   await run(async()=>{
@@ -231,6 +240,7 @@ export default function CustomersPage(){
        <option value="7">٧ أيام</option><option value="30">٣٠ يوم</option><option value="90">٩٠ يوم</option><option value="365">سنة</option>
       </select></label>
       <button type="button" className="primary-button" disabled={busy||!linkOrderId} onClick={()=>void createLink()}>إنشاء لينك</button>
+      <button type="button" className="secondary-btn" disabled={busy||!selectedId} onClick={()=>void createCustomerLink()}>لينك العميل (كل الطلبيات)</button>
      </div>
      {freshLink&&<div className="cp-fresh-link"><input readOnly value={freshLink} onFocus={e=>e.currentTarget.select()}/><button type="button" className="secondary-btn" onClick={()=>void copyLink(freshLink)}>نسخ</button><a className="secondary-btn" href={freshLink} target="_blank" rel="noreferrer">فتح</a></div>}
      {linkOrderId&&<div className="table-wrap"><table>

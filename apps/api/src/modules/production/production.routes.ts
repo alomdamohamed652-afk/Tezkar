@@ -15,6 +15,7 @@ import { pool, withTransaction } from "../../db/pool.js";
 import { AppError } from "../../http/errors.js";
 import { writeAudit } from "../audit/audit.service.js";
 import { authenticateRequest } from "../auth/auth.middleware.js";
+import { notifyProductionApproved, notifyProductionRecorded, notifyProductionRejected } from "../notifications/events.service.js";
 import { requireAnyPermission, requirePermission } from "../rbac/permission.guard.js";
 import { parseBulkMessage } from "./bulk-entry.js";
 import { verifyPassword } from "../auth/auth.service.js";
@@ -1202,6 +1203,11 @@ payment_totals.paid_amount,
     });
 
     const warning = registrationOverageWarning ?? (row as { overageWarning?: string } | null)?.overageWarning ?? null;
+    // A direct approval credits the worker at once, so it is the approval he hears about;
+    // every other registration waits in the queue and hears that it was recorded.
+    const created = row as { id: string; employee_id: string; quantity: number | string; status?: string };
+    if (created?.status === "APPROVED") await notifyProductionApproved(created);
+    else await notifyProductionRecorded(created);
     return reply.code(201).send({ data: row, ...(warning ? { warning } : {}) });
   });
 
@@ -1453,6 +1459,8 @@ payment_totals.paid_amount,
       userAgent: request.headers["user-agent"] ?? null
     }));
 
+    // The worker hears about the approval that just credited him.
+    await notifyProductionApproved(row as { id: string; employee_id: string; quantity: number | string });
     return { data: row };
   });
 
@@ -1718,6 +1726,7 @@ payment_totals.paid_amount,
       return updated.rows[0];
     });
 
+    await notifyProductionRejected(row as { id: string; employee_id: string; rejection_reason?: string | null });
     return { data: row };
   });  app.get("/api/production/adjustments",{preHandler:[authenticateRequest,requirePermission("production.adjustments.view")]},async(request)=>{
     const q=z.object({employeeId:z.string().uuid().optional(),productionEntryId:z.string().uuid().optional(),from:z.string().date().optional(),to:z.string().date().optional()}).safeParse(request.query);

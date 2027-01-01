@@ -9,9 +9,10 @@ import { writeAudit } from "../audit/audit.service.js";
 import { assertAccountingPeriodOpen } from "../accounting/period-lock.service.js";
 import { consumeInventoryLots } from "./inventory-lots.service.js";
 import { canViewOrderFinancials } from "../orders/orders.routes.js";
+import { compressImage } from "../media/image-compress.service.js";
 
 const cartonSchema=z.object({productId:z.string().uuid(),warehouseId:z.string().uuid(),locationId:z.string().uuid(),quantity:z.number().nonnegative(),barcode:z.string().trim().max(120).nullable().optional(),weight:z.number().nonnegative().nullable().optional(),batchCode:z.string().trim().max(100).nullable().optional(),status:z.enum(["OPEN","SEALED","PARTIAL"]).default("OPEN")});
-const deliverySchema=z.object({orderId:z.string().uuid(),destination:z.string().trim().min(2).max(200),notes:z.string().trim().max(500).nullable().optional(),deliveryValue:z.number().nonnegative().nullable().optional(),totalWeight:z.number().nonnegative().nullable().optional(),pieceCount:z.number().nonnegative().nullable().optional(),sampleQuantity:z.number().nonnegative().nullable().optional(),details:z.string().trim().max(2000).nullable().optional(),officerName:z.string().trim().min(1).max(120).nullable().optional(),receiverName:z.string().trim().min(1).max(120).nullable().optional(),lines:z.array(z.object({orderItemId:z.string().uuid().optional(),productId:z.string().uuid(),warehouseId:z.string().uuid(),locationId:z.string().uuid(),quantity:z.number().positive(),cartonCode:z.string().trim().max(100).nullable().optional(),cartonWeight:z.number().nonnegative().nullable().optional(),pieceCount:z.number().nonnegative().nullable().optional(),sampleQuantity:z.number().nonnegative().nullable().optional(),details:z.string().trim().max(1000).nullable().optional()})).min(1).max(100)});
+const deliverySchema=z.object({orderId:z.string().uuid().optional(),customerId:z.string().uuid().optional(),destination:z.string().trim().min(2).max(200),notes:z.string().trim().max(500).nullable().optional(),deliveryValue:z.number().nonnegative().nullable().optional(),totalWeight:z.number().nonnegative().nullable().optional(),pieceCount:z.number().nonnegative().nullable().optional(),sampleQuantity:z.number().nonnegative().nullable().optional(),details:z.string().trim().max(2000).nullable().optional(),officerName:z.string().trim().min(1).max(120).nullable().optional(),receiverName:z.string().trim().min(1).max(120).nullable().optional(),lines:z.array(z.object({orderItemId:z.string().uuid().optional(),productId:z.string().uuid().optional(),warehouseId:z.string().uuid().optional(),locationId:z.string().uuid().optional(),itemName:z.string().trim().min(1).max(200).optional(),displayName:z.string().trim().min(1).max(200).optional(),quantity:z.number().positive(),cartonCode:z.string().trim().max(100).nullable().optional(),cartonWeight:z.number().nonnegative().nullable().optional(),pieceCount:z.number().nonnegative().nullable().optional(),sampleQuantity:z.number().nonnegative().nullable().optional(),details:z.string().trim().max(1000).nullable().optional()})).min(1).max(100)});
 const releaseSchema=z.object({scanCode:z.string().trim().min(4).max(100)});
 
 async function assertLocation(client:import("pg").PoolClient,w:string,l:string){const r=await client.query("SELECT id FROM warehouse_locations WHERE id=$1 AND warehouse_id=$2 AND is_active=TRUE",[l,w]);if(!r.rowCount)throw new AppError("LOCATION_NOT_FOUND","مكان التخزين غير موجود أو غير نشط",422);}
@@ -70,7 +71,7 @@ export async function cartonDeliveryRoutes(app:FastifyInstance){
 
  app.get("/api/delivery-permissions",{preHandler:[authenticateRequest,requirePermission("deliveries.view")]},async(request)=>{
   const r=await pool.query(`SELECT d.*,COUNT(l.id)::int AS line_count,o.code AS order_code,o.order_name,
-    COALESCE(json_agg(jsonb_build_object('id',l.id,'order_item_id',l.order_item_id,'product_id',l.product_id,'warehouse_id',l.warehouse_id,'location_id',l.location_id,'product_code',p.code,'product_name',p.name,'quantity',l.quantity,'carton_code',l.carton_code,'carton_weight',l.carton_weight,'piece_count',l.piece_count,'sample_quantity',l.sample_quantity,'details',l.details,'unit_name',u.name) ORDER BY p.name) FILTER (WHERE l.id IS NOT NULL),'[]') AS lines
+    COALESCE(json_agg(jsonb_build_object('id',l.id,'order_item_id',l.order_item_id,'product_id',l.product_id,'warehouse_id',l.warehouse_id,'location_id',l.location_id,'product_code',p.code,'product_name',p.name,'quantity',l.quantity,'carton_code',l.carton_code,'carton_weight',l.carton_weight,'piece_count',l.piece_count,'sample_quantity',l.sample_quantity,'details',l.details,'unit_name',u.name,'manual_item_name',l.manual_item_name,'display_name',l.display_name,'shortfall_quantity',l.shortfall_quantity) ORDER BY p.name) FILTER (WHERE l.id IS NOT NULL),'[]') AS lines
     FROM delivery_permissions d LEFT JOIN production_orders o ON o.id=d.order_id
     LEFT JOIN delivery_permission_lines l ON l.delivery_permission_id=d.id
     LEFT JOIN products p ON p.id=l.product_id LEFT JOIN units u ON u.id=l.unit_id
@@ -86,7 +87,7 @@ export async function cartonDeliveryRoutes(app:FastifyInstance){
  app.get("/api/delivery-permissions/drafts/active",{preHandler:[authenticateRequest,requirePermission("deliveries.create")]},async(request)=>{
   const parsed=z.object({orderId:z.string().uuid()}).safeParse(request.query);
   if(!parsed.success)throw new AppError("VALIDATION_ERROR","رقم الطلبية غير صحيح",422);
-  const result=await pool.query(`SELECT d.*,COALESCE(json_agg(jsonb_build_object('id',l.id,'order_item_id',l.order_item_id,'product_id',l.product_id,'warehouse_id',l.warehouse_id,'location_id',l.location_id,'product_code',p.code,'product_name',p.name,'quantity',l.quantity,'carton_code',l.carton_code,'carton_weight',l.carton_weight,'piece_count',l.piece_count,'sample_quantity',l.sample_quantity,'details',l.details,'unit_name',u.name) ORDER BY l.created_at) FILTER (WHERE l.id IS NOT NULL),'[]') AS lines
+  const result=await pool.query(`SELECT d.*,COALESCE(json_agg(jsonb_build_object('id',l.id,'order_item_id',l.order_item_id,'product_id',l.product_id,'warehouse_id',l.warehouse_id,'location_id',l.location_id,'product_code',p.code,'product_name',p.name,'quantity',l.quantity,'carton_code',l.carton_code,'carton_weight',l.carton_weight,'piece_count',l.piece_count,'sample_quantity',l.sample_quantity,'details',l.details,'unit_name',u.name,'manual_item_name',l.manual_item_name,'display_name',l.display_name,'shortfall_quantity',l.shortfall_quantity) ORDER BY l.created_at) FILTER (WHERE l.id IS NOT NULL),'[]') AS lines
    FROM delivery_permissions d LEFT JOIN delivery_permission_lines l ON l.delivery_permission_id=d.id LEFT JOIN products p ON p.id=l.product_id LEFT JOIN units u ON u.id=l.unit_id
    WHERE d.order_id=$1 AND d.created_by=$2 AND d.status='DRAFT'
    GROUP BY d.id ORDER BY d.updated_at DESC LIMIT 1`,[parsed.data.orderId,request.user!.userId]);
@@ -319,14 +320,34 @@ async function receiptStockAvailable(client: import("pg").PoolClient, input: {
    scannedCodes.add(normalized);
   }
   const row=await withTransaction(async(client)=>{
-   const productIds=[...new Set(parsed.data.lines.map(line=>String(line.productId)))].sort();
+   const productIds=[...new Set(parsed.data.lines.map(line=>line.productId).filter(Boolean))].map(String).sort();
    const lockedProducts=await client.query("SELECT id FROM products WHERE id=ANY($1::uuid[]) AND is_active=TRUE AND track_inventory=TRUE ORDER BY id FOR UPDATE",[productIds]);
    if(lockedProducts.rowCount!==productIds.length)throw new AppError("PRODUCT_NOT_FOUND","يوجد صنف غير موجود أو غير متابع مخزنيًا",422);
-   const order=await client.query("SELECT id,status FROM production_orders WHERE id=$1 FOR UPDATE",[parsed.data.orderId]);
-   if(!order.rowCount)throw new AppError("ORDER_NOT_FOUND","الطلبية غير موجودة",404);
-   if(order.rows[0].status==="CANCELLED")throw new AppError("ORDER_CANCELLED","لا يمكن إنشاء تسليم لطلبية ملغاة",409);
-   const d=await client.query("INSERT INTO delivery_permissions(order_id,destination,notes,delivery_value,total_weight,piece_count,sample_quantity,details,officer_name,receiver_name,status,created_by) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,'READY',$11) RETURNING *",[parsed.data.orderId,parsed.data.destination,parsed.data.notes??null,parsed.data.deliveryValue??null,parsed.data.totalWeight??null,parsed.data.pieceCount??null,parsed.data.sampleQuantity??null,parsed.data.details??null,parsed.data.officerName??null,parsed.data.receiverName??null,request.user!.userId]);
+   // A note may be written for a customer with no order at all: an item the system does
+   // not track, handed to the customer directly. The note then hangs on the customer.
+   let customerId=parsed.data.customerId??null;
+   if(parsed.data.orderId){
+    const order=await client.query("SELECT id,status,customer_id FROM production_orders WHERE id=$1 FOR UPDATE",[parsed.data.orderId]);
+    if(!order.rowCount)throw new AppError("ORDER_NOT_FOUND","الطلبية غير موجودة",404);
+    if(order.rows[0].status==="CANCELLED")throw new AppError("ORDER_CANCELLED","لا يمكن إنشاء تسليم لطلبية ملغاة",409);
+    if(customerId&&order.rows[0].customer_id&&customerId!==order.rows[0].customer_id)throw new AppError("ORDER_CUSTOMER_MISMATCH","الطلبية لا تتبع العميل المحدد",409);
+    customerId=customerId??order.rows[0].customer_id??null;
+   }else{
+    if(!customerId)throw new AppError("CUSTOMER_REQUIRED","حدد العميل: الإذن من غير طلبية لازم يكون مربوطًا بعميل",422);
+    const customer=await client.query("SELECT id FROM customers WHERE id=$1 AND is_active=TRUE",[customerId]);
+    if(!customer.rowCount)throw new AppError("CUSTOMER_NOT_FOUND","العميل غير موجود",422);
+    if(parsed.data.lines.some(line=>line.productId))throw new AppError("ORDER_REQUIRED_FOR_PRODUCT_LINE","إذن من غير طلبية يقبل بنودًا مكتوبة فقط؛ اربط طلبية لبنود المخزون",422);
+   }
+   const d=await client.query("INSERT INTO delivery_permissions(order_id,destination,notes,delivery_value,total_weight,piece_count,sample_quantity,details,officer_name,receiver_name,status,created_by,customer_id) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,'READY',$11,$12) RETURNING *",[parsed.data.orderId??null,parsed.data.destination,parsed.data.notes??null,parsed.data.deliveryValue??null,parsed.data.totalWeight??null,parsed.data.pieceCount??null,parsed.data.sampleQuantity??null,parsed.data.details??null,parsed.data.officerName??null,parsed.data.receiverName??null,request.user!.userId,customerId]);
    for(const line of parsed.data.lines){
+    // A hand-written line: the item is not in the warehouse, so there is nothing to
+    // reserve, no lot to consume and no order line to match. It is recorded by name.
+    if(!line.productId){
+     if(!line.itemName) throw new AppError("MANUAL_ITEM_NAME_REQUIRED","اكتب اسم الصنف اليدوي",422);
+     await client.query("INSERT INTO delivery_permission_lines(delivery_permission_id,order_item_id,product_id,warehouse_id,location_id,quantity,unit_id,carton_code,carton_weight,piece_count,sample_quantity,details,manual_item_name,display_name) VALUES($1,NULL,NULL,NULL,NULL,$2,NULL,NULL,$3,$4,$5,$6,$7,$8)",[d.rows[0].id,line.quantity,line.cartonWeight??null,line.pieceCount??null,line.sampleQuantity??null,line.details??null,line.itemName,line.displayName??null]);
+     continue;
+    }
+    if(!line.warehouseId||!line.locationId) throw new AppError("LINE_LOCATION_REQUIRED","حدد المخزن والمكان لسطر الصنف",422);
     const product=await client.query("SELECT id,unit_id FROM products WHERE id=$1 AND is_active=TRUE",[line.productId]);if(!product.rowCount)throw new AppError("PRODUCT_NOT_FOUND","منتج في الإذن غير موجود",422);
     await assertLocation(client,line.warehouseId,line.locationId);
     let orderLine;
@@ -374,7 +395,11 @@ async function receiptStockAvailable(client: import("pg").PoolClient, input: {
     const productionAvailable=Number(produced.rows[0].quantity)-Number(reserved.rows[0].quantity);
     const receiptAvailable=await receiptStockAvailable(client,{productId:line.productId,warehouseId:line.warehouseId,locationId:line.locationId});
     const deliverableAvailable=productionAvailable+receiptAvailable;
-    if(Number(line.quantity)>deliverableAvailable+1e-9)throw new AppError("DELIVERY_EXCEEDS_PRODUCTION","كمية إذن التسليم تتجاوز الإنتاج المعتمد المتبقي للطلبية والاستلامات المتاحة للصنف",409);
+    // Delivering above what the system knows is allowed: the gap is recorded on the line
+    // and printed as a negative difference instead of refusing the note.
+    // Only what this note delivers beyond the available quantity is a gap, and a
+    // negative availability never inflates it.
+    const shortfallQuantity=Math.min(Number(line.quantity),Math.max(0,Number(line.quantity)-Math.max(0,deliverableAvailable)));
 
     const eligibleLots=await client.query(
       `SELECT id,remaining_quantity FROM inventory_lots
@@ -405,12 +430,64 @@ async function receiptStockAvailable(client: import("pg").PoolClient, input: {
     const orderRemaining=Number(orderLine.rows[0].quantity)-Number(deliveredForLine.rows[0].quantity)-Number(reservedForLine.rows[0].quantity);
     if(Number(line.quantity)>orderRemaining+1e-9)throw new AppError("DELIVERY_EXCEEDS_ORDER","كمية التسليم تتجاوز الكمية المتبقية في الطلبية",409);
 
-    await client.query("INSERT INTO delivery_permission_lines(delivery_permission_id,order_item_id,product_id,warehouse_id,location_id,quantity,unit_id,carton_code,carton_weight,piece_count,sample_quantity,details) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)",[d.rows[0].id,resolvedOrderItemId,line.productId,line.warehouseId,line.locationId,line.quantity,product.rows[0].unit_id,canonicalCartonCode,line.cartonWeight??null,line.pieceCount??null,line.sampleQuantity??null,line.details??null]);
+    await client.query("INSERT INTO delivery_permission_lines(delivery_permission_id,order_item_id,product_id,warehouse_id,location_id,quantity,unit_id,carton_code,carton_weight,piece_count,sample_quantity,details,display_name,shortfall_quantity) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)",[d.rows[0].id,resolvedOrderItemId,line.productId,line.warehouseId,line.locationId,line.quantity,product.rows[0].unit_id,canonicalCartonCode,line.cartonWeight??null,line.pieceCount??null,line.sampleQuantity??null,line.details??null,line.displayName??null,shortfallQuantity]);
    }
    await writeAudit(client,{actorUserId:request.user!.userId,actorEmployeeId:request.user!.employeeId,action:"create",module:"warehouse",entityType:"delivery_permission",entityId:d.rows[0].id,afterData:d.rows[0],ipAddress:request.ip,userAgent:request.headers["user-agent"]??null});
    return d.rows[0];
   });
   return reply.code(201).send({data:redactDeliveryValue(row,canViewFinancials)});
+ });
+
+ // Delivery note photos: proof of the cartons that left the factory. They are kept with
+ // the note, shown to the customer in the portal, and never drawn on the printed note.
+ const deliveryPhotoUpload = z.object({photos: z.array(z.object({dataBase64: z.string().min(16), mimeType: z.string().trim().max(80), filename: z.string().trim().max(200).optional()})).min(1).max(6)});
+ const DELIVERY_PHOTO_TYPES = ["image/jpeg","image/png","image/webp"];
+ const MAX_DELIVERY_PHOTO_BYTES = 5 * 1024 * 1024;
+
+ app.get("/api/delivery-permissions/:id/photos",{preHandler:[authenticateRequest,requireAnyPermission(["deliveries.view","all"],["deliveries.create","all"])]},async(request)=>{
+  const id=(request.params as {id:string}).id;
+  const r=await pool.query("SELECT id,filename,mime_type,byte_size,created_at FROM delivery_note_photos WHERE delivery_permission_id=$1 ORDER BY created_at",[id]);
+  return {data:r.rows};
+ });
+
+ app.post("/api/delivery-permissions/:id/photos",{preHandler:[authenticateRequest,requireAnyPermission(["deliveries.create","all"],["deliveries.release","all"])],bodyLimit:12*1024*1024},async(request,reply)=>{
+  const id=(request.params as {id:string}).id;
+  const parsed=deliveryPhotoUpload.safeParse(request.body);
+  if(!parsed.success)throw new AppError("VALIDATION_ERROR","بيانات صور إذن التسليم غير صحيحة",422);
+  const saved=await withTransaction(async client=>{
+   const note=await client.query("SELECT id,status FROM delivery_permissions WHERE id=$1 FOR UPDATE",[id]);
+   if(!note.rowCount)throw new AppError("DELIVERY_NOT_FOUND","إذن التسليم غير موجود",404);
+   if(note.rows[0].status==="CANCELLED")throw new AppError("DELIVERY_CANCELLED","لا يمكن إضافة صور لإذن ملغى",409);
+   const out:unknown[]=[];
+   for(const photo of parsed.data.photos){
+    const mime=(photo.mimeType.split(";")[0]??"").trim().toLowerCase();
+    if(!DELIVERY_PHOTO_TYPES.includes(mime))throw new AppError("UNSUPPORTED_IMAGE","صيغة الصورة غير مدعومة. المسموح JPG أو PNG أو WebP",422);
+    const decoded=Buffer.from(photo.dataBase64,"base64");
+    if(!decoded.length)throw new AppError("EMPTY_IMAGE","ملف الصورة فارغ",422);
+    if(decoded.length>MAX_DELIVERY_PHOTO_BYTES)throw new AppError("IMAGE_TOO_LARGE","حجم الصورة أكبر من ٥ ميجابايت",413);
+    const stored=await compressImage({content:decoded,mimeType:mime});
+    const row=await client.query("INSERT INTO delivery_note_photos(delivery_permission_id,filename,mime_type,byte_size,uploaded_by) VALUES($1,$2,$3,$4,$5) RETURNING id,filename,mime_type,byte_size,created_at",[id,photo.filename??null,stored.mimeType,stored.content.length,request.user!.userId]);
+    await client.query("INSERT INTO delivery_note_photo_content(photo_id,content) VALUES($1,$2)",[row.rows[0].id,stored.content]);
+    out.push(row.rows[0]);
+   }
+   await writeAudit(client,{actorUserId:request.user!.userId,actorEmployeeId:request.user!.employeeId,action:"upload_photos",module:"warehouse",entityType:"delivery_permission",entityId:id,afterData:{photos:out},ipAddress:request.ip,userAgent:request.headers["user-agent"]??null});
+   return out;
+  });
+  return reply.code(201).send({data:saved});
+ });
+
+ app.delete("/api/delivery-permissions/photos/:photoId",{preHandler:[authenticateRequest,requireAnyPermission(["deliveries.create","all"],["deliveries.release","all"])]},async(request)=>{
+  const photoId=(request.params as {photoId:string}).photoId;
+  const r=await pool.query("DELETE FROM delivery_note_photos WHERE id=$1 RETURNING delivery_permission_id",[photoId]);
+  if(!r.rowCount)throw new AppError("PHOTO_NOT_FOUND","الصورة غير موجودة",404);
+  return {data:{ok:true}};
+ });
+
+ app.get("/api/delivery-permissions/photos/:photoId/content",{preHandler:[authenticateRequest,requireAnyPermission(["deliveries.view","all"],["deliveries.create","all"])]},async(request,reply)=>{
+  const photoId=(request.params as {photoId:string}).photoId;
+  const r=await pool.query("SELECT p.mime_type,c.content FROM delivery_note_photos p JOIN delivery_note_photo_content c ON c.photo_id=p.id WHERE p.id=$1",[photoId]);
+  if(!r.rowCount)throw new AppError("PHOTO_NOT_FOUND","الصورة غير موجودة",404);
+  return reply.header("content-type",r.rows[0].mime_type).header("cache-control","private, max-age=300").send(r.rows[0].content);
  });
 
  app.post("/api/delivery-permissions/:id/release",{preHandler:[authenticateRequest,requirePermission("deliveries.release")]},async(request)=>{
@@ -421,18 +498,23 @@ async function receiptStockAvailable(client: import("pg").PoolClient, input: {
    const d=await client.query("SELECT * FROM delivery_permissions WHERE id=$1 FOR UPDATE",[id]);if(!d.rowCount)throw new AppError("NOT_FOUND","إذن التسليم غير موجود",404);
    if(d.rows[0].status!=="READY")throw new AppError("INVALID_STATUS","إذن التسليم ليس جاهزًا للخروج",409);
    if(parsed.data.scanCode!==d.rows[0].code)throw new AppError("SCAN_MISMATCH","كود المسح لا يطابق إذن التسليم",409);
-   if(!d.rows[0].order_id)throw new AppError("ORDER_REQUIRED","إذن التسليم يجب أن يكون مرتبطًا بطلبية",409);
    const lines=await client.query("SELECT * FROM delivery_permission_lines WHERE delivery_permission_id=$1 ORDER BY id",[id]);
-   const productIds=[...new Set(lines.rows.map((line:any)=>String(line.product_id)))].sort();
+   const productIds=[...new Set(lines.rows.map((line:any)=>line.product_id).filter(Boolean))].map(String).sort();
    const lockedProducts=await client.query(
     "SELECT id FROM products WHERE id=ANY($1::uuid[]) AND is_active=TRUE AND track_inventory=TRUE ORDER BY id FOR UPDATE",
     [productIds]
    );
    if(lockedProducts.rowCount!==productIds.length)throw new AppError("PRODUCT_NOT_FOUND","يوجد صنف في إذن التسليم غير موجود أو غير متابع مخزنيًا",409);
-   const order=await client.query("SELECT id,status FROM production_orders WHERE id=$1 FOR UPDATE",[d.rows[0].order_id]);
-   if(!order.rowCount)throw new AppError("ORDER_NOT_FOUND","الطلبية المرتبطة بإذن التسليم غير موجودة",409);
-   if(order.rows[0].status==="CANCELLED")throw new AppError("ORDER_CANCELLED","لا يمكن إخراج تسليم لطلبية ملغاة",409);
+   // A note without an order has no order to check; its lines are hand-written and move
+   // no stock, so it leaves on the scan code alone.
+   if(d.rows[0].order_id){
+    const order=await client.query("SELECT id,status FROM production_orders WHERE id=$1 FOR UPDATE",[d.rows[0].order_id]);
+    if(!order.rowCount)throw new AppError("ORDER_NOT_FOUND","الطلبية المرتبطة بإذن التسليم غير موجودة",409);
+    if(order.rows[0].status==="CANCELLED")throw new AppError("ORDER_CANCELLED","لا يمكن إخراج تسليم لطلبية ملغاة",409);
+   }
    for(const line of lines.rows){
+    // A hand-written line has no product, lot or balance: nothing leaves the warehouse.
+    if(!line.product_id) continue;
     let orderLine;
     if(line.order_item_id){
       orderLine=await client.query("SELECT id,quantity FROM production_order_lines WHERE order_id=$1 AND id=$2 AND product_id=$3",[d.rows[0].order_id,line.order_item_id,line.product_id]);

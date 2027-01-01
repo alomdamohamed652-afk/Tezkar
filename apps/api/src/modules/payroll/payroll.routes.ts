@@ -383,7 +383,15 @@ export async function payrollRoutes(app: FastifyInstance) {
       }
       const count = await client.query("SELECT COUNT(*)::int AS count FROM payroll_items WHERE period_id=$1", [period.id]);
       await writeAudit(client,{actorUserId:request.user!.userId,actorEmployeeId:request.user!.employeeId,action:"generate",module:"payroll",entityType:"payroll_period",entityId:period.id,afterData:{period,count:Number(count.rows[0].count)},ipAddress:request.ip,userAgent:request.headers["user-agent"]??null});
-      return { period, generatedItems:Number(count.rows[0].count) };
+      // Payroll is built from the registered employees, so anyone missing a salary profile would
+      // quietly drop out of the month. Report them instead of letting the list shrink in silence.
+      const skipped = await client.query(
+        `SELECT e.code, e.full_name FROM employees e
+          WHERE e.is_active = TRUE
+            AND NOT EXISTS (SELECT 1 FROM employee_salary_profiles p WHERE p.employee_id = e.id AND p.effective_to IS NULL)
+          ORDER BY e.full_name`
+      );
+      return { period, generatedItems:Number(count.rows[0].count), skippedEmployees: skipped.rows };
     });
     return reply.code(201).send({ data: result });
   });

@@ -11,7 +11,7 @@ type CustomerDelivery={
   code:string;orderCode:string|null;orderName:string|null;status:string;
   createdAt:string;releasedAt:string|null;officerName:string|null;receiverName:string|null;destination:string|null;
   details:string|null;notes:string|null;totalWeight:number|null;pieceCount:number|null;
-  sampleQuantity:number|null;lines:CustomerDeliveryLine[];
+  sampleQuantity:number|null;photos?:{id:string;filename:string|null;createdAt:string}[];lines:CustomerDeliveryLine[];
 };
 
 function toNote(document:CustomerDelivery):DeliveryNote{
@@ -68,6 +68,7 @@ export default function CustomerDeliveryPage({params}:{params:Promise<{code:stri
    {error&&<div className="alert error">{error}</div>}
    {!document&&!error&&<div className="card cp-loading">جارٍ تحميل إذن التسليم…</div>}
    {document&&<div className="dn-preview-paper" id="customer-delivery-note"><DeliveryNoteDocument note={toNote(document)} showValue={false}/></div>}
+   {document&&Boolean(document.photos?.length)&&<section className="card cp-no-print" style={{marginTop:16}}><div className="card-header"><div><h2 className="card-title">صور الشحنة</h2><div className="form-hint">صور الكراتين كما خرجت من المصنع مع هذا الإذن.</div></div></div><div style={{display:"grid",gridTemplateColumns:"repeat(auto-fill,minmax(180px,1fr))",gap:12}}>{document.photos!.map(photo=><a key={photo.id} href={"/api/customer-portal/deliveries/"+encodeURIComponent(document.code)+"/photos/"+photo.id+"/content"} target="_blank" rel="noreferrer"><img src={"/api/customer-portal/deliveries/"+encodeURIComponent(document.code)+"/photos/"+photo.id+"/content"} alt={photo.filename||"صورة الشحنة"} style={{width:"100%",borderRadius:10,border:"1px solid var(--border)"}}/><div className="form-hint">{new Date(photo.createdAt).toLocaleString("ar-EG")}</div></a>)}</div></section>}
   </section>
  </main>;
 }

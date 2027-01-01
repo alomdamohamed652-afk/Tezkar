@@ -15,10 +15,13 @@ type Order=Item&{order_name:string;status:string};
 type OrderStage={id:string;order_id:string;order_code:string;order_name:string;stage_name:string;output_product_id:string|null;output_product_name:string|null;status:string;is_final_product?:boolean};
 type Ctx={employee:{id:string;code:string;name:string}|null;shifts:Array<{id:string;code:string;name:string;start_time:string;end_time:string;in_window:boolean}>;current_shift_id:string|null;can_choose_manually:boolean};
 type Line={productId:string;warehouseId:string;quantity:string;notes:string};
-type Row={id:string;code:string;withdrawal_date:string;created_at?:string;shift_code:string;shift_name:string;employee_name:string|null;order_code:string|null;order_name:string|null;line_count:number;total_quantity:number;product_names?:string;line_descriptions?:string;notes?:string|null};
+type Row={id:string;code:string;withdrawal_date:string;created_at?:string;shift_code:string;shift_name:string;employee_name:string|null;order_code:string|null;order_name:string|null;line_count:number;total_quantity:number;product_names?:string;line_descriptions?:string;notes?:string|null;created_by_username?:string|null;created_by_code?:string|null};
 
 export default function ShiftWithdrawalsPage(){
  const {has}=usePermissions();
+ // The warehouse view permission decides whether this screen shows everyone's withdrawals
+ // or only the ones this account recorded. The server applies the same scope.
+ const canViewAll=has("warehouse.view");
  const [shifts,setShifts]=useState<Item[]>([]),[employees,setEmployees]=useState<Employee[]>([]),[assignedEmployees,setAssignedEmployees]=useState<Employee[]>([]),[products,setProducts]=useState<Product[]>([]),[warehouses,setWarehouses]=useState<Warehouse[]>([]),[stock,setStock]=useState<Stock[]>([]),[orders,setOrders]=useState<Order[]>([]),[orderStages,setOrderStages]=useState<OrderStage[]>([]),[rows,setRows]=useState<Row[]>([]),[totalRows,setTotalRows]=useState(0),[loadingMore,setLoadingMore]=useState(false);
  const [shiftId,setShiftId]=useState(""),[employeeId,setEmployeeId]=useState(""),[orderId,setOrderId]=useState(""),[orderStageId,setOrderStageId]=useState(""),[date,setDate]=useState(new Date().toISOString().slice(0,10)),[notes,setNotes]=useState("");
  const [lines,setLines]=useState<Line[]>([{productId:"",warehouseId:"",quantity:"",notes:""}]),[error,setError]=useState(""),[saving,setSaving]=useState(false),[loadingEmployees,setLoadingEmployees]=useState(false),[ctx,setCtx]=useState<Ctx|null>(null),[manual,setManual]=useState(false);
@@ -27,9 +30,11 @@ export default function ShiftWithdrawalsPage(){
  async function load(){
   try{
    const soft=<T,>(promise:Promise<{data:T[]}>)=>promise.catch(()=>({data:[] as T[]}));
+   // A worker account may not hold every lookup permission. Each lookup is optional, so a
+   // refused one leaves an empty picker instead of hiding the whole screen.
    const [s,e,p,w,st,o,os,r,c]=await Promise.all([
-    soft(api<{data:Item[]}>("/api/shifts")),soft(api<{data:Employee[]}>("/api/employees")),api<{data:Product[]}>("/api/products"),
-    api<{data:Warehouse[]}>("/api/warehouses"),api<{data:Stock[]}>("/api/warehouse/stock"),api<{data:Order[]}>("/api/orders"),soft(api<{data:OrderStage[]}>("/api/order-stages")),
+    soft(api<{data:Item[]}>("/api/shifts")),soft(api<{data:Employee[]}>("/api/employees")),soft(api<{data:Product[]}>("/api/products")),
+    soft(api<{data:Warehouse[]}>("/api/warehouses")),soft(api<{data:Stock[]}>("/api/warehouse/stock")),soft(api<{data:Order[]}>("/api/orders")),soft(api<{data:OrderStage[]}>("/api/order-stages")),
     api<{data:Row[];pagination?:{total:number}}>("/api/shift-withdrawals?limit=300&offset=0"),
     api<{data:Ctx}>("/api/shift-withdrawals/context").then(x=>x.data).catch(()=>null)
    ]);
@@ -97,7 +102,7 @@ export default function ShiftWithdrawalsPage(){
    const linesHtml=detail.data.lines.map((line,index)=>`<tr><td>${index+1}</td><td><strong>${line.product_name}</strong><div class="muted">${line.product_code}</div></td><td>${line.warehouse_name}</td><td>${line.quantity}</td><td>${line.unit_name}</td><td>${line.notes||"—"}</td></tr>`).join("");
    w.document.write(`<!doctype html><html dir="rtl"><head><meta charset="utf-8"><title>${row.code}</title><style>
    body{font-family:Arial,sans-serif;padding:32px;color:#111}h1{margin:0 0 8px}.head{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:18px 0}.code{font-family:monospace;font-weight:700;font-size:20px}.muted{color:#666;font-size:12px}table{width:100%;border-collapse:collapse;margin-top:20px}td,th{border:1px solid #bbb;padding:9px;text-align:right}th{background:#f3f3f3}.total{font-weight:700;font-size:16px;margin-top:16px}.footer{margin-top:28px;font-size:12px;color:#666}@media print{body{padding:12mm}}
-   </style></head><body><h1>مسحوبات الوردية</h1><div class="code">${row.code}</div><div class="head"><div>التاريخ: <b>${row.withdrawal_date}</b></div><div>الوردية: <b>${row.shift_name}</b></div><div>الموظف المسؤول: <b>${row.employee_name||"—"}</b></div><div>الطلبية: <b>${row.order_code?`${row.order_code} — ${row.order_name}`:"عام"}</b></div></div><table><thead><tr><th>#</th><th>الصنف</th><th>المخزن</th><th>الكمية</th><th>الوحدة</th><th>البيان</th></tr></thead><tbody>${linesHtml}</tbody></table><div class="total">إجمالي الأصناف: ${row.line_count} — إجمالي الكمية: ${row.total_quantity}</div><div class="footer">هذا الإذن مرقم تسلسليًا من نظام تذكار — تفاصيل كل صنف مطبوعة في نفس الإذن.</div><script>window.onload=()=>{window.focus();window.print()};</script></body></html>`);
+   </style></head><body><h1>مسحوبات الوردية</h1><div class="code">${row.code}</div><div class="head"><div>التاريخ: <b>${row.withdrawal_date}</b></div><div>الوردية: <b>${row.shift_name}</b></div><div>الموظف المسؤول: <b>${row.employee_name||"—"}</b></div><div>سجّله: <b>${row.created_by_username||"—"}</b></div><div>الطلبية: <b>${row.order_code?`${row.order_code} — ${row.order_name}`:"عام"}</b></div></div><table><thead><tr><th>#</th><th>الصنف</th><th>المخزن</th><th>الكمية</th><th>الوحدة</th><th>البيان</th></tr></thead><tbody>${linesHtml}</tbody></table><div class="total">إجمالي الأصناف: ${row.line_count} — إجمالي الكمية: ${row.total_quantity}</div><div class="footer">هذا الإذن مرقم تسلسليًا من نظام تذكار — تفاصيل كل صنف مطبوعة في نفس الإذن.</div><script>window.onload=()=>{window.focus();window.print()};</script></body></html>`);
    w.document.close();
   }catch(e){setError(e instanceof Error?e.message:"تعذر تحميل تفاصيل المسحوبات للطباعة")}
  }
@@ -144,8 +149,8 @@ export default function ShiftWithdrawalsPage(){
     <div className="form-actions"><button type="button" className="secondary-btn" onClick={add}>إضافة صنف</button><button className="primary-button" disabled={saving||(auto?(!shiftId):(!shiftId||!employeeId))||!orderId||lines.some(x=>!x.productId||!x.warehouseId||!x.quantity||Number(x.quantity)>stockQuantity(x))}>{saving?"جارٍ الحفظ...":"تسجيل المسحوبات"}</button></div>
    </form>}
 
-   <section className="card"><div className="card-header"><h2 className="card-title">سجل مسحوبات الورديات</h2><span className="count-badge">{filteredRows.length} / {rows.length}</span></div>
-    <div className="card-body">
+   <section className="card"><div className="card-header"><h2 className="card-title">{canViewAll?"سجل مسحوبات الورديات":"مسحوباتي"}</h2><span className="count-badge">{filteredRows.length} / {rows.length}</span></div>
+    {canViewAll&&<div className="card-body">
      <h3 className="card-title">فلاتر البحث</h3>
      <div className="form-grid">
       <label>من تاريخ<input type="date" value={filterFrom} onChange={e=>setFilterFrom(e.target.value)}/></label>
@@ -158,10 +163,9 @@ export default function ShiftWithdrawalsPage(){
       <label>الصنف<input value={filterProduct} onChange={e=>setFilterProduct(e.target.value)} placeholder="ابحث باسم الصنف"/></label>
       <label>البيان أو الكود<input value={filterDescription} onChange={e=>setFilterDescription(e.target.value)} placeholder="ابحث في الملاحظات والبيان"/></label>
      </div>
-     <div className="form-actions"><button type="button" className="secondary-btn" onClick={()=>{setFilterFrom("");setFilterTo("");setFilterTimeFrom("");setFilterTimeTo("");setFilterShift("ALL");setFilterEmployee("ALL");setFilterOrder("ALL");setFilterProduct("");setFilterDescription("")}}>مسح الفلاتر</button></div>
-    </div>
-    <div className="table-wrap"><table><thead><tr><th>الكود</th><th>التاريخ</th><th>الوقت</th><th>الوردية</th><th>الموظف المسؤول</th><th>الطلبية</th><th>الأصناف</th><th>الإجمالي</th><th></th></tr></thead>
-     <tbody>{filteredRows.map(r=><tr key={r.id}><td className="mono strong">{r.code}</td><td>{r.withdrawal_date}</td><td>{r.created_at?new Date(r.created_at).toLocaleTimeString("ar-EG",{hour:"2-digit",minute:"2-digit"}):"—"}</td><td>{r.shift_name}</td><td>{r.employee_name||"—"}</td><td>{r.order_code?r.order_code+" — "+r.order_name:"—"}</td><td>{r.line_count}</td><td>{r.total_quantity}</td><td><button className="secondary-btn" onClick={()=>printWithdrawal(r)}>طباعة</button></td></tr>)}{!filteredRows.length&&<tr><td colSpan={9}>لا توجد مسحوبات مطابقة للفلاتر.</td></tr>}</tbody>
+     <div className="form-actions"><button type="button" className="secondary-btn" onClick={()=>{setFilterFrom("");setFilterTo("");setFilterTimeFrom("");setFilterTimeTo("");setFilterShift("ALL");setFilterEmployee("ALL");setFilterOrder("ALL");setFilterProduct("");setFilterDescription("")}}>مسح الفلاتر</button></div></div>}
+    <div className="table-wrap"><table><thead><tr><th>الكود</th><th>التاريخ</th><th>الوقت</th><th>الوردية</th>{canViewAll&&<><th>الموظف المسؤول</th><th>سجّله</th></>}<th>الطلبية</th><th>الأصناف</th><th>الإجمالي</th><th></th></tr></thead>
+     <tbody>{filteredRows.map(r=><tr key={r.id}><td className="mono strong">{r.code}</td><td>{r.withdrawal_date}</td><td>{r.created_at?new Date(r.created_at).toLocaleTimeString("ar-EG",{hour:"2-digit",minute:"2-digit"}):"—"}</td><td>{r.shift_name}</td>{canViewAll&&<><td>{r.employee_name||"—"}</td><td>{r.created_by_username||"—"}</td></>}<td>{r.order_code?r.order_code+" — "+r.order_name:"—"}</td><td>{r.line_count}</td><td>{r.total_quantity}</td><td><button className="secondary-btn" onClick={()=>printWithdrawal(r)}>طباعة</button></td></tr>)}{!filteredRows.length&&<tr><td colSpan={canViewAll?10:8}>{canViewAll?"لا توجد مسحوبات مطابقة للفلاتر.":"لسه مفيش مسحوبات مسجلة باسمك."}</td></tr>}</tbody>
     </table></div>
     {rows.length<totalRows&&<div className="form-actions"><button type="button" className="secondary-btn" onClick={()=>void loadMore()} disabled={loadingMore}>{loadingMore?"جارٍ تحميل المزيد...":"تحميل المزيد من السجل"}</button><span className="form-hint">تم تحميل {rows.length} من إجمالي {totalRows} مسحوب</span></div>}
    </section>
