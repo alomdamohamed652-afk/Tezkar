@@ -472,6 +472,25 @@ export async function orderRoutes(app: FastifyInstance) {
     return { data:result };
   });
 
+  // Completing an order by hand: the office may close an order whenever it is really finished
+  // with it, even if a stage was left open, so the order stops showing up in production entry.
+  // Stages and production records are left exactly as they are; only the order's status moves.
+  app.post("/api/orders/:id/complete", { preHandler: [authenticateRequest, requirePermission("orders.edit")] }, async (request) => {
+    const id=(request.params as {id:string}).id;
+    const parsed=z.object({reason:z.string().trim().max(300).nullable().optional()}).safeParse(request.body??{});
+    if(!parsed.success) throw new AppError("VALIDATION_ERROR","بيانات إكمال الطلبية غير صحيحة",422);
+    return withTransaction(async client=>{
+      const current=await client.query("SELECT id,code,status FROM production_orders WHERE id=$1 FOR UPDATE",[id]);
+      if(!current.rowCount) throw new AppError("ORDER_NOT_FOUND","الطلب غير موجود",404);
+      const before=current.rows[0];
+      if(before.status==="CANCELLED") throw new AppError("ORDER_CANCELLED_LOCKED","لا يمكن إكمال طلبية ملغاة",409);
+      if(before.status==="COMPLETED") return {data:before,alreadyCompleted:true};
+      const updated=await client.query("UPDATE production_orders SET status='COMPLETED',updated_at=now() WHERE id=$1 RETURNING id,code,status",[id]);
+      await writeAudit(client,{actorUserId:request.user!.userId,actorEmployeeId:request.user!.employeeId,action:"complete_manually",module:"orders",entityType:"order",entityId:id,beforeData:before,afterData:{...updated.rows[0],reason:parsed.data.reason??null},ipAddress:request.ip,userAgent:request.headers["user-agent"]??null});
+      return {data:updated.rows[0],alreadyCompleted:false};
+    });
+  });
+
   app.post("/api/orders/:id/stages", { preHandler: [authenticateRequest, requirePermission("orders.manage_stages")] }, async (request, reply) => {
     const orderId=(request.params as {id:string}).id;
     const parsed=z.object({stageId:z.string().uuid().optional(),stageName:z.string().trim().min(2).max(200).optional(),outputProductId:z.string().uuid().nullable().optional(),outputProductName:z.string().trim().min(2).max(200).optional(),sequenceNo:z.number().int().positive(),plannedQuantity:z.number().nonnegative().optional(),notes:z.string().trim().max(500).optional(),stageRate:z.number().nonnegative().nullable().optional(),stageRateMethod:z.enum(["PER_PIECE","PER_1000","PER_HOUR","PER_DAY","PERCENTAGE"]).nullable().optional(),productionTypeId:z.string().uuid().nullable().optional(),isFinalProduct:z.boolean().optional().default(false)}).refine(x=>Boolean(x.stageId||x.stageName),{message:"اسم المرحلة أو معرف المرحلة مطلوب"}).refine(x=>!x.isFinalProduct||Boolean((x.outputProductId||x.outputProductName)&&x.plannedQuantity!=null&&x.plannedQuantity>0),{message:"المنتج النهائي وكمية المرحلة مطلوبان"}).safeParse(request.body);
