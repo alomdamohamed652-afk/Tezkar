@@ -89,6 +89,8 @@ export default function NotificationsPage(){
  const [busy,setBusy]=useState(false);
  const [roles,setRoles]=useState<RoleRow[]>([]);
  const [tags,setTags]=useState<{id:string;name:string;employee_count:number}[]>([]);
+ const [adhkar,setAdhkar]=useState<{enabled:boolean;intervalHours:number;windowStartHour:number;windowEndHour:number;lastSentAt:string|null}|null>(null);
+ const [adhkarBusy,setAdhkarBusy]=useState(false);
  const [userQuery,setUserQuery]=useState(""),[userResults,setUserResults]=useState<UserRow[]>([]);
  // The audience is a mix, not one choice: any roles + any users + any tags, unioned.
  const [everyone,setEveryone]=useState(false);
@@ -125,6 +127,7 @@ export default function NotificationsPage(){
  },[load,markAllRead]);
  useEffect(()=>{
   if(!canBroadcast)return;
+  void api<{data:{items:{id:string;body:string}[];settings:{enabled:boolean;intervalHours:number;windowStartHour:number;windowEndHour:number;lastSentAt:string|null}}}>("/api/adhkar").then(result=>setAdhkar(result.data.settings)).catch(()=>setAdhkar(null));
   void api<{data:{roles:RoleRow[];tags:{id:string;name:string;employee_count:number}[]}}>("/api/notifications/audiences").then(result=>{setRoles(result.data.roles);setTags(result.data.tags??[])}).catch(()=>{setRoles([]);setTags([])});
  },[canBroadcast]);
  useEffect(()=>{
@@ -158,6 +161,19 @@ export default function NotificationsPage(){
    setTypes(list=>list.map(item=>item.code===row.code?{...item,enabled:!next}:item));
    setError(err instanceof Error?err.message:"تعذر حفظ التفضيلات");
   }
+ }
+
+ async function saveAdhkar(patch:{enabled?:boolean;intervalHours?:number}){
+  setAdhkarBusy(true);setError("");
+  try{const result=await api<{data:typeof adhkar}>("/api/adhkar/settings",{method:"PUT",body:JSON.stringify(patch)});setAdhkar(result.data);setNotice("اتحفظت إعدادات الأذكار")}
+  catch(err){setError(err instanceof Error?err.message:"تعذر حفظ إعدادات الأذكار")}
+  finally{setAdhkarBusy(false)}
+ }
+ async function sendAdhkarNow(){
+  setAdhkarBusy(true);setError("");
+  try{const result=await api<{data:{body:string;notified:number}}>("/api/adhkar/send-now",{method:"POST",body:JSON.stringify({})});setNotice("اتبعت: "+result.data.body+" — لـ"+result.data.notified+" مستخدم");await load()}
+  catch(err){setError(err instanceof Error?err.message:"تعذر إرسال الذكر")}
+  finally{setAdhkarBusy(false)}
  }
 
  async function sendBroadcast(event:FormEvent){
@@ -223,6 +239,19 @@ export default function NotificationsPage(){
     {pushMessage&&<div className="alert success" style={{marginBottom:12}}>{pushMessage}</div>}
     {pushState!=="unsupported"&&pushState!=="unavailable"&&<div className="form-actions">{pushState==="on"?<button type="button" className="secondary-btn" disabled={pushBusy} onClick={()=>void disablePush()}>{pushBusy?"جارٍ الإيقاف...":"إيقاف الإشعارات على الجهاز"}</button>:<button type="button" className="primary-button" disabled={pushBusy} onClick={()=>void enablePush()}>{pushBusy?"جارٍ التفعيل...":"تفعيل الإشعارات على الجهاز"}</button>}</div>}
     {(pushState==="unsupported"||pushState==="unavailable")&&<p className="form-hint">{pushState==="unsupported"?"المتصفح ده مش بيدعم إشعارات الويب. جرّب Chrome أو Safari على الموبايل.":"السيرفر لسه مظبطش مفاتيح VAPID، فالإشعارات بتتسجل في المركز بس."}</p>}
+   </div>
+  </section>}
+  {tab==="prefs"&&canBroadcast&&adhkar&&<section className="card" style={{marginBottom:16}}>
+   <div className="card-header"><div><h2 className="card-title">الأذكار</h2><div className="form-hint">ذكر أو صلاة على النبي بيتبعت تلقائيًا من السيرفر كل {adhkar.intervalHours} ساعات بين {adhkar.windowStartHour}:00 و{adhkar.windowEndHour}:00 بتوقيت القاهرة، وبيظهر كمان كارت صغير جوه البرنامج من الكاش.</div></div>
+    <span className={"status "+(adhkar.enabled?"success":"muted")}>{adhkar.enabled?"مفعّلة":"موقوفة"}</span></div>
+   <div className="card-body" style={{display:"flex",flexDirection:"column",gap:12}}>
+    <div className="choice-field"><span className="choice-field-title">كل قد إيه</span>
+     <InlineChoices value={String(adhkar.intervalHours)} onChange={value=>void saveAdhkar({intervalHours:Number(value)})} options={[1,2,3,4,6,8,12].map(hour=>({value:String(hour),label:hour+" ساعة"}))} searchPlaceholder="ابحث في المدد" maxHeight={170}/>
+    </div>
+    <div className="form-actions" style={{flexWrap:"wrap"}}>
+     <button type="button" className={adhkar.enabled?"secondary-btn":"primary-button"} disabled={adhkarBusy} onClick={()=>void saveAdhkar({enabled:!adhkar.enabled})}>{adhkarBusy?"جارٍ الحفظ":adhkar.enabled?"إيقاف الأذكار":"تفعيل الأذكار"}</button>
+     <button type="button" className="secondary-btn" disabled={adhkarBusy} onClick={()=>void sendAdhkarNow()}>ابعت ذكر دلوقتي</button>
+    </div>
    </div>
   </section>}
   {tab==="prefs"&&<section className="card">

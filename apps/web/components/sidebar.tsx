@@ -2,6 +2,7 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import { PushAutoSubscribe } from "./push-auto-subscribe";
+import { AdhkarTicker } from "./adhkar-ticker";
 import { ThemeToggle } from "./theme-toggle";
 import { ConfirmHost } from "./confirm-dialog";
 import { CommandPalette, PaletteButton } from "./command-palette";
@@ -191,7 +192,7 @@ export function Sidebar({active}:{active:string}){
  },[useDrawer]);
  async function logout(){notifyApiSessionChanged("logout");await api("/api/auth/logout",{method:"POST"}).catch(()=>{});window.location.replace("/login");}
  return <>
- <PushAutoSubscribe/>
+ <PushAutoSubscribe/><AdhkarTicker/>
  <ConfirmHost/>
  {useDrawer&&<div className="mobile-bar">
   <button type="button" className="mobile-menu-btn" onClick={()=>setMobileOpen(v=>!v)} aria-label={mobileOpen?"إغلاق القائمة":"فتح القائمة"} aria-expanded={mobileOpen} aria-controls="app-sidebar">{mobileOpen?"✕":"☰"}</button>

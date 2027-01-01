@@ -56,6 +56,7 @@ import { payrollRoutes } from "./modules/payroll/payroll.routes.js";
 import { globalSearchRoutes } from "./modules/search/global-search.routes.js";
 import { notificationRoutes } from "./modules/notifications/notifications.routes.js";
 import { pushRoutes } from "./modules/notifications/push.routes.js";
+import { adhkarRoutes } from "./modules/notifications/adhkar.routes.js";
 import { systemResetRoutes } from "./modules/system-reset/system-reset.routes.js";
 import { attendanceRoutes } from "./modules/attendance/attendance.routes.js";
 import { selfServiceRoutes } from "./modules/self-service/self-service.routes.js";
@@ -212,6 +213,7 @@ await app.register(payrollRoutes);
 await app.register(globalSearchRoutes);
 await app.register(notificationRoutes);
 await app.register(pushRoutes);
+await app.register(adhkarRoutes);
 await app.register(systemResetRoutes);
 
 await app.listen({ host: "0.0.0.0", port: env.API_PORT });
@@ -273,6 +275,28 @@ const msUntilNextReport = () => {
   if (target.getTime() <= cairoNow.getTime()) target.setDate(target.getDate() + 1);
   return target.getTime() - cairoNow.getTime();
 };
+// Adhkar: the service decides whether it is due (enabled, inside the Cairo window, interval
+// passed), so the timer only has to look every ten minutes. The advisory lock keeps a second
+// replica from sending the same dhikr twice.
+const adhkarJob = async () => {
+  try {
+    const locked = await pool.query("SELECT pg_try_advisory_lock(hashtextextended('adhkar',0)) AS ok");
+    if (!locked.rows[0]?.ok) return;
+    try {
+      const { runAdhkar } = await import("./modules/notifications/adhkar.service.js");
+      const result = await runAdhkar();
+      if (result.sent) app.log.info({ index: result.index, notified: result.notified }, "Adhkar sent");
+    } finally {
+      await pool.query("SELECT pg_advisory_unlock(hashtextextended('adhkar',0))");
+    }
+  } catch (error) {
+    app.log.error({ err: error }, "Adhkar job failed");
+  }
+};
+const adhkarTimer = setInterval(() => { void adhkarJob(); }, 10 * 60 * 1000);
+adhkarTimer.unref();
+setTimeout(() => { void adhkarJob(); }, 60 * 1000).unref();
+
 const dailyReportTimer = setTimeout(() => {
   void dailyReportJob();
   setInterval(() => { void dailyReportJob(); }, 24 * 60 * 60 * 1000).unref();
