@@ -3,6 +3,7 @@ import {FormEvent,useCallback,useEffect,useMemo,useState} from "react";
 import Link from "next/link";
 import {api,ApiError} from "../../lib/api";
 import {Sidebar,usePermissions} from "../../components/sidebar";
+import {InlineChoices} from "../../components/inline-choices";
 
 type Notification={id:string;type:string;title:string;message:string;entity_type:string|null;entity_id:string|null;link?:string|null;created_at:string;read_at:string|null};
 type TypeRow={code:string;label:string;description:string|null;enabled:boolean};
@@ -183,8 +184,8 @@ export default function NotificationsPage(){
   {tab==="list"&&<>
    <section className="card" style={{marginBottom:16}}>
     <div className="card-body form-grid">
-     <label>النوع<select value={type} onChange={e=>setType(e.target.value)}><option value="">كل الأنواع</option>{typeOptions.map(option=><option key={option.code} value={option.code}>{option.label}</option>)}</select></label>
-     <label>الحالة<select value={read} onChange={e=>setRead(e.target.value as "all"|"unread"|"read")}><option value="all">الكل</option><option value="unread">غير مقروء</option><option value="read">مقروء</option></select></label>
+     <div className="choice-field"><span className="choice-field-title">النوع</span><InlineChoices value={type} onChange={setType} options={[{value:"",label:"كل الأنواع"},...typeOptions.map(option=>({value:option.code,label:option.label}))]} searchPlaceholder="ابحث في أنواع الإشعارات" maxHeight={200}/></div>
+     <div className="choice-field"><span className="choice-field-title">الحالة</span><InlineChoices value={read} onChange={value=>setRead(value as "all"|"unread"|"read")} options={[{value:"all",label:"الكل"},{value:"unread",label:"غير مقروء"},{value:"read",label:"مقروء"}]} searchPlaceholder="ابحث في الحالة" maxHeight={160}/></div>
      <div style={{display:"flex",alignItems:"flex-end",gap:8}}><button type="button" className="secondary-btn" onClick={()=>void markAllRead()}>تحديد الكل كمقروء</button></div>
     </div>
    </section>
@@ -233,10 +234,10 @@ export default function NotificationsPage(){
     <label style={{gridColumn:"1/-1"}}>العنوان<input value={title} onChange={e=>setTitle(e.target.value)} maxLength={160} required/></label>
     <label style={{gridColumn:"1/-1"}}>النص<textarea value={message} onChange={e=>setMessage(e.target.value)} rows={3} maxLength={2000} required/></label>
     <label style={{gridColumn:"1/-1"}}>الصفحة اللي تفتح لما يدوس <span className="optional">اختياري</span><input value={link} onChange={e=>setLink(e.target.value)} placeholder="/orders/… أو /samples"/></label>
-    <label>الجمهور<select value={audience} onChange={e=>setAudience(e.target.value as "ALL"|"ROLE"|"USER")}><option value="ALL">الكل</option><option value="ROLE">دور معين</option><option value="USER">مستخدم بعينه</option></select></label>
-    {audience==="ROLE"&&<label>الدور<select value={roleCode} onChange={e=>setRoleCode(e.target.value)}><option value="">اختر الدور</option>{roles.map(role=><option key={role.code} value={role.code}>{role.name}</option>)}</select></label>}
+    <div className="choice-field"><span className="choice-field-title">الجمهور</span><InlineChoices value={audience} onChange={value=>setAudience(value as "ALL"|"ROLE"|"USER")} options={[{value:"ALL",label:"الكل"},{value:"ROLE",label:"دور معين"},{value:"USER",label:"مستخدم بعينه"}]} searchPlaceholder="ابحث في الجمهور" maxHeight={160}/></div>
+    {audience==="ROLE"&&<div className="choice-field"><span className="choice-field-title">الدور</span><InlineChoices value={roleCode} onChange={setRoleCode} options={[{value:"",label:"اختر الدور"},...roles.map(role=>({value:role.code,label:role.name}))]} searchPlaceholder="ابحث في الأدوار" maxHeight={200}/></div>}
     {audience==="USER"&&<><label>بحث بالاسم أو الكود<input value={userQuery} onChange={e=>setUserQuery(e.target.value)} placeholder="اسم الموظف أو اسم المستخدم"/></label>
-     <label>المستخدم<select value={userId} onChange={e=>setUserId(e.target.value)}><option value="">اختر المستخدم</option>{userResults.map(user=><option key={user.id} value={user.id}>{user.name} · {user.username}</option>)}</select></label></>}
+     <div className="choice-field"><span className="choice-field-title">المستخدم</span><InlineChoices value={userId} onChange={setUserId} options={[{value:"",label:"اختر المستخدم"},...userResults.map(user=>({value:user.id,label:user.name,meta:user.username}))]} searchPlaceholder="ابحث باسم المستخدم" maxHeight={200}/></div></>}
     <div style={{display:"flex",alignItems:"flex-end",gap:10}}>
      <div className="pill muted">هيوصل لـ{count===null?"—":count} مستخدم</div>
      <button type="submit" className="primary-button" disabled={busy||!count}>{busy?"جارٍ الإرسال":"إرسال"}</button>
