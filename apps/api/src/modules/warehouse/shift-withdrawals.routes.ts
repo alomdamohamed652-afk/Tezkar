@@ -133,6 +133,7 @@ export async function shiftWithdrawalRoutes(app:FastifyInstance){
            s.code AS shift_code,s.name AS shift_name,
            e.code AS employee_code,e.full_name AS employee_name,
            o.code AS order_code,o.order_name,
+           cu.username AS created_by_username,cu.code AS created_by_code,
            COUNT(l.id)::int AS line_count,
            COALESCE(SUM(l.quantity),0) AS total_quantity,
            COALESCE(string_agg(DISTINCT p.name,' '),'') AS product_names,
@@ -141,9 +142,10 @@ export async function shiftWithdrawalRoutes(app:FastifyInstance){
       JOIN shifts s ON s.id=sw.shift_id
       LEFT JOIN employees e ON e.id=sw.employee_id
       LEFT JOIN production_orders o ON o.id=sw.order_id
+      LEFT JOIN users cu ON cu.id=sw.created_by
       LEFT JOIN shift_withdrawal_lines l ON l.withdrawal_id=sw.id
       LEFT JOIN products p ON p.id=l.product_id
-     GROUP BY sw.id,s.code,s.name,e.code,e.full_name,o.code,o.order_name
+     GROUP BY sw.id,s.code,s.name,e.code,e.full_name,o.code,o.order_name,cu.username,cu.code
      ORDER BY sw.withdrawal_date DESC,sw.created_at DESC,sw.id DESC
      LIMIT $1 OFFSET $2`,[limit,offset]),
    pool.query("SELECT COUNT(*)::int AS total FROM shift_withdrawals")
@@ -156,11 +158,12 @@ export async function shiftWithdrawalRoutes(app:FastifyInstance){
   const id=(request.params as {id:string}).id;
   const header=await pool.query(`
     SELECT sw.*,s.code AS shift_code,s.name AS shift_name,e.full_name AS employee_name,
-           o.code AS order_code,o.order_name
+           o.code AS order_code,o.order_name,cu.username AS created_by_username,cu.code AS created_by_code
       FROM shift_withdrawals sw
       JOIN shifts s ON s.id=sw.shift_id
       LEFT JOIN employees e ON e.id=sw.employee_id
       LEFT JOIN production_orders o ON o.id=sw.order_id
+      LEFT JOIN users cu ON cu.id=sw.created_by
      WHERE sw.id=$1`,[id]);
   if(!header.rowCount)throw new AppError("WITHDRAWAL_NOT_FOUND","مسحوب الوردية غير موجود",404);
   const lines=await pool.query(`
