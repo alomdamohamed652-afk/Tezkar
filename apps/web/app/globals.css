@@ -3836,3 +3836,42 @@ html[data-theme="dark"] .emp-picker-row.is-selected{background:var(--surface-3)}
 .mgmt-label{margin:0 0 8px;font-size:11.5px;font-weight:800;color:var(--muted-2);letter-spacing:.2px}
 .mgmt-kpi-top{display:flex;align-items:baseline;justify-content:space-between;gap:10px}
 .mgmt-kpi-top .stat-note{margin:0;flex:0 0 auto;text-align:left}
+
+/* Bare fields that sit outside a form grid (filter rows, small editors, quick-add bars) used to keep
+   the browser's own box, so one page showed a 31px square-cornered input next to a 45px rounded one.
+   This gives every field in a card the system box, and leaves dense table cells alone. */
+.card input:not([type="checkbox"], [type="radio"], [type="hidden"], [type="range"], [type="color"], [type="file"], .search-select-search):not(.table-wrap input),
+.card select:not(.table-wrap select),
+.card textarea:not(.table-wrap textarea){
+  height:44px;
+  min-height:44px;
+  border:1px solid var(--border-strong);
+  border-radius:11px;
+  padding:10px 12px;
+  background:var(--surface);
+  color:var(--ink);
+  font-size:14px;
+  box-shadow:inset 0 1px 2px rgb(15 23 42 / 3%);
+  transition:border-color .15s ease,box-shadow .15s ease;
+}
+.card textarea:not(.table-wrap textarea){height:auto;min-height:90px;resize:vertical}
+.card input:not([type="checkbox"], [type="radio"], [type="hidden"], [type="range"], [type="color"], [type="file"], .search-select-search):not(.table-wrap input):focus,
+.card select:not(.table-wrap select):focus,
+.card textarea:not(.table-wrap textarea):focus{
+  border-color:var(--primary);
+  box-shadow:var(--focus);
+  outline:none;
+}
+/* The minimum-stock editor lives inside the products table, where a full-height field would break the
+   row rhythm: it gets the same border and radius at table density instead of the browser default. */
+.minimum-stock-editor input{
+  height:34px;
+  min-height:34px;
+  border:1px solid var(--border-strong);
+  border-radius:9px;
+  padding:6px 9px;
+  background:var(--surface);
+  color:var(--ink);
+  font-size:13px;
+}
+.minimum-stock-editor input:focus{border-color:var(--primary);box-shadow:var(--focus);outline:none}
