@@ -7,7 +7,7 @@ import {SearchableSelect} from "../../components/searchable-select";
 import {BarcodeScanInput} from "../../components/barcode-scan";
 
 type Item={id:string;code:string;name:string};
-type Product=Item&{unit_name:string;barcode?:string|null};
+type Product=Item&{unit_name:string;barcode?:string|null;product_type?:string};
 type Stock={product_id:string;warehouse_id:string;quantity:number|string;product_name:string;warehouse_name:string;unit_name:string};
 type Warehouse=Item;
 type Employee=Item&{full_name?:string};
@@ -16,6 +16,8 @@ type OrderStage={id:string;order_id:string;order_code:string;order_name:string;s
 type Ctx={employee:{id:string;code:string;name:string}|null;shifts:Array<{id:string;code:string;name:string;start_time:string;end_time:string;in_window:boolean}>;current_shift_id:string|null;can_choose_manually:boolean};
 type Line={productId:string;warehouseId:string;quantity:string;notes:string};
 type Row={id:string;code:string;withdrawal_date:string;created_at?:string;shift_code:string;shift_name:string;employee_name:string|null;order_code:string|null;order_name:string|null;line_count:number;total_quantity:number;product_names?:string;line_descriptions?:string;notes?:string|null;created_by_username?:string|null;created_by_code?:string|null};
+
+const withdrawalProductTypes=["RAW_MATERIAL","COMPONENT","CONSUMABLE"];
 
 export default function ShiftWithdrawalsPage(){
  const {has}=usePermissions();
@@ -67,7 +69,11 @@ export default function ShiftWithdrawalsPage(){
 
  type ArrayItem={employee_id:string;employee_code:string;employee_name:string};
 
- const productOptionsFor=(line:Line)=>products.filter(p=>p.name&&stock.some(s=>s.product_id===p.id&&(!line.warehouseId||s.warehouse_id===line.warehouseId))).map(p=>({value:p.id,label:p.name,meta:p.code}));
+ // A shift withdrawal takes inputs out of the warehouse and charges them to the order: a finished
+ // good leaves on delivery and scrap goes to the scrap warehouse, so neither belongs here. The
+ // server enforces the same list, so a hand-edited request cannot slip one through.
+ const withdrawableProducts=useMemo(()=>products.filter(p=>!p.product_type||withdrawalProductTypes.includes(p.product_type)),[products]);
+ const productOptionsFor=(line:Line)=>withdrawableProducts.filter(p=>p.name&&stock.some(s=>s.product_id===p.id&&(!line.warehouseId||s.warehouse_id===line.warehouseId))).map(p=>({value:p.id,label:p.name,meta:p.code}));
  const warehouseOptionsFor=(line:Line)=>warehouses.filter(w=>stock.some(s=>s.warehouse_id===w.id&&(!line.productId||s.product_id===line.productId))).map(w=>({value:w.id,label:w.name,meta:w.code}));
  const stockQuantity=(line:Line)=>stock.filter(s=>s.product_id===line.productId&&s.warehouse_id===line.warehouseId).reduce((sum,s)=>sum+Number(s.quantity||0),0);
  // A scanned barcode fills the first empty line and picks the warehouse that actually holds the product, so a
@@ -124,7 +130,7 @@ export default function ShiftWithdrawalsPage(){
  return <div className="app-shell"><Sidebar active="/shift-withdrawals"/><main className="main">
   <header className="topbar"><div><h1 className="page-title">مسحوبات الوردية</h1><p className="page-subtitle">الصرف يخرج من المخزون باسم الموظف المسؤول والوردية والطلبية، وتُحمل تكلفة المسحوب على الطلبية تلقائيًا.</p></div></header>
   <section className="content">{error&&<div className="alert error">{error}</div>}
-   {(has("warehouse.move")||has("warehouse.shift_withdrawal.create"))&&<form className="card form-card" onSubmit={submit}><div className="card-header"><div><h2 className="card-title">مسحوب وردية جديد</h2><div className="form-hint">المكان غير مطلوب للمستخدم؛ تذكار يسحب من أقدم دفعات التكلفة المتاحة داخل المخزن.</div></div></div>
+   {(has("warehouse.move")||has("warehouse.shift_withdrawal.create"))&&<form className="card form-card" onSubmit={submit}><div className="card-header"><div><h2 className="card-title">مسحوب وردية جديد</h2><div className="form-hint">المكان غير مطلوب للمستخدم؛ تذكار يسحب من أقدم دفعات التكلفة المتاحة داخل المخزن. المسحوبات للخامات والمكونات والمستلزمات بس: المنتج النهائي بيخرج بتسليم، والهالك بيتحول لمخزن الهالك.</div></div></div>
     {ctx?.employee&&<div className="sw-context">
      <div className="sw-chip"><span>المسؤول</span><strong>{ctx.employee.name}</strong>{manual&&<small>اختيار يدوي</small>}</div>
      {!manual&&<div className="sw-chip"><span>الوردية</span>{ctx.current_shift_id||ctx.shifts.length===1?<strong>{ctx.shifts.find(x=>x.id===shiftId)?.name||ctx.shifts[0]?.name}</strong>:ctx.shifts.length>1?<SearchableSelect value={shiftId} onChange={setShiftId} options={ctx.shifts.map(x=>({value:x.id,label:x.name,meta:x.code}))} placeholder="اختر وردية من ورديات حسابك"/>:<strong className="sw-warn">حسابك غير مربوط بوردية</strong>}</div>}
@@ -138,7 +144,7 @@ export default function ShiftWithdrawalsPage(){
      <label>التاريخ<input type="date" value={date} onChange={e=>setDate(e.target.value)}/></label>
      <label style={{gridColumn:"1/-1"}}>الملاحظات<input value={notes} onChange={e=>setNotes(e.target.value)} placeholder="بيان المسحوب أو سبب الصرف"/></label>
     </div>
-    <BarcodeScanInput products={products} onScan={scanProduct} hint="امسح الباركود فيتحدد الصنف والمخزن اللي فيه رصيد، أو اختاره يدويًا."/>
+    <BarcodeScanInput products={withdrawableProducts} onScan={scanProduct} hint="امسح الباركود فيتحدد الصنف والمخزن اللي فيه رصيد، أو اختاره يدويًا. المسحوبات للخامات والمكونات والمستلزمات بس."/>
     <div className="withdrawal-lines">{lines.map((x,i)=><div className="withdrawal-line" key={i}>
       <div><SearchableSelect value={x.productId} onChange={v=>update(i,"productId",v)} options={productOptionsFor(x)} placeholder="اختر صنفًا متاحًا" searchPlaceholder="ابحث باسم الصنف أو الكود"/>{x.productId&&x.warehouseId&&<small className="form-hint">المتاح: {formatQuantity(stockQuantity(x),0)}</small>}</div>
       <SearchableSelect value={x.warehouseId} onChange={v=>update(i,"warehouseId",v)} options={warehouseOptionsFor(x)} placeholder={x.productId?"مخازن بها الصنف":"اختر المخزن لعرض أصنافه"}/>
