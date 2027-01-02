@@ -146,11 +146,11 @@ export default function ShiftWithdrawalsPage(){
     </div>
     <BarcodeScanInput products={withdrawableProducts} onScan={scanProduct} hint="امسح الباركود فيتحدد الصنف والمخزن اللي فيه رصيد، أو اختاره يدويًا. المسحوبات للخامات والمكونات والمستلزمات بس."/>
     <div className="withdrawal-lines">{lines.map((x,i)=><div className="withdrawal-line" key={i}>
-      <div><SearchableSelect value={x.productId} onChange={v=>update(i,"productId",v)} options={productOptionsFor(x)} placeholder="اختر صنفًا متاحًا" searchPlaceholder="ابحث باسم الصنف أو الكود"/>{x.productId&&x.warehouseId&&<small className="form-hint">المتاح: {formatQuantity(stockQuantity(x),0)}</small>}</div>
-      <SearchableSelect value={x.warehouseId} onChange={v=>update(i,"warehouseId",v)} options={warehouseOptionsFor(x)} placeholder={x.productId?"مخازن بها الصنف":"اختر المخزن لعرض أصنافه"}/>
-      <input type="number" min="0.001" step="0.001" value={x.quantity} onChange={e=>update(i,"quantity",e.target.value)} placeholder="العدد"/>
-      <input value={x.notes} onChange={e=>update(i,"notes",e.target.value)} placeholder="بيان الصنف (اختياري)"/>
-      <button type="button" className="danger-button" onClick={()=>remove(i)} disabled={lines.length===1}>حذف</button>
+      <div className="wd-cell wd-product"><span className="wd-label">الصنف</span><SearchableSelect value={x.productId} onChange={v=>update(i,"productId",v)} options={productOptionsFor(x)} placeholder="اختر صنفًا متاحًا" searchPlaceholder="ابحث باسم الصنف أو الكود"/>{x.productId&&x.warehouseId&&<small className="form-hint">المتاح: {formatQuantity(stockQuantity(x),0)}</small>}</div>
+      <div className="wd-cell wd-warehouse"><span className="wd-label">المخزن</span><SearchableSelect value={x.warehouseId} onChange={v=>update(i,"warehouseId",v)} options={warehouseOptionsFor(x)} placeholder={x.productId?"مخازن بها الصنف":"اختر المخزن"}/></div>
+      <div className="wd-cell wd-qty"><span className="wd-label">العدد</span><input type="number" min="0.001" step="0.001" inputMode="decimal" value={x.quantity} onChange={e=>update(i,"quantity",e.target.value)} placeholder="0"/></div>
+      <div className="wd-cell wd-note"><span className="wd-label">البيان <span className="optional">اختياري</span></span><input value={x.notes} onChange={e=>update(i,"notes",e.target.value)} placeholder="بيان الصنف"/></div>
+      <button type="button" className="wd-remove" onClick={()=>remove(i)} disabled={lines.length===1} title="حذف الصنف" aria-label={"حذف الصنف "+(i+1)}>✕</button>
     </div>)}</div>
     <div className="form-actions"><button type="button" className="secondary-btn" onClick={add}>إضافة صنف</button><button className="primary-button" disabled={saving||(auto?(!shiftId):(!shiftId||!employeeId))||!orderId||lines.some(x=>!x.productId||!x.warehouseId||!x.quantity||Number(x.quantity)>stockQuantity(x))}>{saving?"جارٍ الحفظ...":"تسجيل المسحوبات"}</button></div>
    </form>}
