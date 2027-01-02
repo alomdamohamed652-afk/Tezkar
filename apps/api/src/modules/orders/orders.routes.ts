@@ -225,7 +225,8 @@ export async function orderRoutes(app: FastifyInstance) {
       `SELECT o.id,o.code,o.order_name,o.customer_name,o.order_date,o.delivery_start_date,o.due_date,o.last_delivery_date,o.status,o.notes,o.contract_value,
               COALESCE((SELECT COUNT(*)::int FROM production_order_lines ol WHERE ol.order_id=o.id),0) AS line_count,
               COALESCE((SELECT SUM(ol.quantity) FROM production_order_lines ol WHERE ol.order_id=o.id),0) AS ordered_quantity,
-              COALESCE((SELECT SUM(os.completed_quantity) FROM order_stages os WHERE os.order_id=o.id AND os.status <> 'CANCELLED' AND (os.is_final_product=TRUE OR (NOT EXISTS(SELECT 1 FROM order_stages f WHERE f.order_id=o.id AND f.is_final_product=TRUE AND f.status <> 'CANCELLED') AND os.sequence_no=(SELECT MAX(os2.sequence_no) FROM order_stages os2 WHERE os2.order_id=o.id AND os2.status <> 'CANCELLED')))),0) AS completed_quantity
+              COALESCE((SELECT SUM(os.completed_quantity) FROM order_stages os WHERE os.order_id=o.id AND os.status <> 'CANCELLED' AND (os.is_final_product=TRUE OR (NOT EXISTS(SELECT 1 FROM order_stages f WHERE f.order_id=o.id AND f.is_final_product=TRUE AND f.status <> 'CANCELLED') AND os.sequence_no=(SELECT MAX(os2.sequence_no) FROM order_stages os2 WHERE os2.order_id=o.id AND os2.status <> 'CANCELLED')))),0) AS completed_quantity,
+              COALESCE((SELECT SUM(l.quantity) FROM delivery_permission_lines l JOIN delivery_permissions d ON d.id=l.delivery_permission_id WHERE d.order_id=o.id AND d.status='RELEASED'),0) AS delivered_quantity
          FROM production_orders o
          ${where}
         ORDER BY o.created_at DESC
@@ -243,9 +244,13 @@ export async function orderRoutes(app: FastifyInstance) {
   });
 
   app.get("/api/order-stages", { preHandler: [authenticateRequest, requirePermission("orders.view")] }, async (request) => {
-    const q=z.object({orderId:z.string().uuid().optional()}).safeParse(request.query);
+    const q=z.object({orderId:z.string().uuid().optional(),includeCompleted:z.union([z.literal("1"),z.literal("true"),z.literal("0"),z.literal("false")]).optional()}).safeParse(request.query);
     if(!q.success) throw new AppError("VALIDATION_ERROR","فلتر مراحل الطلب غير صحيح",422);
-    const params:unknown[]=[]; const where:string[]=["os.status <> 'CANCELLED'","o.status NOT IN ('COMPLETED','CANCELLED')"];
+    const params:unknown[]=[]; // Production registration still accepts a stage that already reached its plan (the extra
+    // quantity is recorded and the stage goes back to «قيد التنفيذ»), so the production screens
+    // ask for completed orders too. Every other consumer keeps the old behaviour.
+    const includeCompleted=q.data.includeCompleted==="1"||q.data.includeCompleted==="true";
+    const where:string[]=["os.status <> 'CANCELLED'",includeCompleted?"o.status <> 'CANCELLED'":"o.status NOT IN ('COMPLETED','CANCELLED')"];
     if(q.data.orderId){params.push(q.data.orderId);where.push("os.order_id=$"+params.length);}
     const r=await pool.query("SELECT os.id,os.order_id,o.code AS order_code,o.order_name,s.id AS stage_id,s.name AS stage_name,p.id AS output_product_id,p.name AS output_product_name,os.sequence_no,os.status,os.planned_quantity,os.completed_quantity,os.stage_rate,os.stage_rate_method,os.stage_rate_unit_id,os.production_type_id,os.is_final_product FROM order_stages os JOIN production_orders o ON o.id=os.order_id JOIN stages s ON s.id=os.stage_id LEFT JOIN products p ON p.id=os.output_product_id WHERE "+where.join(" AND ")+" ORDER BY o.created_at DESC,os.sequence_no",params);
     const canViewFinancials=await canViewOrderFinancials(request.user!.userId);
@@ -470,6 +475,25 @@ export async function orderRoutes(app: FastifyInstance) {
       return updated.rows[0];
     });
     return { data:result };
+  });
+
+  // Completing an order by hand: the office may close an order whenever it is really finished
+  // with it, even if a stage was left open, so the order stops showing up in production entry.
+  // Stages and production records are left exactly as they are; only the order's status moves.
+  app.post("/api/orders/:id/complete", { preHandler: [authenticateRequest, requirePermission("orders.edit")] }, async (request) => {
+    const id=(request.params as {id:string}).id;
+    const parsed=z.object({reason:z.string().trim().max(300).nullable().optional()}).safeParse(request.body??{});
+    if(!parsed.success) throw new AppError("VALIDATION_ERROR","بيانات إكمال الطلبية غير صحيحة",422);
+    return withTransaction(async client=>{
+      const current=await client.query("SELECT id,code,status FROM production_orders WHERE id=$1 FOR UPDATE",[id]);
+      if(!current.rowCount) throw new AppError("ORDER_NOT_FOUND","الطلب غير موجود",404);
+      const before=current.rows[0];
+      if(before.status==="CANCELLED") throw new AppError("ORDER_CANCELLED_LOCKED","لا يمكن إكمال طلبية ملغاة",409);
+      if(before.status==="COMPLETED") return {data:before,alreadyCompleted:true};
+      const updated=await client.query("UPDATE production_orders SET status='COMPLETED',updated_at=now() WHERE id=$1 RETURNING id,code,status",[id]);
+      await writeAudit(client,{actorUserId:request.user!.userId,actorEmployeeId:request.user!.employeeId,action:"complete_manually",module:"orders",entityType:"order",entityId:id,beforeData:before,afterData:{...updated.rows[0],reason:parsed.data.reason??null},ipAddress:request.ip,userAgent:request.headers["user-agent"]??null});
+      return {data:updated.rows[0],alreadyCompleted:false};
+    });
   });
 
   app.post("/api/orders/:id/stages", { preHandler: [authenticateRequest, requirePermission("orders.manage_stages")] }, async (request, reply) => {
@@ -771,6 +795,10 @@ export async function orderRoutes(app: FastifyInstance) {
     return {data:result.rows};
   });
 
+  // «مسحوبات المخزن» is material issued to the order. A delivery takes the finished product out,
+  // scrap leaves for the scrap warehouse, and the order's own output is never a withdrawal, so one
+  // rule decides both the withdrawal card and the withdrawal cost printed next to it.
+  const withdrawalMovementSql=`sm.movement_type='OUT' AND COALESCE(sm.reference_type,'') NOT IN ('DELIVERY','PRODUCTION_SCRAP') AND COALESCE(p.product_type,'RAW_MATERIAL') NOT IN ('FINISHED_GOOD','SERVICE','SCRAP')`;
   app.get("/api/orders/:id/dashboard", { preHandler: [authenticateRequest, requirePermission("orders.dashboard")] }, async (request) => {
     const id=(request.params as {id:string}).id;
     const order=await pool.query("SELECT o.* FROM production_orders o WHERE o.id=$1",[id]);
@@ -780,7 +808,7 @@ export async function orderRoutes(app: FastifyInstance) {
       pool.query("SELECT pe.id,pe.code,pe.product_id,os.id AS order_stage_id,pe.work_date,pe.quantity,pe.earning_amount,pe.bonus_amount,pe.deduction_amount,pe.total_earning_amount,pe.status,e.full_name AS employee_name,p.name AS product_name,s.name AS stage_name,pt.name AS production_type_name,COALESCE((SELECT SUM(pci.delta_amount) FROM order_price_change_items pci WHERE pci.production_entry_id=pe.id AND pci.ledger_adjustment=TRUE),0) AS price_adjustment_amount FROM production_entries pe JOIN employees e ON e.id=pe.employee_id JOIN products p ON p.id=pe.product_id JOIN stages s ON s.id=pe.stage_id LEFT JOIN production_types pt ON pt.id=pe.production_type_id JOIN order_stages os ON os.id=pe.order_stage_id WHERE os.order_id=$1 AND pe.status <> 'CANCELLED' ORDER BY pe.work_date DESC,pe.created_at DESC LIMIT 500",[id]),
       pool.query("SELECT mp.id,mp.product_id,os.id AS order_stage_id,mp.quantity,p.name AS product_name,s.name AS stage_name FROM machine_productions mp JOIN order_stages os ON os.id=mp.order_stage_id JOIN products p ON p.id=mp.product_id JOIN stages s ON s.id=os.stage_id WHERE os.order_id=$1 ORDER BY s.name,p.name",[id]),
       pool.query("SELECT sr.id,sr.scrap_type,sr.quantity,sr.notes,sr.created_at,sr.production_entry_id,pe.code AS production_code,pe.work_date,pe.status AS production_status,e.full_name AS employee_name,source_product.name AS source_product_name,stage.name AS stage_name,shift.name AS shift_name,scrap_product.name AS scrap_product_name,scrap_warehouse.name AS scrap_warehouse_name FROM production_scrap_records sr JOIN production_entries pe ON pe.id=sr.production_entry_id JOIN order_stages os ON os.id=pe.order_stage_id JOIN production_orders po ON po.id=os.order_id JOIN employees e ON e.id=pe.employee_id JOIN products source_product ON source_product.id=pe.product_id JOIN stages stage ON stage.id=pe.stage_id JOIN shifts shift ON shift.id=pe.shift_id LEFT JOIN stock_movements sm ON sm.reference_type='PRODUCTION_SCRAP' AND sm.reference_id=sr.id LEFT JOIN products scrap_product ON scrap_product.id=sm.product_id LEFT JOIN warehouses scrap_warehouse ON scrap_warehouse.id=sm.warehouse_id WHERE po.id=$1 ORDER BY sr.created_at DESC LIMIT 500",[id]),
-      pool.query("SELECT sm.code,sm.movement_type,sm.quantity,sm.unit_cost,sm.total_cost,sm.created_at,p.name AS product_name,w.name AS warehouse_name FROM stock_movements sm JOIN products p ON p.id=sm.product_id JOIN warehouses w ON w.id=sm.warehouse_id WHERE sm.order_id=$1 AND sm.movement_type='OUT' ORDER BY sm.created_at DESC LIMIT 500",[id]),
+      pool.query(`SELECT sm.code,sm.movement_type,sm.quantity,sm.unit_cost,sm.total_cost,sm.created_at,p.name AS product_name,p.product_type,w.name AS warehouse_name FROM stock_movements sm JOIN products p ON p.id=sm.product_id JOIN warehouses w ON w.id=sm.warehouse_id WHERE sm.order_id=$1 AND ${withdrawalMovementSql} ORDER BY sm.created_at DESC LIMIT 500`,[id]),
       pool.query("SELECT d.id,d.code,d.destination,d.status,d.created_at,d.released_at,COALESCE(SUM(dl.quantity),0) AS quantity FROM delivery_permissions d LEFT JOIN delivery_permission_lines dl ON dl.delivery_permission_id=d.id WHERE d.order_id=$1 GROUP BY d.id ORDER BY d.created_at DESC",[id]),
       pool.query(`SELECT production_entry_id,SUM(amount) AS paid_amount FROM (
         SELECT a.production_entry_id,a.amount-COALESCE((SELECT SUM(r.amount) FROM worker_payment_allocation_reversals r WHERE r.allocation_source='EMPLOYEE_EARNINGS_SETTLEMENT' AND r.source_allocation_id=a.id),0) AS amount
@@ -805,7 +833,7 @@ export async function orderRoutes(app: FastifyInstance) {
       ) effective GROUP BY production_entry_id`,[id]),
       pool.query("SELECT p.id AS product_id,p.name AS product_name,pol.quantity,pol.unit_id,u.name AS unit_name FROM production_order_lines pol JOIN products p ON p.id=pol.product_id JOIN units u ON u.id=pol.unit_id WHERE pol.order_id=$1 ORDER BY pol.id",[id])
     ]);
-    const totals=await pool.query(`SELECT COALESCE((SELECT SUM(COALESCE(pe.total_earning_amount,pe.earning_amount)) FROM production_entries pe JOIN order_stages os ON os.id=pe.order_stage_id WHERE os.order_id=$1 AND pe.status='APPROVED'),0)+COALESCE((SELECT SUM(pci.delta_amount) FROM order_price_change_items pci JOIN production_entries pe ON pe.id=pci.production_entry_id JOIN order_stages os ON os.id=pe.order_stage_id WHERE os.order_id=$1 AND pe.status='APPROVED' AND pci.ledger_adjustment=TRUE),0) AS production_cost,(COALESCE((SELECT SUM(total_cost) FROM stock_movements WHERE order_id=$1 AND movement_type='OUT' AND reference_type IS DISTINCT FROM 'DELIVERY'),0)-${stockCountReversalSql("$1")}) AS stock_out_cost,COALESCE((SELECT SUM(ae.amount-COALESCE((SELECT SUM(er.amount) FROM accounting_expense_reversals er WHERE er.expense_id=ae.id),0)) FROM accounting_expenses ae WHERE ae.order_id=$1 AND ae.category IS DISTINCT FROM 'WORKER_PAYMENT'),0)+COALESCE((SELECT SUM(ev.amount) FROM worker_payment_settlement_difference_events ev WHERE ev.target_order_id=$1 AND ev.event_type='TRANSFERRED_TO_SOURCE_ORDER' AND NOT EXISTS(SELECT 1 FROM worker_payment_settlement_difference_events rv WHERE rv.reverses_event_id=ev.id)),0) AS order_expenses`,[id]);
+    const totals=await pool.query(`SELECT COALESCE((SELECT SUM(COALESCE(pe.total_earning_amount,pe.earning_amount)) FROM production_entries pe JOIN order_stages os ON os.id=pe.order_stage_id WHERE os.order_id=$1 AND pe.status='APPROVED'),0)+COALESCE((SELECT SUM(pci.delta_amount) FROM order_price_change_items pci JOIN production_entries pe ON pe.id=pci.production_entry_id JOIN order_stages os ON os.id=pe.order_stage_id WHERE os.order_id=$1 AND pe.status='APPROVED' AND pci.ledger_adjustment=TRUE),0) AS production_cost,(COALESCE((SELECT SUM(sm.total_cost) FROM stock_movements sm JOIN products p ON p.id=sm.product_id WHERE sm.order_id=$1 AND ${withdrawalMovementSql}),0)-${stockCountReversalSql("$1")}) AS stock_out_cost,COALESCE((SELECT SUM(ae.amount-COALESCE((SELECT SUM(er.amount) FROM accounting_expense_reversals er WHERE er.expense_id=ae.id),0)) FROM accounting_expenses ae WHERE ae.order_id=$1 AND ae.category IS DISTINCT FROM 'WORKER_PAYMENT'),0)+COALESCE((SELECT SUM(ev.amount) FROM worker_payment_settlement_difference_events ev WHERE ev.target_order_id=$1 AND ev.event_type='TRANSFERRED_TO_SOURCE_ORDER' AND NOT EXISTS(SELECT 1 FROM worker_payment_settlement_difference_events rv WHERE rv.reverses_event_id=ev.id)),0) AS order_expenses`,[id]);
     const paidMap=new Map<string,number>(payments.rows.map((x:{production_entry_id:string;paid_amount:string|number})=>[x.production_entry_id,Number(x.paid_amount)]));
     const productionWithPayments=production.rows.map((x:{id:string;total_earning_amount?:string|number;earning_amount:string|number;price_adjustment_amount?:string|number})=>({
       ...x,
