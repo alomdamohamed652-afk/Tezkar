@@ -358,16 +358,19 @@ export async function customerPortalRoutes(app: FastifyInstance) {
   // Issue a signed link for one order. The token is returned once and only its hash is stored.
   app.post("/api/customer-portal/orders/:orderId/link", { preHandler: [authenticateRequest, requirePermission("customer_portal.link.create")] }, async (request, reply) => {
     const orderId = (request.params as { orderId: string }).orderId;
-    const parsed = z.object({ ttlDays: z.number().int().min(1).max(365).default(LINK_TTL_DAYS) }).safeParse(request.body ?? {});
-    if (!parsed.success) throw new AppError("VALIDATION_ERROR", "مدة اللينك غير صحيحة", 422);
+    const parsed = z.object({
+      ttlDays: z.number().int().min(1).max(365).default(LINK_TTL_DAYS),
+      name: z.string().trim().min(2).max(80).optional()
+    }).safeParse(request.body ?? {});
+    if (!parsed.success) throw new AppError("VALIDATION_ERROR", "بيانات اللينك غير صحيحة", 422);
     const token = randomBytes(32).toString("base64url");
     const row = await withTransaction(async client => {
       const order = await client.query("SELECT id, customer_id FROM production_orders WHERE id=$1", [orderId]);
       if (!order.rowCount) throw new AppError("ORDER_NOT_FOUND", "الطلبية غير موجودة", 404);
       const created = await client.query(
-        `INSERT INTO order_access_tokens(order_id, customer_id, token_hash, expires_at, created_by)
-         VALUES($1,$2,$3, now() + ($4 || ' days')::interval, $5) RETURNING id, expires_at`,
-        [orderId, order.rows[0].customer_id, hashToken(token), String(parsed.data.ttlDays), request.user!.userId]
+        `INSERT INTO order_access_tokens(order_id, customer_id, token_hash, token_plain, name, expires_at, created_by)
+         VALUES($1,$2,$3,$6,$7, now() + ($4 || ' days')::interval, $5) RETURNING id, expires_at`,
+        [orderId, order.rows[0].customer_id, hashToken(token), String(parsed.data.ttlDays), request.user!.userId, token, parsed.data.name ?? null]
       );
       await writeAudit(client, {
         actorUserId: request.user!.userId, actorEmployeeId: request.user!.employeeId,
@@ -382,16 +385,19 @@ export async function customerPortalRoutes(app: FastifyInstance) {
 
   app.post("/api/customer-portal/customers/:customerId/link", { preHandler: [authenticateRequest, requirePermission("customer_portal.link.create")] }, async (request, reply) => {
     const customerId = (request.params as { customerId: string }).customerId;
-    const parsed = z.object({ ttlDays: z.number().int().min(1).max(365).default(LINK_TTL_DAYS) }).safeParse(request.body ?? {});
-    if (!parsed.success) throw new AppError("VALIDATION_ERROR", "مدة اللينك غير صحيحة", 422);
+    const parsed = z.object({
+      ttlDays: z.number().int().min(1).max(365).default(LINK_TTL_DAYS),
+      name: z.string().trim().min(2).max(80).optional()
+    }).safeParse(request.body ?? {});
+    if (!parsed.success) throw new AppError("VALIDATION_ERROR", "بيانات اللينك غير صحيحة", 422);
     const token = randomBytes(32).toString("base64url");
     const row = await withTransaction(async client => {
       const customer = await client.query("SELECT id FROM customers WHERE id=$1 AND is_active=TRUE", [customerId]);
       if (!customer.rowCount) throw new AppError("CUSTOMER_NOT_FOUND", "العميل غير موجود", 404);
       const created = await client.query(
-        `INSERT INTO order_access_tokens(order_id, customer_id, token_hash, expires_at, created_by)
-         VALUES(NULL, $1, $2, now() + ($3 || ' days')::interval, $4) RETURNING id, expires_at`,
-        [customerId, hashToken(token), String(parsed.data.ttlDays), request.user!.userId]
+        `INSERT INTO order_access_tokens(order_id, customer_id, token_hash, token_plain, name, expires_at, created_by)
+         VALUES(NULL, $1, $2, $5, $6, now() + ($3 || ' days')::interval, $4) RETURNING id, expires_at`,
+        [customerId, hashToken(token), String(parsed.data.ttlDays), request.user!.userId, token, parsed.data.name ?? null]
       );
       return created.rows[0];
     });
@@ -418,6 +424,67 @@ export async function customerPortalRoutes(app: FastifyInstance) {
       [orderId]
     );
     return { data: result.rows };
+  });
+
+  // Every link of one customer in one list: the order links and the one that covers all of the
+  // customer's orders. The raw token is kept for links created after this feature, so the copy
+  // button can hand out the same link again instead of making a new one.
+  app.get("/api/customer-portal/customers/:customerId/all-links", { preHandler: [authenticateRequest, requirePermission("customer_portal.link.create")] }, async (request) => {
+    const customerId = (request.params as { customerId: string }).customerId;
+    const result = await pool.query(
+      `SELECT t.id, t.name, t.order_id, o.code AS order_code, o.order_name,
+              t.expires_at, t.revoked_at, t.created_at, t.last_used_at, t.token_plain
+         FROM order_access_tokens t
+         LEFT JOIN production_orders o ON o.id=t.order_id
+        WHERE t.customer_id=$1
+        ORDER BY t.revoked_at NULLS FIRST, t.created_at DESC`,
+      [customerId]
+    );
+    const rows = result.rows.map((row: { token_plain: string | null; order_id: string | null }) => {
+      const { token_plain, ...rest } = row;
+      return {
+        ...rest,
+        scope: row.order_id ? "ORDER" : "CUSTOMER",
+        url: token_plain ? (row.order_id ? "/customer/order?token=" + token_plain : "/customer/link/" + token_plain) : null
+      };
+    });
+    return { data: rows };
+  });
+
+  // Rename a link or push its expiry forward. Extending starts from now when the old date has
+  // already passed, so «جدّد» always gives a usable link again.
+  app.patch("/api/customer-portal/links/:tokenId", { preHandler: [authenticateRequest, requirePermission("customer_portal.link.create")] }, async (request) => {
+    const tokenId = (request.params as { tokenId: string }).tokenId;
+    const parsed = z.object({
+      name: z.string().trim().min(2).max(80).optional(),
+      ttlDays: z.number().int().min(1).max(365).optional()
+    }).safeParse(request.body ?? {});
+    if (!parsed.success) throw new AppError("VALIDATION_ERROR", "بيانات اللينك غير صحيحة", 422);
+    if (parsed.data.name === undefined && parsed.data.ttlDays === undefined) {
+      throw new AppError("VALIDATION_ERROR", "مفيش أي تغيير في اللينك", 422);
+    }
+    const updated = await withTransaction(async client => {
+      const current = await client.query("SELECT id, revoked_at, expires_at FROM order_access_tokens WHERE id=$1 FOR UPDATE", [tokenId]);
+      if (!current.rowCount) throw new AppError("LINK_NOT_FOUND", "اللينك غير موجود", 404);
+      if (current.rows[0].revoked_at) throw new AppError("LINK_REVOKED", "اللينك ملغي؛ اعمل لينك جديد بدل تعديله", 409);
+      const result = await client.query(
+        `UPDATE order_access_tokens
+            SET name = COALESCE($2, name),
+                expires_at = CASE WHEN $3::int IS NULL THEN expires_at
+                                  ELSE GREATEST(expires_at, now()) + ($3 || ' days')::interval END
+          WHERE id=$1
+          RETURNING id, name, order_id, expires_at, revoked_at, created_at, last_used_at`,
+        [tokenId, parsed.data.name ?? null, parsed.data.ttlDays ?? null]
+      );
+      await writeAudit(client, {
+        actorUserId: request.user!.userId, actorEmployeeId: request.user!.employeeId,
+        action: "update_customer_link", module: "customer_portal", entityType: "order_access_token", entityId: tokenId,
+        afterData: { name: parsed.data.name ?? null, ttlDays: parsed.data.ttlDays ?? null },
+        ipAddress: request.ip, userAgent: request.headers["user-agent"] ?? null
+      });
+      return result.rows[0];
+    });
+    return { data: updated };
   });
 
   app.delete("/api/customer-portal/links/:tokenId", { preHandler: [authenticateRequest, requirePermission("customer_portal.link.create")] }, async (request) => {

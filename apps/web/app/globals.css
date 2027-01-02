@@ -3242,11 +3242,15 @@ tr.stage-row-dropover td{box-shadow:inset 0 3px 0 #2563eb}
 .cp-document li{display:flex;justify-content:space-between;gap:10px;font-size:11.5px;border-top:1px dashed #eef2f7;padding-top:5px}
 .cp-document li:first-child{border-top:0;padding-top:0}
 .cp-document li b{font-weight:800;color:var(--ink)}
-.cp-toolbar{display:flex;gap:10px;align-items:flex-end;flex-wrap:wrap;padding:0 14px 12px}
-.cp-toolbar label{display:flex;flex-direction:column;gap:4px;font-size:11px;color:var(--muted);font-weight:600}
-.cp-toolbar input,.cp-toolbar select{min-width:200px}
+.cp-toolbar{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:12px;align-items:end;padding:0 16px 14px}
+.cp-toolbar label{display:flex;flex-direction:column;gap:5px;font-size:11.5px;color:var(--muted);font-weight:600}
+.cp-toolbar input,.cp-toolbar select{min-width:0;width:100%}
+.cp-toolbar .primary-button,.cp-toolbar .secondary-btn{height:40px;align-self:end}
+@media (max-width:560px){.cp-toolbar{grid-template-columns:1fr;padding-inline:12px}}
 .cp-fresh-link{display:flex;gap:8px;align-items:center;flex-wrap:wrap;padding:0 14px 12px}
 .cp-fresh-link input{flex:1;min-width:220px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11px;direction:ltr}
+.cp-card-body{padding:0 16px 16px}
+.cp-empty{margin:0 16px 16px;padding:14px 16px;border-radius:12px;background:var(--surface-2);color:var(--muted);font-size:12.5px}
 .cp-row-selected{background:#eaf2ff!important}
 .cp-public{max-width:1080px;margin:0 auto;padding:22px 18px 40px}
 .cp-public-head{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:16px}

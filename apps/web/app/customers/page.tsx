@@ -5,11 +5,12 @@ import {api,ApiError} from "../../lib/api";
 import {Sidebar} from "../../components/sidebar";
 import {dayOnly,orderStatusLabel} from "../../components/customer-order-view";
 import {formatQuantity} from "../../lib/format";
+import {SearchableSelect} from "../../components/searchable-select";
 
 type Customer={id:string;code:string;name:string;phone:string|null;email:string|null;is_active:boolean;order_count:number;account_count:number};
 type OrderRow={id:string;code:string;order_name:string|null;status:string;customer_name:string|null;customer_id:string|null;linked_customer_name:string|null};
 type Account={id:string;username:string;is_active:boolean;last_login_at:string|null};
-type LinkRow={id:string;expires_at:string;revoked_at:string|null;created_at:string;last_used_at:string|null};
+type LinkRow={id:string;name:string|null;order_id:string|null;order_code:string|null;order_name:string|null;scope:"ORDER"|"CUSTOMER";url:string|null;expires_at:string;revoked_at:string|null;created_at:string;last_used_at:string|null};
 
 const stamp=(value:string|null)=>value?new Date(value).toLocaleString("ar-EG",{dateStyle:"medium",timeStyle:"short"}):"—";
 
@@ -24,7 +25,7 @@ export default function CustomersPage(){
  const [newName,setNewName]=useState(""),[newPhone,setNewPhone]=useState(""),[newEmail,setNewEmail]=useState("");
  const [accountUsername,setAccountUsername]=useState("");
  const [accounts,setAccounts]=useState<Account[]>([]);
- const [linkOrderId,setLinkOrderId]=useState("");
+ const [linkOrderId,setLinkOrderId]=useState("ALL"),[linkName,setLinkName]=useState("");
  const [links,setLinks]=useState<LinkRow[]>([]);
  const [ttlDays,setTtlDays]=useState("30");
  const [freshLink,setFreshLink]=useState("");
@@ -61,14 +62,15 @@ export default function CustomersPage(){
   return()=>{alive=false};
  },[selectedId]);
 
+ // Every link of the selected customer — order links and the one that covers all his orders.
  useEffect(()=>{
-  if(!linkOrderId){setLinks([]);return}
+  if(!selectedId){setLinks([]);return}
   let alive=true;
-  api<{data:LinkRow[]}>("/api/customer-portal/orders/"+linkOrderId+"/links")
+  api<{data:LinkRow[]}>("/api/customer-portal/customers/"+selectedId+"/all-links")
    .then(result=>{if(alive)setLinks(result.data)})
    .catch(()=>{if(alive)setLinks([])});
   return()=>{alive=false};
- },[linkOrderId,freshLink]);
+ },[selectedId,freshLink]);
 
  async function run(action:()=>Promise<void>,fallback:string){
   setBusy(true);setError("");setNotice("");
@@ -118,23 +120,40 @@ export default function CustomersPage(){
   },"تعذر فصل الحساب");
  }
 
- async function createCustomerLink(){
+ async function createLink(){
   if(!selectedId)return;
+  if(linkName.trim().length<2){setError("اكتب اسم للينك (حرفين على الأقل) عشان تعرفه بعدين.");return}
   await run(async()=>{
-   const result=await api<{data:{token:string;url:string;expiresAt:string}}>("/api/customer-portal/customers/"+selectedId+"/link",{method:"POST",body:JSON.stringify({ttlDays:Number(ttlDays)})});
+   const body=JSON.stringify({ttlDays:Number(ttlDays),name:linkName.trim()});
+   const target=linkOrderId==="ALL"
+    ? "/api/customer-portal/customers/"+selectedId+"/link"
+    : "/api/customer-portal/orders/"+linkOrderId+"/link";
+   const result=await api<{data:{token:string;url:string;expiresAt:string}}>(target,{method:"POST",body});
    setFreshLink(window.location.origin+result.data.url);
-   setNotice("تم إنشاء لينك العميل — يفتح كل طلبياته وأذونه حتى "+stamp(result.data.expiresAt)+".");
-  },"تعذر إنشاء لينك العميل");
+   setLinkName("");
+   setNotice("تم إنشاء «"+linkName.trim()+"» صالح حتى "+stamp(result.data.expiresAt)+".");
+  },"تعذر إنشاء اللينك");
  }
 
- async function createLink(){
-  if(!linkOrderId)return;
+ async function renameLink(link:LinkRow){
+  const next=window.prompt("اسم اللينك",link.name??"");
+  if(next===null)return;
+  const name=next.trim();
+  if(name.length<2){setError("اسم اللينك لازم يكون حرفين على الأقل.");return}
   await run(async()=>{
-   const result=await api<{data:{token:string;url:string;expiresAt:string}}>("/api/customer-portal/orders/"+linkOrderId+"/link",{method:"POST",body:JSON.stringify({ttlDays:Number(ttlDays)})});
-   const absolute=window.location.origin+result.data.url;
-   setFreshLink(absolute);
-   setNotice("تم إنشاء لينك صالح حتى "+stamp(result.data.expiresAt)+".");
-  },"تعذر إنشاء اللينك");
+   await api("/api/customer-portal/links/"+link.id,{method:"PATCH",body:JSON.stringify({name})});
+   setLinks(current=>current.map(item=>item.id===link.id?{...item,name}:item));
+   setNotice("تم تعديل اسم اللينك.");
+  },"تعذر تعديل اسم اللينك");
+ }
+
+ async function extendLink(link:LinkRow,days=30){
+  await run(async()=>{
+   await api("/api/customer-portal/links/"+link.id,{method:"PATCH",body:JSON.stringify({ttlDays:days})});
+   setNotice("تم تجديد اللينك " + days + " يوم.");
+   const refreshed=await api<{data:LinkRow[]}>("/api/customer-portal/customers/"+selectedId+"/all-links");
+   setLinks(refreshed.data);
+  },"تعذر تجديد اللينك");
  }
 
  async function revokeLink(link:LinkRow){
@@ -218,7 +237,7 @@ export default function CustomersPage(){
       <label>اسم مستخدم الحساب<input value={accountUsername} onChange={e=>setAccountUsername(e.target.value)} placeholder="مثال: customer.johary" required/></label>
       <button className="primary-button" disabled={busy||!accountUsername.trim()}>{busy?"جارٍ الربط…":"ربط الحساب"}</button>
      </form>
-     {accounts.length?<div className="table-wrap"><table>
+     {accounts.length?<div className="table-wrap" style={{margin:"0 16px 16px"}}><table>
       <thead><tr><th>اسم المستخدم</th><th>الحالة</th><th>آخر دخول</th><th>إجراء</th></tr></thead>
       <tbody>{accounts.map(account=><tr key={account.id}>
        <td className="mono">{account.username}</td>
@@ -226,33 +245,38 @@ export default function CustomersPage(){
        <td>{stamp(account.last_login_at)}</td>
        <td><button type="button" className="danger-button" disabled={busy} onClick={()=>void unlinkAccount(account)}>فصل</button></td>
       </tr>)}</tbody>
-     </table></div>:<div className="empty">مفيش حساب مرتبط. اكتب اسم المستخدم فوق واربطه.</div>}
+     </table></div>:<div className="cp-empty">مفيش حساب مرتبط. اكتب اسم المستخدم فوق واضغط «ربط الحساب».</div>}
     </section>
 
     <section className="card">
-     <div className="card-header"><div><h2 className="card-title">لينك الطلبية</h2><div className="form-hint">لينك موقّع يفتح طلبية واحدة بدون تسجيل دخول. تقدر تلغيه في أي وقت، وله تاريخ انتهاء.</div></div></div>
+     <div className="card-header"><div><h2 className="card-title">لينكات العميل</h2><div className="form-hint">كل لينك ليه اسم، وتقدر تعدّل اسمه أو تجدده أو تلغيه من نفس المكان. لينك «كل الطلبيات» يغطي كل طلبيات العميل بدل ما تعمل لينك لكل طلبية.</div></div><span className="count-badge">{links.filter(link=>!link.revoked_at).length}</span></div>
      <div className="cp-toolbar">
-      <label>الطلبية<select value={linkOrderId} onChange={e=>{setLinkOrderId(e.target.value);setFreshLink("")}}>
-       <option value="">اختر الطلبية</option>
-       {customerOrders.map(order=><option key={order.id} value={order.id}>{order.code} — {order.order_name||""}</option>)}
-      </select></label>
-      <label>مدة اللينك<select value={ttlDays} onChange={e=>setTtlDays(e.target.value)}>
-       <option value="7">٧ أيام</option><option value="30">٣٠ يوم</option><option value="90">٩٠ يوم</option><option value="365">سنة</option>
-      </select></label>
-      <button type="button" className="primary-button" disabled={busy||!linkOrderId} onClick={()=>void createLink()}>إنشاء لينك</button>
-      <button type="button" className="secondary-btn" disabled={busy||!selectedId} onClick={()=>void createCustomerLink()}>لينك العميل (كل الطلبيات)</button>
+      <label>اسم اللينك<input value={linkName} onChange={e=>setLinkName(e.target.value)} placeholder="مثال: متابعة طلبيات يناير" maxLength={80}/></label>
+      <label>يفتح<SearchableSelect value={linkOrderId} onChange={value=>{setLinkOrderId(value);setFreshLink("")}} options={[{value:"ALL",label:"كل طلبيات العميل"},...customerOrders.map(order=>({value:order.id,label:order.code,meta:order.order_name??""}))]} placeholder="كل طلبيات العميل" searchPlaceholder="ابحث في الطلبيات"/></label>
+      <label>المدة<SearchableSelect value={ttlDays} onChange={setTtlDays} options={[{value:"7",label:"٧ أيام"},{value:"30",label:"٣٠ يوم"},{value:"90",label:"٩٠ يوم"},{value:"365",label:"سنة"}]} placeholder="المدة"/></label>
+      <button type="button" className="primary-button" disabled={busy||!selectedId||!linkName.trim()} onClick={()=>void createLink()}>إنشاء لينك</button>
      </div>
      {freshLink&&<div className="cp-fresh-link"><input readOnly value={freshLink} onFocus={e=>e.currentTarget.select()}/><button type="button" className="secondary-btn" onClick={()=>void copyLink(freshLink)}>نسخ</button><a className="secondary-btn" href={freshLink} target="_blank" rel="noreferrer">فتح</a></div>}
-     {linkOrderId&&<div className="table-wrap"><table>
-      <thead><tr><th>أُنشئ</th><th>ينتهي</th><th>آخر استخدام</th><th>الحالة</th><th>إجراء</th></tr></thead>
-      <tbody>{links.map(link=><tr key={link.id}>
-       <td>{stamp(link.created_at)}</td>
-       <td>{dayOnly(link.expires_at)}</td>
-       <td>{stamp(link.last_used_at)}</td>
-       <td>{link.revoked_at?"ملغي":new Date(link.expires_at).getTime()<Date.now()?"منتهي":"ساري"}</td>
-       <td>{!link.revoked_at&&<button type="button" className="danger-button" disabled={busy} onClick={()=>void revokeLink(link)}>إلغاء</button>}</td>
-      </tr>)}{!links.length&&<tr><td colSpan={5}>لا يوجد لينك على الطلبية دي.</td></tr>}</tbody>
-     </table></div>}
+     {links.length?<div className="table-wrap" style={{margin:"0 16px 16px"}}><table>
+      <thead><tr><th>الاسم</th><th>يفتح</th><th>ينتهي</th><th>آخر استخدام</th><th>الحالة</th><th>إجراءات</th></tr></thead>
+      <tbody>{links.map(link=>{
+       const expired=new Date(link.expires_at).getTime()<Date.now();
+       const state=link.revoked_at?"ملغي":expired?"منتهي":"ساري";
+       return <tr key={link.id}>
+        <td className="strong">{link.name||"—"}</td>
+        <td>{link.scope==="CUSTOMER"?"كل طلبيات العميل":(link.order_code??"—")}</td>
+        <td>{dayOnly(link.expires_at)}</td>
+        <td>{stamp(link.last_used_at)}</td>
+        <td><span className={"status "+(state==="ساري"?"success":state==="منتهي"?"warning":"muted")}>{state}</span></td>
+        <td><div className="row-actions">
+         {link.url&&!link.revoked_at&&<button type="button" className="secondary-btn" onClick={()=>void copyLink(window.location.origin+link.url)}>نسخ</button>}
+         {!link.revoked_at&&<button type="button" className="secondary-btn" disabled={busy} onClick={()=>void renameLink(link)}>تعديل الاسم</button>}
+         {!link.revoked_at&&<button type="button" className="secondary-btn" disabled={busy} onClick={()=>void extendLink(link,30)}>تجديد ٣٠ يوم</button>}
+         {!link.revoked_at&&<button type="button" className="danger-button" disabled={busy} onClick={()=>void revokeLink(link)}>إلغاء</button>}
+         {link.revoked_at&&<span className="form-hint">ملغي</span>}
+        </div></td>
+       </tr>})}</tbody>
+     </table></div>:<div className="cp-empty">مفيش لينكات للعميل ده. اكتب اسم واختار الطلبية أو «كل الطلبيات» واضغط إنشاء.</div>}
     </section>
    </>}
   </section>
