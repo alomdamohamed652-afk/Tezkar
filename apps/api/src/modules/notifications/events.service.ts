@@ -31,6 +31,12 @@ async function usersForToken(token: string): Promise<string[]> {
     return rows.rows.map((row: { id: string }) => row.id);
   }
   if (token === "DELIVERIES") return usersWithPermission("deliveries.view");
+  // «ALL» reaches every active account. Only the types that carry it use it (the admin
+  // broadcast resolves its own audience, and adhkar is for everyone).
+  if (token === "ALL") {
+    const rows = await pool.query("SELECT id FROM users WHERE is_active=TRUE");
+    return rows.rows.map((row: { id: string }) => row.id);
+  }
   if (token === "APPROVER") return [];
   return [];
 }

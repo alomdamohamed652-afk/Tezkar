@@ -8,6 +8,11 @@ import { hasPermission } from "../rbac/rbac.service.js";
 import { writeAudit } from "../audit/audit.service.js";
 import { assertAccountingPeriodOpen } from "../accounting/period-lock.service.js";
 
+// A shift withdrawal takes inputs out of the warehouse and charges them to the order. A finished
+// good leaves on delivery and scrap moves to the scrap warehouse, so neither is a withdrawal
+// (Mohamed's rule: shift withdrawals are raw materials, recorded manually against the order).
+const WITHDRAWAL_PRODUCT_TYPES=["RAW_MATERIAL","COMPONENT","CONSUMABLE"];
+
 const line=z.object({
   productId:z.string().uuid().optional(),
   barcode:z.string().trim().min(1).max(120).optional(),
@@ -246,10 +251,13 @@ export async function shiftWithdrawalRoutes(app:FastifyInstance){
    }
    const productIds=[...new Set(resolvedLines.map(item=>item.productId))].sort();
    const lockedProducts=await client.query(
-     "SELECT id FROM products WHERE id=ANY($1::uuid[]) AND is_active=TRUE AND track_inventory=TRUE ORDER BY id FOR UPDATE",
+     "SELECT id,name,product_type FROM products WHERE id=ANY($1::uuid[]) AND is_active=TRUE AND track_inventory=TRUE ORDER BY id FOR UPDATE",
      [productIds]
    );
    if(lockedProducts.rowCount!==productIds.length)throw new AppError("PRODUCT_NOT_FOUND","يوجد صنف غير موجود أو غير متابع مخزنيًا",422);
+   const notWithdrawable=lockedProducts.rows.find(row=>!WITHDRAWAL_PRODUCT_TYPES.includes(String(row.product_type)));
+   if(notWithdrawable)
+     throw new AppError("WITHDRAWAL_PRODUCT_NOT_ALLOWED",`«${notWithdrawable.name}» مش من مسحوبات المخزن: المسحوبات للخامات والمكونات والمستلزمات بس، والمنتج النهائي بيخرج بتسليم والهالك بيتحول لمخزن الهالك`,422);
    const shift=await client.query("SELECT id FROM shifts WHERE id=$1 AND is_active=TRUE",[shiftId]);
    if(!shift.rowCount)throw new AppError("SHIFT_NOT_FOUND","الوردية غير موجودة أو غير نشطة",422);
 

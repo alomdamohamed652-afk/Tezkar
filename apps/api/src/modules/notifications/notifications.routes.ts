@@ -6,6 +6,63 @@ import { authenticateRequest } from "../auth/auth.middleware.js";
 import { requirePermission } from "../rbac/permission.guard.js";
 import { notifyUser } from "./push.service.js";
 
+// An audience is a union of picks: any role, any user, any responsibility tag, or everyone.
+// Picking a role and a tag together reaches both groups instead of forcing one choice.
+const audienceSchema = z.object({
+  all: z.boolean().optional(),
+  roles: z.array(z.string().trim().min(1).max(60)).max(20).optional(),
+  userIds: z.array(z.string().uuid()).max(200).optional(),
+  tagIds: z.array(z.string().uuid()).max(50).optional(),
+  // Single-choice fields stay accepted so an older screen keeps sending.
+  kind: z.enum(["ALL", "ROLE", "USER", "TAG"]).optional(),
+  roleCode: z.string().trim().max(60).optional(),
+  userId: z.string().uuid().optional(),
+  tagId: z.string().uuid().optional()
+});
+
+type AudienceInput = z.infer<typeof audienceSchema>;
+
+function normalizeAudience(input: AudienceInput) {
+  const roles = new Set<string>(input.roles ?? []);
+  const userIds = new Set<string>(input.userIds ?? []);
+  const tagIds = new Set<string>(input.tagIds ?? []);
+  let all = input.all === true;
+  if (input.kind === "ALL") all = true;
+  if (input.kind === "ROLE" && input.roleCode) roles.add(input.roleCode);
+  if (input.kind === "USER" && input.userId) userIds.add(input.userId);
+  if (input.kind === "TAG" && input.tagId) tagIds.add(input.tagId);
+  return { all, roles: [...roles], userIds: [...userIds], tagIds: [...tagIds] };
+}
+
+async function resolveAudience(input: AudienceInput) {
+  const { all, roles, userIds, tagIds } = normalizeAudience(input);
+  if (!all && !roles.length && !userIds.length && !tagIds.length) {
+    throw new AppError("RECIPIENT_REQUIRED", "اختار دور أو مستخدم أو تاج أو «الكل»", 422);
+  }
+  const result = await pool.query(
+    `WITH picked AS (
+       SELECT u.id
+         FROM users u
+         JOIN user_roles ur ON ur.user_id=u.id
+         JOIN roles r ON r.id=ur.role_id AND r.is_active=TRUE
+        WHERE u.is_active=TRUE AND r.code = ANY($1::text[])
+       UNION
+       SELECT u.id FROM users u WHERE u.is_active=TRUE AND u.id = ANY($2::uuid[])
+       UNION
+       SELECT u.id
+         FROM users u
+         JOIN employee_tag_assignments a ON a.employee_id=u.employee_id
+         JOIN employee_tags t ON t.id=a.tag_id AND t.is_active=TRUE
+        WHERE u.is_active=TRUE AND a.tag_id = ANY($3::uuid[])
+       UNION
+       SELECT u.id FROM users u WHERE u.is_active=TRUE AND $4::boolean
+     )
+     SELECT id FROM picked`,
+    [roles, userIds, tagIds, all]
+  );
+  return result.rows.map((row: { id: string }) => row.id);
+}
+
 export async function notificationRoutes(app: FastifyInstance) {
   app.get("/api/notifications/unread-count", { preHandler: [authenticateRequest] }, async request => {
     const result = await pool.query(
@@ -101,34 +158,53 @@ export async function notificationRoutes(app: FastifyInstance) {
 
   // The administrator writes one notification and chooses who receives it.
   app.get("/api/notifications/audiences", { preHandler: [authenticateRequest, requirePermission("notifications.broadcast")] }, async () => {
-    const roles = await pool.query("SELECT code, name FROM roles WHERE is_active=TRUE ORDER BY name");
-    return { data: { roles: roles.rows } };
+    const [roles, tags] = await Promise.all([
+      pool.query("SELECT code, name FROM roles WHERE is_active=TRUE ORDER BY name"),
+      pool.query(
+        `SELECT t.id, t.code, t.name, COUNT(a.employee_id)::int AS employee_count
+           FROM employee_tags t
+           LEFT JOIN employee_tag_assignments a ON a.tag_id=t.id
+           LEFT JOIN employees e ON e.id=a.employee_id AND e.is_active=TRUE
+          WHERE t.is_active=TRUE
+          GROUP BY t.id, t.code, t.name
+          ORDER BY t.name`
+      )
+    ]);
+    return { data: { roles: roles.rows, tags: tags.rows } };
   });
 
-  // A live estimate before sending: who would receive this, and a name search for one user.
+  // A live estimate before sending: how many people this exact mix reaches, and who they are.
   app.get("/api/notifications/recipients", { preHandler: [authenticateRequest, requirePermission("notifications.broadcast")] }, async request => {
-    const parsed = z.object({
-      kind: z.enum(["ALL", "ROLE", "USER"]),
-      roleCode: z.string().trim().max(60).optional(),
-      userId: z.string().uuid().optional()
-    }).safeParse(request.query);
+    const csv = (v: unknown) => typeof v === "string" && v.trim()
+      ? v.split(",").map(part => part.trim()).filter(Boolean)
+      : [];
+    const raw = (request.query ?? {}) as Record<string, unknown>;
+    const parsed = audienceSchema.safeParse({
+      all: raw.all === "1" || raw.all === "true",
+      roles: csv(raw.roles),
+      userIds: csv(raw.userIds),
+      tagIds: csv(raw.tagIds),
+      kind: typeof raw.kind === "string" ? raw.kind : undefined,
+      roleCode: typeof raw.roleCode === "string" ? raw.roleCode : undefined,
+      userId: typeof raw.userId === "string" ? raw.userId : undefined,
+      tagId: typeof raw.tagId === "string" ? raw.tagId : undefined
+    });
     if (!parsed.success) throw new AppError("VALIDATION_ERROR", "بيانات الجمهور غير صحيحة", 422);
-    const f = parsed.data;
-    if (f.kind === "USER") {
-      if (!f.userId) return { data: { count: 0 } };
-      const one = await pool.query("SELECT count(*)::int AS count FROM users WHERE id=$1 AND is_active=TRUE", [f.userId]);
-      return { data: { count: Number(one.rows[0]?.count ?? 0) } };
+    const { all, roles, userIds, tagIds } = normalizeAudience(parsed.data);
+    if (!all && !roles.length && !userIds.length && !tagIds.length) {
+      return { data: { count: 0, sample: [] } };
     }
-    if (f.kind === "ROLE") {
-      if (!f.roleCode) return { data: { count: 0 } };
-      const byRole = await pool.query(
-        "SELECT count(DISTINCT u.id)::int AS count FROM users u JOIN user_roles ur ON ur.user_id=u.id JOIN roles r ON r.id=ur.role_id WHERE r.code=$1 AND u.is_active=TRUE",
-        [f.roleCode]
+    const ids = await resolveAudience(parsed.data);
+    let sample: { id: string; name: string }[] = [];
+    if (ids.length) {
+      const names = await pool.query(
+        `SELECT u.id, COALESCE((SELECT em.full_name FROM employees em WHERE em.id=u.employee_id), u.username) AS name
+           FROM users u WHERE u.id = ANY($1::uuid[]) ORDER BY name LIMIT 6`,
+        [ids]
       );
-      return { data: { count: Number(byRole.rows[0]?.count ?? 0) } };
+      sample = names.rows;
     }
-    const all = await pool.query("SELECT count(*)::int AS count FROM users WHERE is_active=TRUE");
-    return { data: { count: Number(all.rows[0]?.count ?? 0) } };
+    return { data: { count: ids.length, sample } };
   });
 
   app.get("/api/notifications/users", { preHandler: [authenticateRequest, requirePermission("notifications.broadcast")] }, async request => {
@@ -151,29 +227,11 @@ export async function notificationRoutes(app: FastifyInstance) {
       title: z.string().trim().min(2).max(160),
       message: z.string().trim().min(2).max(2000),
       link: z.string().trim().max(300).optional(),
-      audience: z.object({
-        kind: z.enum(["ALL", "ROLE", "USER"]),
-        roleCode: z.string().trim().max(60).optional(),
-        userId: z.string().uuid().optional()
-      })
+      audience: audienceSchema
     }).safeParse(request.body);
     if (!parsed.success) throw new AppError("VALIDATION_ERROR", "بيانات الإشعار غير صحيحة", 422);
     const input = parsed.data;
-    let recipients: string[] = [];
-    if (input.audience.kind === "USER") {
-      if (!input.audience.userId) throw new AppError("RECIPIENT_REQUIRED", "حدد المستخدم", 422);
-      recipients = [input.audience.userId];
-    } else if (input.audience.kind === "ROLE") {
-      if (!input.audience.roleCode) throw new AppError("RECIPIENT_REQUIRED", "حدد الدور", 422);
-      const rows = await pool.query(
-        "SELECT u.id FROM users u JOIN user_roles ur ON ur.user_id=u.id JOIN roles r ON r.id=ur.role_id WHERE r.code=$1 AND u.is_active=TRUE",
-        [input.audience.roleCode]
-      );
-      recipients = rows.rows.map((row: { id: string }) => row.id);
-    } else {
-      const rows = await pool.query("SELECT id FROM users WHERE is_active=TRUE");
-      recipients = rows.rows.map((row: { id: string }) => row.id);
-    }
+    const recipients = await resolveAudience(input.audience);
     if (!recipients.length) throw new AppError("NO_RECIPIENTS", "مفيش مستخدمين مطابقين للجمهور المحدد", 422);
     let created = 0, pushed = 0;
     for (const userId of recipients) {

@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { api } from "../../lib/api";
 import { Sidebar, usePermissions } from "../../components/sidebar";
+import { SearchableSelect } from "../../components/searchable-select";
 import { formatQuantity } from "../../lib/format";
 
 type ReturnRow = {
@@ -274,10 +275,7 @@ export default function ReturnsPage() {
         <div className="card-header"><h2 className="card-title">تسجيل مرتجع</h2></div>
         <div className="form-grid">
           <label>نوع الإذن
-            <select value={noteType} onChange={event => { setNoteType(event.target.value as "DELIVERY" | "RECEIPT"); setNote(null); setNoteLines([]); setNoteOptions([]); }}>
-              <option value="DELIVERY">إذن تسليم</option>
-              <option value="RECEIPT">إذن استلام</option>
-            </select>
+            <SearchableSelect value={noteType} onChange={value => { setNoteType(value as "DELIVERY" | "RECEIPT"); setNote(null); setNoteLines([]); setNoteOptions([]); }} options={[{ value: "DELIVERY", label: "إذن تسليم" }, { value: "RECEIPT", label: "إذن استلام" }]} placeholder="نوع الإذن" />
           </label>
           <label>ابحث عن الإذن
             <span style={{ display: "flex", gap: 8 }}>
@@ -286,50 +284,42 @@ export default function ReturnsPage() {
             </span>
           </label>
           <label>الإذن
-            <select value={note?.id ?? ""} onChange={event => { const found = noteOptions.find(option => option.id === event.target.value); if (found) void pickNote(found); }}>
-              <option value="">اختر الإذن</option>
-              {note && !noteOptions.some(option => option.id === note.id) && <option value={note.id}>{note.code || "الإذن المحدد"}</option>}
-              {noteOptions.map(option => <option key={option.id} value={option.id}>{option.code} · {option.label ?? ""}{option.customer_name ? " · " + option.customer_name : ""}</option>)}
-            </select>
+            <SearchableSelect value={note?.id ?? ""} onChange={value => { const found = noteOptions.find(option => option.id === value); if (found) void pickNote(found); }} options={[
+              { value: "", label: "اختر الإذن" },
+              ...(note && !noteOptions.some(option => option.id === note.id) ? [{ value: note.id, label: note.code || "الإذن المحدد" }] : []),
+              ...noteOptions.map(option => ({ value: option.id, label: option.code, meta: [option.label ?? "", option.customer_name ?? ""].filter(Boolean).join(" · ") }))
+            ]} placeholder="اختر الإذن" searchPlaceholder="ابحث بكود الإذن أو الجهة" />
           </label>
           <label>الصنف
-            <select value={lineProductId} onChange={event => setLineProductId(event.target.value)}>
-              <option value="">اختر الصنف</option>
-              {noteLines.map(line => <option key={line.product_id} value={line.product_id} disabled={line.remaining_quantity <= 0}>
-                {line.product_name} · متبقي {line.remaining_quantity} {line.unit_name}
-              </option>)}
-            </select>
+            <SearchableSelect value={lineProductId} onChange={setLineProductId} options={[
+              { value: "", label: "اختر الصنف" },
+              ...noteLines.map(line => ({ value: line.product_id, label: line.product_name, meta: "متبقي " + line.remaining_quantity + " " + line.unit_name, disabled: line.remaining_quantity <= 0 }))
+            ]} placeholder="اختر الصنف" searchPlaceholder="ابحث باسم الصنف" />
           </label>
           <label>الكمية المرتجعة
             <input type="number" min="0" step="any" value={quantity} onChange={event => setQuantity(event.target.value)} />
           </label>
           <label>السبب
-            <select value={reasonCode} onChange={event => setReasonCode(event.target.value)}>
-              <option value="QUALITY">الجودة غير المطلوبة</option>
-              <option value="DAMAGED">تالف</option>
-              <option value="WRONG_ITEM">صنف خطأ</option>
-              {noteType === "DELIVERY" ? <option value="WRONG_CUSTOMER">عميل خطأ</option> : <option value="WRONG_SUPPLIER">مورد أو طلبية خطأ</option>}
-            </select>
+            <SearchableSelect value={reasonCode} onChange={setReasonCode} options={[
+              { value: "QUALITY", label: "الجودة غير المطلوبة" },
+              { value: "DAMAGED", label: "تالف" },
+              { value: "WRONG_ITEM", label: "صنف خطأ" },
+              noteType === "DELIVERY" ? { value: "WRONG_CUSTOMER", label: "عميل خطأ" } : { value: "WRONG_SUPPLIER", label: "مورد أو طلبية خطأ" }
+            ]} placeholder="اختر السبب" />
           </label>
           <label>وجهة الصنف
-            <select value={disposition} onChange={event => setDisposition(event.target.value as "RESTOCK" | "SUPPLIER" | "SCRAP")}>
-              {noteType === "DELIVERY" && <option value="RESTOCK">يرجع للمخزن</option>}
-              {noteType === "RECEIPT" && <option value="SUPPLIER">يرجع للمورد</option>}
-              <option value="SCRAP">هالك</option>
-            </select>
+            <SearchableSelect value={disposition} onChange={value => setDisposition(value as "RESTOCK" | "SUPPLIER" | "SCRAP")} options={[
+              ...(noteType === "DELIVERY" ? [{ value: "RESTOCK", label: "يرجع للمخزن" }] : []),
+              ...(noteType === "RECEIPT" ? [{ value: "SUPPLIER", label: "يرجع للمورد" }] : []),
+              { value: "SCRAP", label: "هالك" }
+            ]} placeholder="وجهة الصنف" />
           </label>
           {disposition === "SCRAP" && <>
             <label>مخزن الهالك
-              <select value={scrapWarehouseId} onChange={event => { setScrapWarehouseId(event.target.value); setScrapLocationId(""); }}>
-                <option value="">اختر المخزن</option>
-                {warehouses.map(warehouse => <option key={warehouse.id} value={warehouse.id}>{warehouse.name}</option>)}
-              </select>
+              <SearchableSelect value={scrapWarehouseId} onChange={value => { setScrapWarehouseId(value); setScrapLocationId(""); }} options={[{ value: "", label: "اختر المخزن" }, ...warehouses.map(warehouse => ({ value: warehouse.id, label: warehouse.name }))]} placeholder="اختر المخزن" searchPlaceholder="ابحث في المخازن" />
             </label>
             <label>مكان الهالك
-              <select value={scrapLocationId} onChange={event => setScrapLocationId(event.target.value)}>
-                <option value="">اختر المكان</option>
-                {scrapLocations.map(location => <option key={location.id} value={location.id}>{location.name}</option>)}
-              </select>
+              <SearchableSelect value={scrapLocationId} onChange={setScrapLocationId} options={[{ value: "", label: "اختر المكان" }, ...scrapLocations.map(location => ({ value: location.id, label: location.name }))]} placeholder="اختر المكان" searchPlaceholder="ابحث في الأماكن" />
             </label>
           </>}
           <label style={{ gridColumn: "1 / -1" }}>ملاحظة
@@ -351,14 +341,8 @@ export default function ReturnsPage() {
           <span className="count-badge">{visible.length}</span>
         </div>
         <div className="toolbar">
-          <select value={noteType} onChange={event => setNoteType(event.target.value as "DELIVERY" | "RECEIPT")}>
-            <option value="DELIVERY">مرتجعات التسليم</option>
-            <option value="RECEIPT">مرتجعات الاستلام</option>
-          </select>
-          <select value={statusFilter} onChange={event => setStatusFilter(event.target.value)}>
-            <option value="">كل الحالات</option>
-            {Object.entries(statusLabels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
-          </select>
+          <SearchableSelect value={noteType} onChange={value => setNoteType(value as "DELIVERY" | "RECEIPT")} options={[{ value: "DELIVERY", label: "مرتجعات التسليم" }, { value: "RECEIPT", label: "مرتجعات الاستلام" }]} placeholder="نوع المرتجع" />
+          <SearchableSelect value={statusFilter} onChange={setStatusFilter} options={[{ value: "", label: "كل الحالات" }, ...Object.entries(statusLabels).map(([value, label]) => ({ value, label }))]} placeholder="كل الحالات" />
           <input placeholder="بحث بالكود أو الإذن أو العميل..." value={search} onChange={event => setSearch(event.target.value)} />
         </div>
         {loading ? <div className="empty">جارٍ تحميل المرتجعات...</div>

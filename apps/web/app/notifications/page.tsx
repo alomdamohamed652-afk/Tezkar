@@ -3,6 +3,8 @@ import {FormEvent,useCallback,useEffect,useMemo,useState} from "react";
 import Link from "next/link";
 import {api,ApiError} from "../../lib/api";
 import {Sidebar,usePermissions} from "../../components/sidebar";
+import {InlineChoices} from "../../components/inline-choices";
+import {InlineMultiChoices} from "../../components/inline-multi-choices";
 
 type Notification={id:string;type:string;title:string;message:string;entity_type:string|null;entity_id:string|null;link?:string|null;created_at:string;read_at:string|null};
 type TypeRow={code:string;label:string;description:string|null;enabled:boolean};
@@ -86,10 +88,14 @@ export default function NotificationsPage(){
  const [error,setError]=useState(""),[notice,setNotice]=useState("");
  const [busy,setBusy]=useState(false);
  const [roles,setRoles]=useState<RoleRow[]>([]);
+ const [tags,setTags]=useState<{id:string;name:string;employee_count:number}[]>([]);
+ const [adhkar,setAdhkar]=useState<{enabled:boolean;intervalHours:number;windowStartHour:number;windowEndHour:number;lastSentAt:string|null}|null>(null);
+ const [adhkarBusy,setAdhkarBusy]=useState(false);
  const [userQuery,setUserQuery]=useState(""),[userResults,setUserResults]=useState<UserRow[]>([]);
- const [audience,setAudience]=useState<"ALL"|"ROLE"|"USER">("ALL");
- const [roleCode,setRoleCode]=useState(""),[userId,setUserId]=useState("");
- const [count,setCount]=useState<number|null>(null);
+ // The audience is a mix, not one choice: any roles + any users + any tags, unioned.
+ const [everyone,setEveryone]=useState(false);
+ const [roleCodes,setRoleCodes]=useState<string[]>([]),[userIds,setUserIds]=useState<string[]>([]),[tagIds,setTagIds]=useState<string[]>([]);
+ const [count,setCount]=useState<number|null>(null),[countNames,setCountNames]=useState<string[]>([]);
  const [title,setTitle]=useState(""),[message,setMessage]=useState(""),[link,setLink]=useState("");
  const canBroadcast=has("notifications.broadcast");
 
@@ -121,20 +127,29 @@ export default function NotificationsPage(){
  },[load,markAllRead]);
  useEffect(()=>{
   if(!canBroadcast)return;
-  void api<{data:{roles:RoleRow[]}}>("/api/notifications/audiences").then(result=>setRoles(result.data.roles)).catch(()=>setRoles([]));
+  void api<{data:{items:{id:string;body:string}[];settings:{enabled:boolean;intervalHours:number;windowStartHour:number;windowEndHour:number;lastSentAt:string|null}}}>("/api/adhkar").then(result=>setAdhkar(result.data.settings)).catch(()=>setAdhkar(null));
+  void api<{data:{roles:RoleRow[];tags:{id:string;name:string;employee_count:number}[]}}>("/api/notifications/audiences").then(result=>{setRoles(result.data.roles);setTags(result.data.tags??[])}).catch(()=>{setRoles([]);setTags([])});
  },[canBroadcast]);
  useEffect(()=>{
-  if(audience!=="USER"){setUserResults([]);return}
+  if(!canBroadcast)return;
   const timer=setTimeout(()=>{void api<{data:UserRow[]}>("/api/notifications/users?q="+encodeURIComponent(userQuery)).then(result=>setUserResults(result.data)).catch(()=>setUserResults([]))},250);
   return ()=>clearTimeout(timer);
- },[audience,userQuery]);
+ },[canBroadcast,userQuery]);
  useEffect(()=>{
   if(!canBroadcast)return;
-  const params=new URLSearchParams({kind:audience});
-  if(audience==="ROLE"&&roleCode)params.set("roleCode",roleCode);
-  if(audience==="USER"&&userId)params.set("userId",userId);
-  void api<{data:{count:number}}>("/api/notifications/recipients?"+params.toString()).then(result=>setCount(Number(result.data.count))).catch(()=>setCount(null));
- },[audience,roleCode,userId,canBroadcast]);
+  const params=new URLSearchParams();
+  if(everyone)params.set("all","1");
+  if(roleCodes.length)params.set("roles",roleCodes.join(","));
+  if(userIds.length)params.set("userIds",userIds.join(","));
+  if(tagIds.length)params.set("tagIds",tagIds.join(","));
+  if(!everyone&&!roleCodes.length&&!userIds.length&&!tagIds.length){setCount(0);setCountNames([]);return}
+  const timer=setTimeout(()=>{
+   void api<{data:{count:number;sample:{id:string;name:string}[]}}>("/api/notifications/recipients?"+params.toString())
+    .then(result=>{setCount(Number(result.data.count));setCountNames((result.data.sample??[]).map(x=>x.name))})
+    .catch(()=>{setCount(null);setCountNames([])});
+  },250);
+  return ()=>clearTimeout(timer);
+ },[everyone,roleCodes,userIds,tagIds,canBroadcast]);
 
  async function toggleType(row:TypeRow){
   const next=!row.enabled;
@@ -148,6 +163,19 @@ export default function NotificationsPage(){
   }
  }
 
+ async function saveAdhkar(patch:{enabled?:boolean;intervalHours?:number}){
+  setAdhkarBusy(true);setError("");
+  try{const result=await api<{data:typeof adhkar}>("/api/adhkar/settings",{method:"PUT",body:JSON.stringify(patch)});setAdhkar(result.data);setNotice("اتحفظت إعدادات الأذكار")}
+  catch(err){setError(err instanceof Error?err.message:"تعذر حفظ إعدادات الأذكار")}
+  finally{setAdhkarBusy(false)}
+ }
+ async function sendAdhkarNow(){
+  setAdhkarBusy(true);setError("");
+  try{const result=await api<{data:{body:string;notified:number}}>("/api/adhkar/send-now",{method:"POST",body:JSON.stringify({})});setNotice("اتبعت: "+result.data.body+" — لـ"+result.data.notified+" مستخدم");await load()}
+  catch(err){setError(err instanceof Error?err.message:"تعذر إرسال الذكر")}
+  finally{setAdhkarBusy(false)}
+ }
+
  async function sendBroadcast(event:FormEvent){
   event.preventDefault();
   if(busy)return;
@@ -155,7 +183,7 @@ export default function NotificationsPage(){
   try{
    const result=await api<{data:{recipients:number;created:number;pushed:number}}>("/api/notifications/broadcast",{method:"POST",body:JSON.stringify({
     title:title.trim(),message:message.trim(),link:link.trim()||undefined,
-    audience:{kind:audience,roleCode:audience==="ROLE"?roleCode:undefined,userId:audience==="USER"?userId:undefined}
+    audience:{all:everyone,roles:roleCodes,userIds,tagIds}
    })});
    setNotice("اتبعث لـ"+result.data.recipients+" مستخدم (اتسجل "+result.data.created+" إشعار، push "+result.data.pushed+")");
    setTitle("");setMessage("");setLink("");
@@ -183,8 +211,8 @@ export default function NotificationsPage(){
   {tab==="list"&&<>
    <section className="card" style={{marginBottom:16}}>
     <div className="card-body form-grid">
-     <label>النوع<select value={type} onChange={e=>setType(e.target.value)}><option value="">كل الأنواع</option>{typeOptions.map(option=><option key={option.code} value={option.code}>{option.label}</option>)}</select></label>
-     <label>الحالة<select value={read} onChange={e=>setRead(e.target.value as "all"|"unread"|"read")}><option value="all">الكل</option><option value="unread">غير مقروء</option><option value="read">مقروء</option></select></label>
+     <div className="choice-field"><span className="choice-field-title">النوع</span><InlineChoices value={type} onChange={setType} options={[{value:"",label:"كل الأنواع"},...typeOptions.map(option=>({value:option.code,label:option.label}))]} searchPlaceholder="ابحث في أنواع الإشعارات" maxHeight={200}/></div>
+     <div className="choice-field"><span className="choice-field-title">الحالة</span><InlineChoices value={read} onChange={value=>setRead(value as "all"|"unread"|"read")} options={[{value:"all",label:"الكل"},{value:"unread",label:"غير مقروء"},{value:"read",label:"مقروء"}]} searchPlaceholder="ابحث في الحالة" maxHeight={160}/></div>
      <div style={{display:"flex",alignItems:"flex-end",gap:8}}><button type="button" className="secondary-btn" onClick={()=>void markAllRead()}>تحديد الكل كمقروء</button></div>
     </div>
    </section>
@@ -213,6 +241,19 @@ export default function NotificationsPage(){
     {(pushState==="unsupported"||pushState==="unavailable")&&<p className="form-hint">{pushState==="unsupported"?"المتصفح ده مش بيدعم إشعارات الويب. جرّب Chrome أو Safari على الموبايل.":"السيرفر لسه مظبطش مفاتيح VAPID، فالإشعارات بتتسجل في المركز بس."}</p>}
    </div>
   </section>}
+  {tab==="prefs"&&canBroadcast&&adhkar&&<section className="card" style={{marginBottom:16}}>
+   <div className="card-header"><div><h2 className="card-title">الأذكار</h2><div className="form-hint">ذكر أو صلاة على النبي بيتبعت تلقائيًا من السيرفر كل {adhkar.intervalHours} ساعات بين {adhkar.windowStartHour}:00 و{adhkar.windowEndHour}:00 بتوقيت القاهرة، وبيظهر كمان كارت صغير جوه البرنامج من الكاش.</div></div>
+    <span className={"status "+(adhkar.enabled?"success":"muted")}>{adhkar.enabled?"مفعّلة":"موقوفة"}</span></div>
+   <div className="card-body" style={{display:"flex",flexDirection:"column",gap:12}}>
+    <div className="choice-field"><span className="choice-field-title">كل قد إيه</span>
+     <InlineChoices value={String(adhkar.intervalHours)} onChange={value=>void saveAdhkar({intervalHours:Number(value)})} options={[1,2,3,4,6,8,12].map(hour=>({value:String(hour),label:hour+" ساعة"}))} searchPlaceholder="ابحث في المدد" maxHeight={170}/>
+    </div>
+    <div className="form-actions" style={{flexWrap:"wrap"}}>
+     <button type="button" className={adhkar.enabled?"secondary-btn":"primary-button"} disabled={adhkarBusy} onClick={()=>void saveAdhkar({enabled:!adhkar.enabled})}>{adhkarBusy?"جارٍ الحفظ":adhkar.enabled?"إيقاف الأذكار":"تفعيل الأذكار"}</button>
+     <button type="button" className="secondary-btn" disabled={adhkarBusy} onClick={()=>void sendAdhkarNow()}>ابعت ذكر دلوقتي</button>
+    </div>
+   </div>
+  </section>}
   {tab==="prefs"&&<section className="card">
    <div className="card-header"><h2 className="card-title">تفضيلات الإشعارات</h2></div>
    <div className="card-body" style={{padding:0}}>
@@ -233,12 +274,25 @@ export default function NotificationsPage(){
     <label style={{gridColumn:"1/-1"}}>العنوان<input value={title} onChange={e=>setTitle(e.target.value)} maxLength={160} required/></label>
     <label style={{gridColumn:"1/-1"}}>النص<textarea value={message} onChange={e=>setMessage(e.target.value)} rows={3} maxLength={2000} required/></label>
     <label style={{gridColumn:"1/-1"}}>الصفحة اللي تفتح لما يدوس <span className="optional">اختياري</span><input value={link} onChange={e=>setLink(e.target.value)} placeholder="/orders/… أو /samples"/></label>
-    <label>الجمهور<select value={audience} onChange={e=>setAudience(e.target.value as "ALL"|"ROLE"|"USER")}><option value="ALL">الكل</option><option value="ROLE">دور معين</option><option value="USER">مستخدم بعينه</option></select></label>
-    {audience==="ROLE"&&<label>الدور<select value={roleCode} onChange={e=>setRoleCode(e.target.value)}><option value="">اختر الدور</option>{roles.map(role=><option key={role.code} value={role.code}>{role.name}</option>)}</select></label>}
-    {audience==="USER"&&<><label>بحث بالاسم أو الكود<input value={userQuery} onChange={e=>setUserQuery(e.target.value)} placeholder="اسم الموظف أو اسم المستخدم"/></label>
-     <label>المستخدم<select value={userId} onChange={e=>setUserId(e.target.value)}><option value="">اختر المستخدم</option>{userResults.map(user=><option key={user.id} value={user.id}>{user.name} · {user.username}</option>)}</select></label></>}
+    <div className="choice-field" style={{gridColumn:"1/-1"}}><span className="choice-field-title">الجمهور</span>
+     <button type="button" className={"inline-choice"+(everyone?" active":"")} aria-pressed={everyone} onClick={()=>setEveryone(v=>!v)} style={{marginBottom:6}}>
+      <span className="inline-choice-mark">{everyone?"✓":""}</span><span className="inline-choice-label">كل المستخدمين النشطين</span>
+     </button>
+     {!everyone&&<div className="audience-grid">
+      <div className="choice-field"><span className="choice-field-title">الأدوار <span className="optional">(اختياري)</span></span>
+       <InlineMultiChoices values={roleCodes} onChange={setRoleCodes} options={roles.map(role=>({value:role.code,label:role.name}))} searchPlaceholder="ابحث في الأدوار" ariaLabel="أدوار الجمهور" maxHeight={180}/>
+      </div>
+      <div className="choice-field"><span className="choice-field-title">التاجات <span className="optional">(اختياري)</span></span>
+       {tags.length?<InlineMultiChoices values={tagIds} onChange={setTagIds} options={tags.map(tag=>({value:tag.id,label:tag.name,meta:tag.employee_count+" موظف"}))} searchPlaceholder="ابحث في التاجات" ariaLabel="تاجات الجمهور" maxHeight={180}/>:<div className="form-hint">مفيش تاجات لسه — ضيفها من صفحة الموظفين.</div>}
+      </div>
+      <div className="choice-field"><span className="choice-field-title">مستخدمون بعينهم <span className="optional">(اختياري)</span></span>
+       <input value={userQuery} onChange={e=>setUserQuery(e.target.value)} placeholder="ابحث بالاسم أو اسم المستخدم" aria-label="بحث في المستخدمين"/>
+       <InlineMultiChoices values={userIds} onChange={setUserIds} options={userResults.map(user=>({value:user.id,label:user.name,meta:user.username}))} searchPlaceholder="ابحث في النتائج" ariaLabel="مستخدمو الجمهور" maxHeight={180} emptyLabel="اكتب اسم للبحث"/>
+      </div>
+     </div>}
+    </div>
     <div style={{display:"flex",alignItems:"flex-end",gap:10}}>
-     <div className="pill muted">هيوصل لـ{count===null?"—":count} مستخدم</div>
+     <div className="pill muted" title={countNames.join("، ")}>هيوصل لـ{count===null?"—":count} مستخدم{countNames.length?" · "+countNames.slice(0,3).join("، ")+((count??0)>3?" وآخرين":""):""}</div>
      <button type="submit" className="primary-button" disabled={busy||!count}>{busy?"جارٍ الإرسال":"إرسال"}</button>
     </div>
    </form>
