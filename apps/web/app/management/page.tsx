@@ -4,6 +4,7 @@ import Link from "next/link";
 import {api,ApiError} from "../../lib/api";
 import {Sidebar} from "../../components/sidebar";
 import {formatMoney,formatQuantity} from "../../lib/format";
+import {AnimatedNumber,FadeIn} from "../../components/motion-kit";
 
 type Summary={production:{quantity:string;entries:number};stock:{lines:number;quantity:string;value:string};pendingProduction?:number;canViewMoney?:boolean};
 type Sample={id:string;code:string;status:string;quantity:string|number;produced_quantity:string|number;ready_quantity:string|number;customer_name:string;product_name:string|null;item_name:string|null;due_date:string|null};
@@ -90,24 +91,24 @@ export default function ManagementPage(){
 
   {error&&<div className="alert error">{error}</div>}
 
-  <div className="mgmt-strips">
+  <FadeIn><div className="mgmt-strips">
    <section className="mgmt-strip" aria-label="شريط الإنتاج">
     <div className="mgmt-strip-head"><h2 className="mgmt-strip-title">شريط الإنتاج</h2><span className="mgmt-strip-hint">شغل النهاردة</span></div>
     <section className="stats mgmt-kpis">
-     <article className="card stat mgmt-kpi kpi-primary"><div className="mgmt-kpi-top"><span className="stat-label">إنتاج اليوم</span></div><div className="stat-value">{summary?formatQuantity(summary.production.quantity):"—"}</div><span className="stat-note">كمية معتمدة</span></article>
-     <article className="card stat mgmt-kpi kpi-accent"><div className="mgmt-kpi-top"><span className="stat-label">معتمد</span></div><div className="stat-value">{summary?formatQuantity(summary.production.entries):"—"}</div><span className="stat-note">سجل إنتاج</span></article>
-     <article className="card stat mgmt-kpi kpi-warning"><div className="mgmt-kpi-top"><span className="stat-label">مستني مراجعة</span></div><div className="stat-value">{summary?formatQuantity(summary.pendingProduction):"—"}</div><span className="stat-note">سجل معلق</span></article>
+     <article className="card stat mgmt-kpi kpi-primary"><div className="mgmt-kpi-top"><span className="stat-label">إنتاج اليوم</span></div><div className="stat-value">{summary?<AnimatedNumber value={num(summary.production.quantity)}/>:"—"}</div><span className="stat-note">كمية معتمدة</span></article>
+     <article className="card stat mgmt-kpi kpi-accent"><div className="mgmt-kpi-top"><span className="stat-label">معتمد</span></div><div className="stat-value">{summary?<AnimatedNumber value={num(summary.production.entries)}/>:"—"}</div><span className="stat-note">سجل إنتاج</span></article>
+     <article className="card stat mgmt-kpi kpi-warning"><div className="mgmt-kpi-top"><span className="stat-label">مستني مراجعة</span></div><div className="stat-value">{summary?<AnimatedNumber value={num(summary.pendingProduction)}/>:"—"}</div><span className="stat-note">سجل معلق</span></article>
     </section>
    </section>
    <section className="mgmt-strip" aria-label="شريط التسليم">
     <div className="mgmt-strip-head"><h2 className="mgmt-strip-title">شريط التسليم</h2><span className="mgmt-strip-hint">أذون ومواعيد</span></div>
     <section className="stats mgmt-kpis">
-     <article className="card stat mgmt-kpi kpi-neutral"><div className="mgmt-kpi-top"><span className="stat-label">أذون جاهزة للخروج</span></div><div className="stat-value">{formatQuantity(readyNotes.length)}</div><span className="stat-note">بانتظار الخروج</span></article>
-     <article className="card stat mgmt-kpi kpi-primary"><div className="mgmt-kpi-top"><span className="stat-label">تم تسليم</span></div><div className="stat-value">{formatQuantity(deliveredToday)}</div><span className="stat-note">إذن خرج النهاردة</span></article>
-     <article className="card stat mgmt-kpi kpi-warning"><div className="mgmt-kpi-top"><span className="stat-label">متأخر</span></div><div className="stat-value">{formatQuantity(lateDeliveries)}</div><span className="stat-note">طلبية عدّت ميعادها</span></article>
+     <article className="card stat mgmt-kpi kpi-neutral"><div className="mgmt-kpi-top"><span className="stat-label">أذون جاهزة للخروج</span></div><div className="stat-value"><AnimatedNumber value={readyNotes.length}/></div><span className="stat-note">بانتظار الخروج</span></article>
+     <article className="card stat mgmt-kpi kpi-primary"><div className="mgmt-kpi-top"><span className="stat-label">تم تسليم</span></div><div className="stat-value"><AnimatedNumber value={deliveredToday}/></div><span className="stat-note">إذن خرج النهاردة</span></article>
+     <article className="card stat mgmt-kpi kpi-warning"><div className="mgmt-kpi-top"><span className="stat-label">متأخر</span></div><div className="stat-value"><AnimatedNumber value={lateDeliveries}/></div><span className="stat-note">طلبية عدّت ميعادها</span></article>
     </section>
    </section>
-  </div>
+  </div></FadeIn>
 
   <div className="mgmt-board">
    <section className="card mgmt-panel mgmt-panel-orders">
@@ -138,11 +139,11 @@ export default function ManagementPage(){
        </div>
        <div className="mgmt-order-meta"><span>{order.customer_name||"—"}</span><span className="mgmt-sep">·</span><bdi className="mgmt-code">{order.code}</bdi></div>
        <div className="mgmt-order-figures">
-        <div><span>المطلوبة</span><b>{formatQuantity(ordered)}</b></div>
-        <div><span>تم إنتاج</span><b>{formatQuantity(produced)}</b></div>
-        <div><span>تم تسليم</span><b>{formatQuantity(delivered)}</b></div>
-        <div className="is-gap"><span>متبقي إنتاج</span><b>{formatQuantity(remainingProduction)}</b></div>
-        <div className="is-gap"><span>متبقي تسليم</span><b>{formatQuantity(remainingDelivery)}</b></div>
+        <div><span>المطلوبة</span><b><AnimatedNumber value={ordered}/></b></div>
+        <div><span>تم إنتاج</span><b><AnimatedNumber value={produced}/></b></div>
+        <div><span>تم تسليم</span><b><AnimatedNumber value={delivered}/></b></div>
+        <div className="is-gap"><span>متبقي إنتاج</span><b><AnimatedNumber value={remainingProduction}/></b></div>
+        <div className="is-gap"><span>متبقي تسليم</span><b><AnimatedNumber value={remainingDelivery}/></b></div>
        </div>
        <div className="mgmt-progress-row">
         <div className="mgmt-progress" role="progressbar" aria-label={"نسبة إنجاز "+(order.order_name||order.code)} aria-valuenow={percent} aria-valuemin={0} aria-valuemax={100}><i className={done?"is-ok":late?"is-late":"is-open"} style={{width:percent+"%"}}/></div>

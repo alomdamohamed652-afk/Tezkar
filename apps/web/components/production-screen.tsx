@@ -5,6 +5,7 @@ import { api } from "../lib/api";
 import { Sidebar, usePermissions } from "./sidebar";
 import {formatInteger,formatMoney,formatQuantity} from "../lib/format";
 import { SearchableSelect } from "./searchable-select";
+import { AnimatedNumber } from "./motion-kit";
 import { planPreferenceApplication } from "../lib/production-form-state.mjs";
 
 type Item={id:string;code:string;name:string};
@@ -424,9 +425,9 @@ export function ProductionScreen({showMoney=true,heading="إنتاج العما�
   {overageNotice&&<div role="status" aria-live="polite" className="alert success" style={{position:"fixed",top:16,left:"50%",transform:"translateX(-50%)",zIndex:1000,width:"min(92vw,520px)",boxShadow:"0 8px 28px rgba(0,0,0,.22)",display:"flex",alignItems:"center",justifyContent:"space-between",gap:12}}><span>{overageNotice}</span><button type="button" aria-label="إغلاق التنبيه" onClick={()=>setOverageNotice("")} style={{border:0,background:"transparent",color:"inherit",fontSize:20,cursor:"pointer"}}>×</button></div>}
   {error&&<div role="alert" aria-live="assertive" className="alert error" style={{position:"fixed",top:16,left:"50%",transform:"translateX(-50%)",zIndex:1000,width:"min(92vw,520px)",boxShadow:"0 8px 28px rgba(0,0,0,.22)",display:"flex",alignItems:"center",justifyContent:"space-between",gap:12}}><span>{error}</span><button type="button" aria-label="إغلاق التنبيه" onClick={()=>setError("")} style={{border:0,background:"transparent",color:"inherit",fontSize:20,cursor:"pointer"}}>×</button></div>}
   {canViewProductionFinancials&&(  <div className="stats">
-   <article className="card stat"><div className="stat-label">إنتاج اليوم</div><div className="stat-value">{formatQuantity(productionToday.reduce((s,x)=>s+Number(x.quantity||0),0),0)}</div><div className="stat-note">{productionToday.length} سجل في الصفحة المعروضة</div></article>
-   <article className="card stat accent"><div className="stat-label">إنتاج معتمد</div><div className="stat-value">{formatInteger(approvedCount)}</div><div className="stat-note">في السجلات المعروضة</div></article>
-   <article className="card stat warning"><div className="stat-label">بانتظار المراجعة</div><div className="stat-value">{formatInteger(pendingCount)}</div><div className="stat-note">في السجلات المعروضة</div></article>
+   <article className="card stat"><div className="stat-label">إنتاج اليوم</div><div className="stat-value"><AnimatedNumber value={productionToday.reduce((s,x)=>s+Number(x.quantity||0),0)}/></div><div className="stat-note">{productionToday.length} سجل في الصفحة المعروضة</div></article>
+   <article className="card stat accent"><div className="stat-label">إنتاج معتمد</div><div className="stat-value"><AnimatedNumber value={approvedCount}/></div><div className="stat-note">في السجلات المعروضة</div></article>
+   <article className="card stat warning"><div className="stat-label">بانتظار المراجعة</div><div className="stat-value"><AnimatedNumber value={pendingCount}/></div><div className="stat-note">في السجلات المعروضة</div></article>
    <article className="card stat neutral"><div className="stat-label">صافي التعديلات</div><div className="stat-value">{formatMoney(adjustments.reduce((s,x)=>s+(x.adjustment_type==="BONUS"?Number(x.amount):-Number(x.amount)),0))}</div><div className="stat-note">بونص ناقص خصومات</div></article>
   </div>)}
   {showMoney&&(canSettleWorkers||canAddLegacyExpense)&&<section className="card"><div className="card-header"><div><h2 className="card-title">التسويات المالية</h2><p className="form-hint">تسويات العهد السابقة ومصروفاتها موجودة في القسم المالي حتى تظل صفحة الإنتاج مخصصة للتشغيل.</p></div><a className="primary-button" href="/finance/worker-settlements">فتح التسويات المالية</a></div></section>}
