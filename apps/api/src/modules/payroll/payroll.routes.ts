@@ -70,10 +70,17 @@ export async function payrollRoutes(app: FastifyInstance) {
   });
 
   app.get("/api/payroll/employees", { preHandler: [authenticateRequest, requirePermission("payroll.view")] }, async () => {
+    // Payroll is the staff register: a production hand (worker role) is paid through worker
+    // payments, not a monthly salary, so the two lists never mix here.
     const r = await pool.query(`SELECT e.id,e.code,e.full_name,e.department_id,d.name AS department_name,e.is_active,
       p.id AS salary_profile_id,p.monthly_salary,p.effective_from,p.effective_to,p.notes AS salary_notes
       FROM employees e LEFT JOIN departments d ON d.id=e.department_id
       LEFT JOIN employee_salary_profiles p ON p.employee_id=e.id AND p.effective_to IS NULL
+      WHERE NOT EXISTS (
+        SELECT 1 FROM users u
+          JOIN user_roles ur ON ur.user_id=u.id
+          JOIN roles r ON r.id=ur.role_id AND r.code='worker' AND r.is_active=TRUE
+         WHERE u.employee_id=e.id AND u.is_active=TRUE)
       ORDER BY e.is_active DESC,e.full_name`);
     return { data: r.rows };
   });

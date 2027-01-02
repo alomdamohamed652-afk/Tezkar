@@ -9,7 +9,7 @@ import { AnimatedNumber } from "./motion-kit";
 import { planPreferenceApplication } from "../lib/production-form-state.mjs";
 
 type Item={id:string;code:string;name:string};
-type Employee={id:string;code:string;full_name:string;is_active?:boolean};
+type Employee={id:string;code:string;full_name:string;is_active?:boolean;role_code?:string|null;role_codes?:string[]};
 type Shift=Item & {rate_group_name:string};
 type ShiftLeader={id:string;shift_id:string;shift_name:string;employee_id:string;employee_name:string;assignment_type:string};
 type Order={id:string;code:string;order_name:string;status?:string};
@@ -29,7 +29,7 @@ const statusLabel:Record<string,string>={PENDING:"معلق",APPROVED:"معتمد
 // The same production screen serves the office and the shop floor. `showMoney={false}`
 // renders it for a worker: the money columns and the bonus/deduction box are never put in
 // the DOM at all, so nothing has to be hidden with CSS and nothing leaks in the HTML.
-export function ProductionScreen({showMoney=true,heading="إنتاج العمال",subheading="اختار الطلبية ونوع الإنتاج فقط؛ المنتج والمرحلة والسعر بيتحددوا تلقائيًا من بيانات الطلب.",entryHeading="تسجيل إنتاج عامل"}:{showMoney?:boolean;heading?:string;subheading?:string;entryHeading?:string}){
+export function ProductionScreen({showMoney=true,heading="إنتاج العمال",subheading="اختار الطلبية ونوع الإنتاج فقط؛ المنتج والمرحلة والسعر بيتحددوا تلقائيًا من بيانات الطلب.",entryHeading="تسجيل إنتاج عامل",audience="WORKER"}:{showMoney?:boolean;heading?:string;subheading?:string;entryHeading?:string;audience?:"WORKER"|"STAFF"}){
  const {has,session}=usePermissions();
  const canViewProductionFinancials=showMoney&&has("worker_payments.pay");
  const canSettleWorkers=has("worker_payments.pay");
@@ -72,7 +72,9 @@ export function ProductionScreen({showMoney=true,heading="إنتاج العما�
     canEmployees?api<{data:Employee[]}>("/api/employees"):Promise.resolve({data:lookup?.employees??[]}),
     canOrders?api<{data:Order[]}>("/api/orders"):Promise.resolve({data:lookup?.orders??[]}),
    ]);
-   setEmployees(e.data);setAllOrders(o.data);// A completed order still accepts extra production, so it stays selectable; only cancelled orders drop out.
+   // Workers and staff are separate lists: this screen shows only the kind it is for.
+   const isWorker=(row:{role_code?:string|null;role_codes?:string[]})=>{const codes=[...(row.role_codes??[]),...(row.role_code?[row.role_code]:[])];return codes.includes("worker")};
+   setEmployees(e.data.filter(row=>audience==="WORKER"?isWorker(row):!isWorker(row)));setAllOrders(o.data);// A completed order still accepts extra production, so it stays selectable; only cancelled orders drop out.
    setOrders(o.data.filter(x=>x.status!=="CANCELLED"));
    const [p,s]=await Promise.all([
     canProducts?api<{data:Item[]}>("/api/products"):Promise.resolve({data:lookup?.products??[]}),
