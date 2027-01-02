@@ -68,7 +68,10 @@ export default function ManagementPage(){
   const rank:Record<string,number>={IN_PROGRESS:0,PLANNED:1,DRAFT:2,COMPLETED:3,CANCELLED:4};
   return orders.filter(order=>order.status!=="CANCELLED").slice().sort((a,b)=>(rank[a.status]??5)-(rank[b.status]??5)).slice(0,24);
  },[orders]);
- const running=useMemo(()=>orders.filter(order=>order.status==="IN_PROGRESS").length,[orders]);
+ // «قيد التنفيذ» is the work in hand: running and planned orders. Finished ones get their own
+ // panel, so a manager never has to scroll past a wall of completed orders to find today's work.
+ const runningOrders=useMemo(()=>orderCards.filter(order=>order.status==="IN_PROGRESS"||order.status==="PLANNED"||order.status==="DRAFT"),[orderCards]);
+ const finishedOrders=useMemo(()=>orderCards.filter(order=>order.status==="COMPLETED"),[orderCards]);
  // The same production list, split by how the person is paid: a monthly employee has a salary
  // profile, a piece worker does not. Both sections are the latest records, newest first.
  const staffProduction=useMemo(()=>{
@@ -113,11 +116,11 @@ export default function ManagementPage(){
   <div className="mgmt-board">
    <section className="card mgmt-panel mgmt-panel-orders">
     <div className="card-header mgmt-panel-head">
-     <div className="mgmt-panel-title"><h2 className="card-title">الطلبيات</h2><span className="mgmt-count">{formatQuantity(orderCards.length)} طلبية · {formatQuantity(running)} قيد التنفيذ</span></div>
+     <div className="mgmt-panel-title"><h2 className="card-title">الطلبيات قيد التنفيذ</h2><span className="mgmt-count">{formatQuantity(runningOrders.length)} طلبية</span></div>
      <Link href="/orders" className="mgmt-link">كل الطلبيات ←</Link>
     </div>
     <div className="card-body mgmt-orders">
-     {orderCards.map(order=>{
+     {runningOrders.map(order=>{
       const ordered=num(order.ordered_quantity);
       const produced=num(order.produced_quantity??order.achieved_quantity??order.completed_quantity);
       const delivered=num(order.delivered_quantity);
@@ -135,7 +138,7 @@ export default function ManagementPage(){
       return <Link key={order.id} href={"/orders/"+order.id} className={"mgmt-order"+(late?" is-late":"")+(done?" is-done":"")}>
        <div className="mgmt-order-top">
         <strong className="mgmt-order-name">{order.order_name||order.code}</strong>
-        <span className={"mgmt-badge "+badge}>{late?"متأخرة":done?"منتهية":orderStatus[order.status]||order.status}</span>
+        <span className={"mgmt-badge "+badge}>{late?"متأخرة":order.status==="COMPLETED"?"منتهية":percent>=100?"الإنتاج تم":orderStatus[order.status]||order.status}</span>
        </div>
        <div className="mgmt-order-meta"><span>{order.customer_name||"—"}</span><span className="mgmt-sep">·</span><bdi className="mgmt-code">{order.code}</bdi></div>
        <div className="mgmt-order-figures">
@@ -150,12 +153,31 @@ export default function ManagementPage(){
         <span className="mgmt-percent" dir="ltr">{formatQuantity(percent)}٪</span>
        </div>
        <div className="mgmt-order-foot">
-        <span className={"mgmt-order-days"+(late?" is-late":done?" is-ok":"")}>{daysLeft===null?"مفيش ميعاد محدد":done?"خلصت":late?`متأخر ${formatQuantity(Math.abs(daysLeft))} يوم`:`متبقي ${formatQuantity(daysLeft)} يوم`}</span>
+        <span className={"mgmt-order-days"+(late?" is-late":done?" is-ok":"")}>{order.status==="COMPLETED"?"خلصت":late?`متأخر ${formatQuantity(Math.abs(daysLeft!))} يوم`:percent>=100?"الإنتاج تم · باقي التسليم":daysLeft===null?"مفيش ميعاد محدد":`متبقي ${formatQuantity(daysLeft)} يوم`}</span>
         <span className="mgmt-open">التفاصيل ←</span>
        </div>
       </Link>;
      })}
-     {!orderCards.length&&<p className="mgmt-empty">مفيش طلبيات مسجلة لسه.</p>}
+     {!runningOrders.length&&<p className="mgmt-empty">مفيش طلبيات قيد التنفيذ دلوقتي.</p>}
+    </div>
+   </section>
+
+   <section className="card mgmt-panel">
+    <div className="card-header mgmt-panel-head">
+     <div className="mgmt-panel-title"><h2 className="card-title">الطلبيات المنتهية</h2><span className="mgmt-count">{formatQuantity(finishedOrders.length)} طلبية</span></div>
+     <Link href="/orders" className="mgmt-link">كل الطلبيات ←</Link>
+    </div>
+    <div className="card-body mgmt-list">
+     {finishedOrders.map(order=>{
+      const ordered=num(order.ordered_quantity);
+      const produced=num(order.produced_quantity??order.achieved_quantity??order.completed_quantity);
+      const delivered=num(order.delivered_quantity);
+      return <Link key={order.id} href={"/orders/"+order.id} className="mgmt-row">
+       <span className="mgmt-row-main"><strong>{order.order_name||order.code}</strong><span className="mgmt-row-sub">{order.customer_name||"—"} · <bdi>{order.code}</bdi></span></span>
+       <span className="mgmt-row-side"><b>إنتاج <bdi>{formatQuantity(produced)}</bdi> من <bdi>{formatQuantity(ordered)}</bdi></b><span>تسليم <bdi>{formatQuantity(delivered)}</bdi></span></span>
+      </Link>;
+     })}
+     {!finishedOrders.length&&<p className="mgmt-empty">مفيش طلبيات منتهية.</p>}
     </div>
    </section>
 
