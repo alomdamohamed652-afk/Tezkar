@@ -83,7 +83,15 @@ export async function employeeRoutes(app: FastifyInstance) {
       const canViewDirectory = await hasPermission(client, request.user!.userId, "employees.view", "all");
       if (!canViewDirectory) {
         const result = await client.query(
-          "SELECT id,code,full_name,is_active FROM employees WHERE is_active=TRUE ORDER BY code"
+          `SELECT e.id,e.code,e.full_name,e.is_active,COALESCE(tags.tags,'[]'::json) AS tags
+             FROM employees e
+             LEFT JOIN LATERAL (
+               SELECT json_agg(jsonb_build_object('id',t.id,'code',t.code,'name',t.name) ORDER BY t.name) AS tags
+                 FROM employee_tag_assignments a
+                 JOIN employee_tags t ON t.id=a.tag_id AND t.is_active=TRUE
+                WHERE a.employee_id=e.id
+             ) tags ON TRUE
+            WHERE e.is_active=TRUE ORDER BY e.code`
         );
         return { data: result.rows };
       }
@@ -92,6 +100,7 @@ export async function employeeRoutes(app: FastifyInstance) {
                 d.code AS department_code, d.name AS department_name,
                 j.code AS job_title_code, j.name AS job_title_name,
                 COALESCE(account.role_codes, ARRAY[]::text[]) AS role_codes,
+                COALESCE(tags.tags, '[]'::json) AS tags,
                 account.role_codes[1] AS role_code,
                 e.is_active, e.hired_at
          FROM employees e
@@ -106,6 +115,13 @@ export async function employeeRoutes(app: FastifyInstance) {
              JOIN roles r ON r.id = ur.role_id AND r.is_active = TRUE
             WHERE u.employee_id = e.id
          ) account ON TRUE
+         -- Responsibility tags are labels next to the name, never a widening of the role set.
+         LEFT JOIN LATERAL (
+           SELECT json_agg(jsonb_build_object('id',t.id,'code',t.code,'name',t.name) ORDER BY t.name) AS tags
+             FROM employee_tag_assignments a
+             JOIN employee_tags t ON t.id=a.tag_id AND t.is_active=TRUE
+            WHERE a.employee_id=e.id
+         ) tags ON TRUE
          ORDER BY e.code`
       );
       return { data: result.rows };
@@ -302,6 +318,166 @@ export async function employeeRoutes(app: FastifyInstance) {
       return e.rows[0];
     });
     return {data:r};
+  });
+
+  // ---------- responsibility tags ----------
+  // A tag is a label ("الجودة", "الحسابات", "المخزن") that sits next to the name and can also be
+  // used as a notification audience. It never changes what a person is allowed to do.
+  app.get("/api/employee-tags", {
+    preHandler: [authenticateRequest, requireAnyPermission(["employees.view", "all"], ["employees.lookup", "all"])]
+  }, async () => {
+    const result = await pool.query(
+      `SELECT t.id, t.code, t.name, t.is_active, t.created_at,
+              COALESCE(c.employee_count, 0)::int AS employee_count
+         FROM employee_tags t
+         LEFT JOIN (
+           SELECT a.tag_id, COUNT(*)::int AS employee_count
+             FROM employee_tag_assignments a
+             JOIN employees e ON e.id = a.employee_id AND e.is_active = TRUE
+            GROUP BY a.tag_id
+         ) c ON c.tag_id = t.id
+        ORDER BY t.is_active DESC, t.name`
+    );
+    return { data: result.rows };
+  });
+
+  app.post("/api/employee-tags", { preHandler: [authenticateRequest, requirePermission("employees.tags.manage")] }, async (request, reply) => {
+    const parsed = z.object({ name: z.string().trim().min(2).max(60) }).safeParse(request.body);
+    if (!parsed.success) throw new AppError("VALIDATION_ERROR", "اسم التاج لازم يكون من حرفين لـ٦٠ حرف", 422);
+    const name = parsed.data.name;
+    const created = await withTransaction(async (client) => {
+      const exists = await client.query("SELECT id, is_active FROM employee_tags WHERE lower(name)=lower($1)", [name]);
+      if (exists.rowCount) {
+        const row = exists.rows[0];
+        if (row.is_active) throw new AppError("TAG_EXISTS", "في تاج بنفس الاسم بالفعل", 409);
+        const revived = await client.query(
+          "UPDATE employee_tags SET is_active=TRUE, name=$2, updated_at=now() WHERE id=$1 RETURNING id, code, name, is_active",
+          [row.id, name]
+        );
+        return revived.rows[0];
+      }
+      const code = "TAG-" + crypto.randomBytes(3).toString("hex").toUpperCase();
+      const inserted = await client.query(
+        "INSERT INTO employee_tags (code, name, created_by) VALUES ($1,$2,$3) RETURNING id, code, name, is_active",
+        [code, name, request.user!.userId]
+      );
+      await writeAudit(client, {
+        actorUserId: request.user!.userId,
+        actorEmployeeId: request.user!.employeeId,
+        action: "employee_tag.create",
+        module: "employees",
+        entityType: "employee_tag",
+        entityId: inserted.rows[0].id,
+        metadata: { name }
+      });
+      return inserted.rows[0];
+    });
+    return reply.code(201).send({ data: created });
+  });
+
+  app.patch("/api/employee-tags/:id", { preHandler: [authenticateRequest, requirePermission("employees.tags.manage")] }, async (request) => {
+    const id = (request.params as { id: string }).id;
+    const parsed = z.object({
+      name: z.string().trim().min(2).max(60).optional(),
+      isActive: z.boolean().optional()
+    }).safeParse(request.body);
+    if (!parsed.success) throw new AppError("VALIDATION_ERROR", "بيانات التاج غير صحيحة", 422);
+    if (parsed.data.name === undefined && parsed.data.isActive === undefined) {
+      throw new AppError("VALIDATION_ERROR", "مفيش أي تغيير في التاج", 422);
+    }
+    const updated = await withTransaction(async (client) => {
+      const current = await client.query("SELECT id, name FROM employee_tags WHERE id=$1 FOR UPDATE", [id]);
+      if (!current.rowCount) throw new AppError("TAG_NOT_FOUND", "التاج غير موجود", 404);
+      if (parsed.data.name !== undefined) {
+        const clash = await client.query("SELECT 1 FROM employee_tags WHERE lower(name)=lower($1) AND id<>$2", [parsed.data.name, id]);
+        if (clash.rowCount) throw new AppError("TAG_EXISTS", "في تاج بنفس الاسم بالفعل", 409);
+      }
+      const result = await client.query(
+        `UPDATE employee_tags
+            SET name=COALESCE($2,name), is_active=COALESCE($3,is_active), updated_at=now()
+          WHERE id=$1
+          RETURNING id, code, name, is_active`,
+        [id, parsed.data.name ?? null, parsed.data.isActive ?? null]
+      );
+      await writeAudit(client, {
+        actorUserId: request.user!.userId,
+        actorEmployeeId: request.user!.employeeId,
+        action: parsed.data.isActive === false ? "employee_tag.deactivate" : "employee_tag.update",
+        module: "employees",
+        entityType: "employee_tag",
+        entityId: id,
+        metadata: { name: parsed.data.name ?? null, isActive: parsed.data.isActive ?? null }
+      });
+      return result.rows[0];
+    });
+    return { data: updated };
+  });
+
+  app.delete("/api/employee-tags/:id", { preHandler: [authenticateRequest, requirePermission("employees.tags.manage")] }, async (request) => {
+    const id = (request.params as { id: string }).id;
+    const removed = await withTransaction(async (client) => {
+      const result = await client.query(
+        "UPDATE employee_tags SET is_active=FALSE, updated_at=now() WHERE id=$1 AND is_active=TRUE RETURNING id, name",
+        [id]
+      );
+      if (!result.rowCount) throw new AppError("TAG_NOT_FOUND", "التاج غير موجود أو معطل بالفعل", 404);
+      await writeAudit(client, {
+        actorUserId: request.user!.userId,
+        actorEmployeeId: request.user!.employeeId,
+        action: "employee_tag.deactivate",
+        module: "employees",
+        entityType: "employee_tag",
+        entityId: id,
+        metadata: { name: result.rows[0].name }
+      });
+      return result.rows[0];
+    });
+    return { data: { id: removed.id, is_active: false } };
+  });
+
+  // Replace the whole tag set of one employee: the screen sends what is ticked, so a removed
+  // tick disappears here instead of needing a second call.
+  app.put("/api/employees/:id/tags", { preHandler: [authenticateRequest, requirePermission("employees.tags.manage")] }, async (request) => {
+    const employeeId = (request.params as { id: string }).id;
+    const parsed = z.object({ tagIds: z.array(z.string().uuid()).max(30) }).safeParse(request.body);
+    if (!parsed.success) throw new AppError("VALIDATION_ERROR", "بيانات تاجات الموظف غير صحيحة", 422);
+    const tagIds = Array.from(new Set(parsed.data.tagIds));
+    const saved = await withTransaction(async (client) => {
+      const employee = await client.query("SELECT id, full_name FROM employees WHERE id=$1", [employeeId]);
+      if (!employee.rowCount) throw new AppError("EMPLOYEE_NOT_FOUND", "الموظف غير موجود", 404);
+      if (tagIds.length) {
+        const active = await client.query(
+          "SELECT id FROM employee_tags WHERE id = ANY($1::uuid[]) AND is_active=TRUE",
+          [tagIds]
+        );
+        if (active.rowCount !== tagIds.length) throw new AppError("TAG_NOT_FOUND", "في تاج غير موجود أو معطل", 422);
+      }
+      await client.query("DELETE FROM employee_tag_assignments WHERE employee_id=$1", [employeeId]);
+      if (tagIds.length) {
+        await client.query(
+          `INSERT INTO employee_tag_assignments (employee_id, tag_id, assigned_by)
+           SELECT $1, unnest($2::uuid[]), $3`,
+          [employeeId, tagIds, request.user!.userId]
+        );
+      }
+      await writeAudit(client, {
+        actorUserId: request.user!.userId,
+        actorEmployeeId: request.user!.employeeId,
+        action: "employee_tag.assign",
+        module: "employees",
+        entityType: "employee",
+        entityId: employeeId,
+        metadata: { tagIds }
+      });
+      const rows = await client.query(
+        `SELECT t.id, t.code, t.name
+           FROM employee_tag_assignments a JOIN employee_tags t ON t.id=a.tag_id AND t.is_active=TRUE
+          WHERE a.employee_id=$1 ORDER BY t.name`,
+        [employeeId]
+      );
+      return rows.rows;
+    });
+    return { data: saved };
   });
 
 }

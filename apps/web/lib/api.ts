@@ -156,6 +156,7 @@ export async function api<T>(
       else if (cleanPath.includes("/api/payroll/items/") && cleanPath.includes("/adjustments/") && method === "DELETE") { title = "تم إلغاء بند المرتب"; message = "تم الاحتفاظ بالبند وسبب الإلغاء في سجل المراجعة."; }
       else if (cleanPath === "/api/tasks" && method === "POST") { title = "تمت إضافة المهمة"; message = "تم حفظ المهمة بنجاح."; }
       else if (cleanPath === "/api/custody" && method === "POST") { title = "تم تسجيل حركة العهدة"; message = "تم حفظ حركة العهدة بنجاح."; }
+      else if (cleanPath === "/api/notifications/broadcast") { title = "تم إرسال الإشعار"; message = "اتسجل الإشعار واتبعت للمستخدمين المختارين."; }
       else if (method === "POST") { title = "تمت الإضافة بنجاح"; message = "تم تنفيذ الإضافة المطلوبة."; }
       else if (method === "PATCH" || method === "PUT") { title = "تم التعديل بنجاح"; message = "تم حفظ التعديلات."; }
       else if (method === "DELETE") { title = "تم الحذف بنجاح"; message = "تم حذف السجل المطلوب."; }

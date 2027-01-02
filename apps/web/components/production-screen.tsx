@@ -5,14 +5,15 @@ import { api } from "../lib/api";
 import { Sidebar, usePermissions } from "./sidebar";
 import {formatInteger,formatMoney,formatQuantity} from "../lib/format";
 import { SearchableSelect } from "./searchable-select";
+import { AnimatedNumber } from "./motion-kit";
 import { planPreferenceApplication } from "../lib/production-form-state.mjs";
 
 type Item={id:string;code:string;name:string};
 type Employee={id:string;code:string;full_name:string;is_active?:boolean};
 type Shift=Item & {rate_group_name:string};
 type ShiftLeader={id:string;shift_id:string;shift_name:string;employee_id:string;employee_name:string;assignment_type:string};
-type Order={id:string;code:string;order_name:string};
-type OrderStage={id:string;order_id:string;order_code:string;order_name:string;stage_id:string;stage_name:string;output_product_id:string|null;output_product_name:string|null;sequence_no:number;stage_rate:number|null;stage_rate_method:string|null;stage_rate_unit_id:string|null;production_type_id:string|null};
+type Order={id:string;code:string;order_name:string;status?:string};
+type OrderStage={id:string;order_id:string;order_code:string;order_name:string;stage_id:string;stage_name:string;output_product_id:string|null;output_product_name:string|null;sequence_no:number;stage_rate:number|null;stage_rate_method:string|null;stage_rate_unit_id:string|null;production_type_id:string|null;planned_quantity?:string|number|null;completed_quantity?:string|number|null;status?:string};
 type ProductionType=Item & {calculation_method:string};
 type LookupOrderStage=Omit<OrderStage,"stage_rate"|"stage_rate_unit_id">&{stage_rate?:null;stage_rate_unit_id?:null};
 type LookupData={employees:Employee[];orders:Order[];products:Item[];shifts:Shift[];shiftLeaders:ShiftLeader[];orderStages:LookupOrderStage[]};
@@ -71,7 +72,8 @@ export function ProductionScreen({showMoney=true,heading="إنتاج العما�
     canEmployees?api<{data:Employee[]}>("/api/employees"):Promise.resolve({data:lookup?.employees??[]}),
     canOrders?api<{data:Order[]}>("/api/orders"):Promise.resolve({data:lookup?.orders??[]}),
    ]);
-   setEmployees(e.data);setAllOrders(o.data);setOrders(o.data.filter(x=>!["COMPLETED","CANCELLED"].includes((x as any).status)));
+   setEmployees(e.data);setAllOrders(o.data);// A completed order still accepts extra production, so it stays selectable; only cancelled orders drop out.
+   setOrders(o.data.filter(x=>x.status!=="CANCELLED"));
    const [p,s]=await Promise.all([
     canProducts?api<{data:Item[]}>("/api/products"):Promise.resolve({data:lookup?.products??[]}),
     api<{data:Item[]}>("/api/stages"),
@@ -83,7 +85,7 @@ export function ProductionScreen({showMoney=true,heading="إنتاج العما�
    ]);
    setShifts(h.data);setShiftLeaders(leaders.data);
    const [os,pt]=await Promise.all([
-    canOrders?api<{data:OrderStage[]}>("/api/order-stages"):Promise.resolve({data:(lookup?.orderStages??[]) as OrderStage[]}),api<{data:ProductionType[]}>("/api/production-types"),
+    canOrders?api<{data:OrderStage[]}>("/api/order-stages?includeCompleted=1"):Promise.resolve({data:(lookup?.orderStages??[]) as OrderStage[]}),api<{data:ProductionType[]}>("/api/production-types"),
    ]);
    setOrderStages(os.data);setProductionTypes(pt.data);
    const pref=await api<{data:Record<string,string>}>("/api/account/preferences/production").catch(()=>({data:{}}));
@@ -423,9 +425,9 @@ export function ProductionScreen({showMoney=true,heading="إنتاج العما�
   {overageNotice&&<div role="status" aria-live="polite" className="alert success" style={{position:"fixed",top:16,left:"50%",transform:"translateX(-50%)",zIndex:1000,width:"min(92vw,520px)",boxShadow:"0 8px 28px rgba(0,0,0,.22)",display:"flex",alignItems:"center",justifyContent:"space-between",gap:12}}><span>{overageNotice}</span><button type="button" aria-label="إغلاق التنبيه" onClick={()=>setOverageNotice("")} style={{border:0,background:"transparent",color:"inherit",fontSize:20,cursor:"pointer"}}>×</button></div>}
   {error&&<div role="alert" aria-live="assertive" className="alert error" style={{position:"fixed",top:16,left:"50%",transform:"translateX(-50%)",zIndex:1000,width:"min(92vw,520px)",boxShadow:"0 8px 28px rgba(0,0,0,.22)",display:"flex",alignItems:"center",justifyContent:"space-between",gap:12}}><span>{error}</span><button type="button" aria-label="إغلاق التنبيه" onClick={()=>setError("")} style={{border:0,background:"transparent",color:"inherit",fontSize:20,cursor:"pointer"}}>×</button></div>}
   {canViewProductionFinancials&&(  <div className="stats">
-   <article className="card stat"><div className="stat-label">إنتاج اليوم</div><div className="stat-value">{formatQuantity(productionToday.reduce((s,x)=>s+Number(x.quantity||0),0),0)}</div><div className="stat-note">{productionToday.length} سجل في الصفحة المعروضة</div></article>
-   <article className="card stat accent"><div className="stat-label">إنتاج معتمد</div><div className="stat-value">{formatInteger(approvedCount)}</div><div className="stat-note">في السجلات المعروضة</div></article>
-   <article className="card stat warning"><div className="stat-label">بانتظار المراجعة</div><div className="stat-value">{formatInteger(pendingCount)}</div><div className="stat-note">في السجلات المعروضة</div></article>
+   <article className="card stat"><div className="stat-label">إنتاج اليوم</div><div className="stat-value"><AnimatedNumber value={productionToday.reduce((s,x)=>s+Number(x.quantity||0),0)}/></div><div className="stat-note">{productionToday.length} سجل في الصفحة المعروضة</div></article>
+   <article className="card stat accent"><div className="stat-label">إنتاج معتمد</div><div className="stat-value"><AnimatedNumber value={approvedCount}/></div><div className="stat-note">في السجلات المعروضة</div></article>
+   <article className="card stat warning"><div className="stat-label">بانتظار المراجعة</div><div className="stat-value"><AnimatedNumber value={pendingCount}/></div><div className="stat-note">في السجلات المعروضة</div></article>
    <article className="card stat neutral"><div className="stat-label">صافي التعديلات</div><div className="stat-value">{formatMoney(adjustments.reduce((s,x)=>s+(x.adjustment_type==="BONUS"?Number(x.amount):-Number(x.amount)),0))}</div><div className="stat-note">بونص ناقص خصومات</div></article>
   </div>)}
   {showMoney&&(canSettleWorkers||canAddLegacyExpense)&&<section className="card"><div className="card-header"><div><h2 className="card-title">التسويات المالية</h2><p className="form-hint">تسويات العهد السابقة ومصروفاتها موجودة في القسم المالي حتى تظل صفحة الإنتاج مخصصة للتشغيل.</p></div><a className="primary-button" href="/finance/worker-settlements">فتح التسويات المالية</a></div></section>}
@@ -433,7 +435,7 @@ export function ProductionScreen({showMoney=true,heading="إنتاج العما�
    <div className="production-grid">
     <label>الموظف<SearchableSelect value={employeeId} onChange={selectEmployee} options={employeeOptions} placeholder="اختر الموظف" searchPlaceholder="ابحث باسم الموظف"/></label>
     <label>الطلبية<SearchableSelect value={orderId} onChange={selectOrder} options={orderOptions} placeholder="اختر الطلبية" searchPlaceholder="ابحث باسم الطلبية"/></label>
-    <label>المرحلة<SearchableSelect value={orderStageId} onChange={selectOrderStage} options={orderStageOptions} disabled={!orderId} placeholder={orderId?(orderStageOptions.length?"اختر مرحلة من الطلبية":"لا توجد مراحل مرتبطة بالطلبية"):"اختر الطلبية أولًا"} searchPlaceholder="ابحث في مراحل الطلبية" /></label>
+    <label>المرحلة<SearchableSelect value={orderStageId} onChange={selectOrderStage} options={orderStageOptions} disabled={!orderId} placeholder={orderId?(orderStageOptions.length?"اختر مرحلة من الطلبية":"لا توجد مراحل مرتبطة بالطلبية"):"اختر الطلبية أولًا"} searchPlaceholder="ابحث في مراحل الطلبية" /></label>{selectedOrderStage?.status==="COMPLETED"&&<p role="status" className="alert info" style={{gridColumn:"1/-1",margin:0}}>المرحلة دي وصلت للكمية المخططة: تسجيل كمية زيادة مسموح، والمرحلة والطلبية هيرجعوا «قيد التنفيذ».</p>}
     <label>المنتج<SearchableSelect value={productId} onChange={setProductId} options={productOptions} placeholder="اختيار المنتج" searchPlaceholder="ابحث عن المنتج"/></label>
     
     <label>نوع الإنتاج<SearchableSelect value={productionTypeId} onChange={selectProductionType} options={typeOptions} placeholder="اختر نوع الإنتاج"/></label>

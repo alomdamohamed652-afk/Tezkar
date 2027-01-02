@@ -4,6 +4,7 @@ import { FormEvent, useEffect, useState } from "react";
 import { api } from "../../lib/api";
 import { Sidebar, usePermissions } from "../../components/sidebar";
 import { Code39Barcode } from "../../components/code39-barcode";
+import { SearchableSelect } from "../../components/searchable-select";
 
 type Item={id:string;code:string;name:string};
 type Location=Item & {warehouse_id:string};
@@ -28,7 +29,11 @@ export default function CartonsPage(){
  }
  useEffect(()=>{void load()},[]);
  async function create(e:FormEvent){
-  e.preventDefault();setSaving(true);setError("");
+  e.preventDefault();
+  // The pickers are in-page panels now, so the empty-value check lives here instead of the
+  // browser's required attribute.
+  if(!productId||!warehouseId||!locationId){setError("اختر المنتج والمخزن والمكان الأول");return}
+  setSaving(true);setError("");
   try{
    await api("/api/warehouse/cartons",{method:"POST",body:JSON.stringify({
     productId,warehouseId,locationId,quantity:Number(quantity),weight:weight?Number(weight):null,
@@ -47,13 +52,13 @@ export default function CartonsPage(){
     {(has("cartons.manage")||has("cartons.create"))&&<form className="card form-card" onSubmit={create}>
      <div className="card-header"><h2 className="card-title">تعبئة كرتونة</h2><span className="form-hint">الكمية يجب أن تكون متاحة في رصيد المكان</span></div>
      <div className="form-grid">
-      <label>المنتج<select value={productId} onChange={e=>setProductId(e.target.value)} required><option value="">اختر المنتج</option>{products.map(x=><option key={x.id} value={x.id}>{x.name} — {x.code}</option>)}</select></label>
-      <label>المخزن<select value={warehouseId} onChange={e=>{setWarehouseId(e.target.value);setLocationId("")}} required><option value="">اختر المخزن</option>{warehouses.map(x=><option key={x.id} value={x.id}>{x.name}</option>)}</select></label>
-      <label>المكان<select value={locationId} onChange={e=>setLocationId(e.target.value)} required><option value="">اختر المكان</option>{currentLocations.map(x=><option key={x.id} value={x.id}>{x.code} — {x.name}</option>)}</select></label>
+      <label>المنتج<SearchableSelect value={productId} onChange={setProductId} options={products.map(x=>({value:x.id,label:x.name,meta:x.code}))} placeholder="اختر المنتج" searchPlaceholder="ابحث باسم المنتج أو الكود"/></label>
+      <label>المخزن<SearchableSelect value={warehouseId} onChange={v=>{setWarehouseId(v);setLocationId("")}} options={warehouses.map(x=>({value:x.id,label:x.name,meta:x.code}))} placeholder="اختر المخزن" searchPlaceholder="ابحث في المخازن"/></label>
+      <label>المكان<SearchableSelect value={locationId} onChange={setLocationId} options={currentLocations.map(x=>({value:x.id,label:x.name,meta:x.code}))} placeholder={warehouseId?"اختر المكان":"اختر المخزن أولًا"} disabled={!warehouseId} searchPlaceholder="ابحث في الأماكن"/></label>
       <label>الكمية<input type="number" min="0.001" step="0.001" value={quantity} onChange={e=>setQuantity(e.target.value)} required/></label>
       <label>الوزن <span className="optional">اختياري</span><input type="number" min="0" step="0.001" value={weight} onChange={e=>setWeight(e.target.value)}/></label>
       <label>Barcode <span className="optional">اختياري</span><input value={barcode} onChange={e=>setBarcode(e.target.value)} placeholder="سيتم استخدام كود الكرتونة إذا لم تضف واحدًا لاحقًا"/></label>
-      <label>الحالة<select value={status} onChange={e=>setStatus(e.target.value)}><option value="OPEN">مفتوحة</option><option value="SEALED">مغلقة</option></select></label>
+      <label>الحالة<SearchableSelect value={status} onChange={setStatus} options={[{value:"OPEN",label:"مفتوحة"},{value:"SEALED",label:"مغلقة"}]} placeholder="اختر الحالة"/></label>
      </div>
      <div className="form-actions"><button className="primary-button" disabled={saving}>{saving?"جارٍ الحفظ...":"إنشاء الكرتونة"}</button></div>
     </form>}

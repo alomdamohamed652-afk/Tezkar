@@ -2,6 +2,7 @@ import type { Metadata, Viewport } from "next";
 import "./globals.css";
 import { ToastProvider } from "../components/toast-provider";
 import { SessionProvider } from "../components/session-provider";
+import { MotionRoot } from "../components/motion-kit";
 
 export const metadata: Metadata = {
   title: "تذكار | إدارة وتشغيل المصنع",
@@ -27,7 +28,7 @@ export default function RootLayout({
           href="https://fonts.googleapis.com/css2?family=Aref+Ruqaa:wght@400;700&display=swap"
         />
       </head>
-      <body><ToastProvider><SessionProvider>{children}</SessionProvider></ToastProvider></body>
+      <body><MotionRoot><ToastProvider><SessionProvider>{children}</SessionProvider></ToastProvider></MotionRoot></body>
     </html>
   );
 }
