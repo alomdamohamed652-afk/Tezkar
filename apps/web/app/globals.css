@@ -3875,3 +3875,12 @@ html[data-theme="dark"] .emp-picker-row.is-selected{background:var(--surface-3)}
   font-size:13px;
 }
 .minimum-stock-editor input:focus{border-color:var(--primary);box-shadow:var(--focus);outline:none}
+
+/* Field-level validation: the message sits under the field it belongs to, and the field itself
+   carries the red border, so nobody has to guess which box the toast was talking about. */
+.field-invalid .search-select-trigger,
+.field-invalid>input,
+.field-invalid>select,
+.field-invalid>textarea{border-color:#dc2626!important;box-shadow:0 0 0 3px rgb(220 38 38 / 10%)!important}
+.field-error{display:block;margin-top:5px;font-size:12px;font-weight:700;color:#b42318;line-height:1.3}
+.field-error-summary{flex:1 1 100%;order:-1;border:1px solid #f3b4ae;background:#fef2f2;color:#b42318;border-radius:10px;padding:9px 12px;font-size:12.5px;font-weight:700}
