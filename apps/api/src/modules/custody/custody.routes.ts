@@ -132,7 +132,14 @@ export async function custodyRoutes(app:FastifyInstance){
       }
       if(!hasAny)throw new AppError("FORBIDDEN","ليس لديك صلاحية لاختيار موظف في العهد",403);
       if(hasAll){
-        const result=await client.query("SELECT id,code,full_name FROM employees WHERE is_active=TRUE ORDER BY full_name,code");
+        // Custody is handed to staff and workers alike, so the list carries everyone and says
+        // which kind each person is instead of hiding one side.
+        const result=await client.query(`SELECT e.id,e.code,e.full_name,
+          EXISTS(SELECT 1 FROM users u
+                   JOIN user_roles ur ON ur.user_id=u.id
+                   JOIN roles r ON r.id=ur.role_id AND r.code='worker' AND r.is_active=TRUE
+                  WHERE u.employee_id=e.id AND u.is_active=TRUE) AS is_worker
+          FROM employees e WHERE e.is_active=TRUE ORDER BY e.full_name,e.code`);
         return {data:result.rows};
       }
       const own=await client.query("SELECT e.id,e.code,e.full_name FROM users u JOIN employees e ON e.id=u.employee_id WHERE u.id=$1 AND e.is_active=TRUE",[userId]);
